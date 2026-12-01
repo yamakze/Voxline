@@ -15,7 +15,6 @@ struct IOSTaskLibraryView: View {
     @State private var navigationPath = NavigationPath()
     @State private var sharingFile: TemporaryExportFile?
     @State private var conflictResolutionTaskID: UUID?
-    @State private var noticeMessage: String?
     @State private var fileOperation: Task<Void, Never>?
 
     var body: some View {
@@ -92,12 +91,6 @@ struct IOSTaskLibraryView: View {
                 Button(String(localized: "好", bundle: appLocalizationBundle)) { library.errorMessage = nil }
             } message: {
                 Text(library.errorMessage ?? "")
-            }
-            .alert(String(localized: "提示", bundle: appLocalizationBundle), isPresented: Binding(
-                get: { noticeMessage != nil }, set: { if !$0 { noticeMessage = nil } })) {
-                Button(String(localized: "好", bundle: appLocalizationBundle)) { noticeMessage = nil }
-            } message: {
-                Text(noticeMessage ?? "")
             }
             .task { await library.load() }
             .onDisappear { fileOperation?.cancel() }
@@ -311,7 +304,6 @@ struct IOSTaskLibraryView: View {
             try syncSettings.requestDownload(url)
             Task { await library.load() }
             syncSettings.refresh()
-            noticeMessage = String(localized: "已请求系统下载云端任务，请稍候。", bundle: appLocalizationBundle)
         } catch {
             library.errorMessage = String(localized: "请求下载失败：\(error.localizedDescription)", bundle: appLocalizationBundle)
         }

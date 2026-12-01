@@ -14,4 +14,4 @@ Apple 本地翻译不需要远端服务、密钥或聊天提示词，强行复�
 
 Apple 的句子译法可能缺少对白语境，保持引擎可选和播放校对，不把本地成功等同于译文质量通过。失败不切换远端服务。
 
-当前规则见 [架构](../architecture/README.md#apple-本地翻译)，页面规格见 [需求](../RFC/voxline-v1.md#apple-本地翻译页面)。
+当前规则见 [架构：VoxlineApp](../architecture/README.md#voxlineapp)，页面规格见 [需求：智能翻译引擎](../RFC/voxline-v1.md#智能翻译引擎)。

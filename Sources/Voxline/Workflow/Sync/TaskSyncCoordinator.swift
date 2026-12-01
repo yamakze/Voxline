@@ -314,6 +314,12 @@ public final class TaskSyncCoordinator {
             })
             await library.reloadSharedDocuments(at: taskChanges)
             guard refreshGeneration == generation else { return }
+            if changed == nil {
+                let active = Set(urls)
+                documentRevisions = documentRevisions.filter { active.contains($0.key) }
+            } else if documentRevisions.count > 512 {
+                documentRevisions.removeAll(keepingCapacity: true)
+            }
             for url in urls where documents.contains(url) { documentRevisions[url] = revisions[url] }
             errorMessage = nil
         } catch {

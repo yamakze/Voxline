@@ -226,7 +226,7 @@ public enum SubtitleEmbeddingExporter {
             throw SubtitleEmbeddingError.invalidText
         }
         let copied = data.withUnsafeBytes { bufferPtr -> OSStatus in
-            guard let baseAddress = bufferPtr.baseAddress else { return kCMBlockBufferBadBlockLengthErr }
+            guard let baseAddress = bufferPtr.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
             return CMBlockBufferReplaceDataBytes(with: baseAddress, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count)
         }
         var timing = CMSampleTimingInfo(duration: CMTime(value: end - start, timescale: 1000),

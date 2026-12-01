@@ -8,4 +8,4 @@ ProcessingTask 以版本化 JSON 保存有序媒体、参数、检查点与字�
 
 媒体身份使用大小及头尾采样指纹，模型清单摘要保持独立。字幕时间来源保存在识别证据，校对是可选编辑，完成状态不依赖确认标记；译文来源仅用于内部编辑保护。
 
-当前规则见 [架构：Task 持久化](../architecture/README.md#task-持久化)，持久恢复理由见 [ADR-0010](0010-atomic-task-checkpoints.md)。
+当前规则见 [架构：任务持久化与并发保护](../architecture/README.md#任务持久化与并发保护)，持久恢复理由见 [ADR-0010](0010-atomic-task-checkpoints.md)。

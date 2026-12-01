@@ -76,7 +76,7 @@ public actor SubtitleImportReader {
             guard dataLength >= 2 else { throw SubtitleTrackError.invalidSample }
             var data = Data(count: dataLength)
             let status = data.withUnsafeMutableBytes { bufferPtr -> OSStatus in
-                guard let baseAddress = bufferPtr.baseAddress else { return kCMBlockBufferBadBlockLengthErr }
+                guard let baseAddress = bufferPtr.baseAddress else { return kCMBlockBufferBadLengthParameterErr }
                 return CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: dataLength, destination: baseAddress)
             }
             guard status == noErr else { throw SubtitleTrackError.invalidSample }

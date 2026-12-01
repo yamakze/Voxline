@@ -18,4 +18,4 @@
 
 词对齐在 Provider 边界保留一份遵循固定 SDK 规则的步长正确实现，复用 SDK 可公开调用的后处理。SDK 的内部矩阵复制把 IOSurface 行填充当作连续权重，真实 MP4 与 WAV 的相同 PCM 因尾帧数量不同产生数秒时间差。逻辑行列读取解决这一内存布局问题，无需改变源音频或维护整套推理 SDK 分支。
 
-当前实施规则只维护在 [架构](../architecture/README.md#转写-provider)。验证、未完成范围和后续进度维护于 [GitHub Project](https://github.com/users/yamakze/projects/1)，不在本决定中复制。
+当前实施规则只维护在 [架构：VoxlineWhisperKit](../architecture/README.md#voxlinewhisperkit)。验证、未完成范围和后续进度维护于 [GitHub Project](https://github.com/users/yamakze/projects/1)，不在本决定中复制。

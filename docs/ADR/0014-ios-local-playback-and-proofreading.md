@@ -12,4 +12,4 @@ MediaPlaybackController 移入 Media 模块，由 Mac 与 iOS 共用。iOS 使�
 
 手动文件交接不需要同步服务或冲突框架；独立副本使 iOS 保存范围明确，覆盖确认保护已有校对。设备书签允许引用 Files 选择的媒体，避免重复复制大文件。共用播放器保持访问释放、时间定位和音轨行为一致，各平台仅承担自己的原生界面。
 
-当前规则见 [架构](../architecture/README.md#ios-本地播放与校对)，页面规格见 [需求](../RFC/voxline-v1.md#ios-后续页面)。
+当前规则见 [架构：VoxlineApp](../architecture/README.md#voxlineapp)，页面规格见 [需求](../RFC/voxline-v1.md)。

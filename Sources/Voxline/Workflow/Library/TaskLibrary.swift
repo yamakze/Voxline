@@ -255,7 +255,7 @@ public final class TaskLibrary {
             throw TaskValidationError.taskChanged
         }
         let current = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
-        let reordered = try entryIDs.map { id -> TaskLibraryEntry in
+        let reordered = try entryIDs.map { id in
             guard let entry = current[id] else { throw TaskValidationError.taskChanged }
             return entry
         }

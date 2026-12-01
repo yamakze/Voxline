@@ -71,6 +71,7 @@ public struct OpenAICompatibleTranslationClient: Sendable {
         guard let content = choice.message.content?.trimmingCharacters(in: .whitespacesAndNewlines) else {
             throw SubtitleTranslationError.invalidTranslationResult
         }
+        // Both direct and fenced JSON parse failures normalize to .invalidTranslationResult so the queue triggers retry/split recovery.
         var root = (try? JSONSerialization.jsonObject(with: Data(content.utf8))) as? [String: Any]
         // Parse plain JSON first so literal backticks in translated text remain ordinary data.
         // A single complete code block can carry prose around it; multiple blocks are ambiguous.

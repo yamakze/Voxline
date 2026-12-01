@@ -7,13 +7,13 @@ import VoxlineMedia
 @Suite("Export session integration", .serialized) @MainActor
 struct ExportSessionIntegrationTests {
     @Test func burnInSessionDefaultsAndOptionChangesResetStaleState() throws {
-        let translatedCue = try SubtitleCue(
+        var translatedCue = try SubtitleCue(
             id: UUID(),
             startMilliseconds: 0,
             endMilliseconds: 1000,
-            sourceText: "Hello",
-            translation: .succeeded(text: "你好", sourceRevision: 0)
+            sourceText: "Hello"
         )
+        translatedCue.translation = .succeeded(text: "你好", sourceRevision: translatedCue.sourceRevision)
         let translatedItem = TaskMediaItem(title: "Sample", kind: .video, source: .unassociated, cues: [translatedCue])
         let translatedSession = SubtitleBurnInSession(item: translatedItem)
         #expect(translatedSession.options.kind == .bilingual)
@@ -36,19 +36,19 @@ struct ExportSessionIntegrationTests {
     }
 
     @Test func embeddingSessionResolvesKindAndLanguageTagFromTaskParameters() throws {
-        let cue = try SubtitleCue(
+        var cue = try SubtitleCue(
             id: UUID(),
             startMilliseconds: 0,
             endMilliseconds: 1200,
-            sourceText: "Line",
-            translation: .succeeded(text: "台词", sourceRevision: 0)
+            sourceText: "Line"
         )
+        cue.translation = .succeeded(text: "台词", sourceRevision: cue.sourceRevision)
         let item = TaskMediaItem(title: "Movie.mov", kind: .video, source: .unassociated, cues: [cue])
-        let parameters = try TaskParameters(
+        let parameters = TaskParameters(
             transcription: TranscriptionSettings(modelID: "openai_whisper-base", languageMode: .specified, languageCode: "en"),
-            translation: TranslationSettings(engine: .appleTranslation, targetLanguage: "zh-Hans")
+            translation: try TranslationSettings(appleSourceLanguage: "en", targetLanguage: "zh-Hans")
         )
-        let task = ProcessingTask(title: "Export", parameters: parameters, items: [item])
+        let task = ProcessingTask(title: "Export", items: [item], parameters: parameters)
         let session = SubtitleEmbeddingSession(item: item, task: task)
 
         #expect(session.missingTranslationCount == 0)

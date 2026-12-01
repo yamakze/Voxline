@@ -313,9 +313,12 @@ private struct ModelCardRow: View {
         .contextMenu {
             contextMenuItems
         }
+        #if os(macOS)
         .help(helpText)
+        #endif
     }
 
+    #if os(macOS)
     private var helpText: String {
         switch status {
         case .ready:
@@ -330,6 +333,7 @@ private struct ModelCardRow: View {
             return ""
         }
     }
+    #endif
 
     @ViewBuilder
     private var trailingArea: some View {
@@ -342,8 +346,41 @@ private struct ModelCardRow: View {
             }
         } else {
             switch status {
-            case .ready, .cancelled, .notDownloaded, .failed, .corrupted:
-                StatusSignal(modelStatus: status)
+            case .ready:
+                HStack(spacing: 8) {
+                    StatusSignal(modelStatus: status)
+                    Menu {
+                        contextMenuItems
+                    } label: {
+                        Image(systemName: "ellipsis.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .accessibilityLabel(String(localized: "删除模型文件", bundle: appLocalizationBundle))
+                }
+
+            case .notDownloaded, .cancelled:
+                HStack(spacing: 8) {
+                    StatusSignal(modelStatus: status)
+                    Button(String(localized: "下载", bundle: appLocalizationBundle)) {
+                        onDownload()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isOperating || isDeleting)
+                }
+
+            case .failed, .corrupted:
+                HStack(spacing: 8) {
+                    StatusSignal(modelStatus: status)
+                    Button(String(localized: "重新下载", bundle: appLocalizationBundle)) {
+                        onDownload()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(isOperating || isDeleting)
+                }
 
             case .downloading, .checking:
                 Button(String(localized: "取消", bundle: appLocalizationBundle)) {

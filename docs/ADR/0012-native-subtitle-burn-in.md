@@ -1,6 +1,6 @@
 # ADR-0012：原生硬字幕视频导出
 
-状态：已接受。当前规则见 [架构：Mac 字幕烧录](../architecture/README.md#mac-字幕烧录)。
+状态：已接受。当前规则见 [架构：VoxlineMedia](../architecture/README.md#voxlinemedia)。
 
 Mac 使用 AVFoundation 离线导出与 Core Image 帧合成，Core Text 绘制字幕。预览与导出复用同一时间轴、字幕快照、字体与换行规则，直接使用本地媒体访问及已有 SRT 校验，减少两套渲染规则的差异。
 
@@ -14,4 +14,4 @@ Core Image 视频合成可同时供 AVAssetImageGenerator 与 AVAssetExportSessi
 - [Apple：AVAssetExportSession](https://developer.apple.com/documentation/avfoundation/avassetexportsession)
 - [Apple：HDR 导出与编码](https://developer.apple.com/av-foundation/Incorporating-HDR-video-with-Dolby-Vision-into-your-apps.pdf)
 
-内封软字幕采用独立原生 tx3g 封装，保留压缩画面与所选音轨，提供可关闭字幕。复用当前字幕文本投影与文件发布规则，减少外部编码依赖；字体和样式由播放器承载。它解决 VLC／Files 直接读取视频内字幕的交接场景，不作为硬字幕合成的替代实现。当前规则见 [架构：内封软字幕](../architecture/README.md#内封软字幕)。
+内封软字幕采用独立原生 tx3g 封装，保留压缩画面与所选音轨，提供可关闭字幕。复用当前字幕文本投影与文件发布规则，减少外部编码依赖；字体和样式由播放器承载。它解决 VLC／Files 直接读取视频内字幕的交接场景，不作为硬字幕合成的替代实现。当前规则见 [架构：VoxlineMedia](../architecture/README.md#voxlinemedia)。

@@ -71,7 +71,7 @@ public struct MediaDetailProofreadingView: View {
 
             ToolbarItemGroup(placement: .primaryAction) {
                 if queue.taskID == taskID, queue.mediaID == item.id {
-                    Text(queue.progressText ?? String(localized: "处理中", bundle: appLocalizationBundle)).font(.caption)
+                    ProofreadingQueueProgressLabel(queue: queue)
                     Button(queue.isCancelling ? String(localized: "正在取消…", bundle: appLocalizationBundle) : String(localized: "取消处理", bundle: appLocalizationBundle)) {
                         do { try queue.cancel(mediaID: item.id) }
                         catch { session.errorMessage = error.localizedDescription }
@@ -513,6 +513,15 @@ public struct MediaDetailProofreadingView: View {
         }
     }
 
+}
+
+private struct ProofreadingQueueProgressLabel: View {
+    let queue: TaskProcessingQueue
+
+    var body: some View {
+        Text(queue.progressText ?? String(localized: "处理中", bundle: appLocalizationBundle))
+            .font(.caption)
+    }
 }
 
 #endif

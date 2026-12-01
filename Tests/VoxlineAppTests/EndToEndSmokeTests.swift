@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import Testing
 import VoxlineCore
@@ -9,34 +10,34 @@ import VoxlineWorkflow
 @Suite("End-to-end pipeline smoke", .serialized) @MainActor
 struct EndToEndSmokeTests {
     private struct StubTranscriptionPipeline: MediaTranscriptionPipeline {
-        func transcribe(item: TaskMediaItem, parameters: TaskParameters,
-                        audioStore: AudioExtractionStore,
-                        onProgress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> [TranscriptionEvidence] {
-            guard let media = item.media else { throw MediaAccessError.missingFile(item.title) }
-            onProgress(.readingAudio)
-            let audioURL = try await audioStore.audioURL(for: item.id, identity: media)
-            let chunks = try await AudioExtractor().extractChunks(from: audioURL, identity: media, audioID: item.id) { _ in }
-            #expect(!chunks.isEmpty)
-            let evidence = try TranscriptionEvidence(
-                sourceStartMilliseconds: 0,
-                durationMilliseconds: max(1000, media.durationMilliseconds),
-                segments: [RawTranscriptionSegment(
-                    startSeconds: 0,
-                    endSeconds: Double(max(1000, media.durationMilliseconds)) / 1000.0,
-                    text: "Hello world.",
-                    words: [
-                        RawTranscriptionWord(word: "Hello", startSeconds: 0.0, endSeconds: 0.4),
-                        RawTranscriptionWord(word: " world.", startSeconds: 0.4, endSeconds: 0.9)
-                    ]
-                )]
-            )
-            return [evidence]
+        let base: ConfiguredMediaTranscriptionPipeline
+
+        func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
+            try await base.extract(item: item, progress: progress)
+        }
+
+        func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+                        progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
+            progress(.decoding(tokenCount: 2))
+            var evidence = TranscriptionEvidence(settings: settings, audio: audio)
+            let endSeconds = Double(max(1000, audio.durationMilliseconds)) / 1000.0
+            evidence.segments = [RawTranscriptionSegment(
+                startSeconds: 0,
+                endSeconds: endSeconds,
+                text: "Hello world.",
+                words: [
+                    RawWordTiming(text: "Hello", startSeconds: 0.0, endSeconds: 0.4, probability: 0.99),
+                    RawWordTiming(text: " world.", startSeconds: 0.4, endSeconds: min(0.9, endSeconds), probability: 0.99)
+                ]
+            )]
+            evidence.outcome = .completed
+            return evidence
         }
     }
 
     private struct StubTranslationPipeline: SubtitleTranslationPipeline {
         func translate(settings: TranslationSettings, request: SubtitleTranslationRequest) async throws -> [TranslationBatchOutput] {
-            request.inputs.map { TranslationBatchOutput(cueID: $0.id, text: "你好，世界。") }
+            request.inputs.map { TranslationBatchOutput(cueID: $0.cueID, text: "你好，世界。") }
         }
     }
 
@@ -57,22 +58,26 @@ struct EndToEndSmokeTests {
         let inspection = try await MediaInspector.shared.inspect(fixture)
         let trackID = try #require(inspection.audioTracks.first?.id)
         let identity = try await MediaInspector.shared.confirm(inspection, audioTrackID: trackID)
-        let item = try TaskMediaItem(title: fixture.lastPathComponent, kind: inspection.kind, source: .associated(identity))
-        let parameters = try TaskParameters(
+        var item = TaskMediaItem(title: fixture.lastPathComponent, kind: inspection.kind, source: .unassociated)
+        try item.associateMedia(identity)
+        let parameters = TaskParameters(
             transcription: TranscriptionSettings(modelID: "openai_whisper-base", languageMode: .specified, languageCode: "en"),
-            translation: TranslationSettings(engine: .appleTranslation, targetLanguage: "zh-Hans")
+            translation: try TranslationSettings(appleSourceLanguage: "en", targetLanguage: "zh-Hans")
         )
-        let task = ProcessingTask(title: "Smoke Task", parameters: parameters, items: [item])
+        let task = ProcessingTask(title: "Smoke Task", items: [item], parameters: parameters)
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("tasks"))
         try library.save(task)
-        try await LocalMediaStore.shared.save(mediaID: item.id, identity: identity, url: fixture)
+
+        let mediaStore = LocalMediaStore(directory: root.appendingPathComponent("media"))
+        try await mediaStore.save(mediaID: item.id, identity: identity, url: fixture)
+        let extractor = AudioExtractor(directory: root.appendingPathComponent("audio-cache"))
 
         let queue = TaskProcessingQueue(
             library: library,
-            pipeline: StubTranscriptionPipeline(),
+            pipeline: StubTranscriptionPipeline(base: ConfiguredMediaTranscriptionPipeline(mediaStore: mediaStore, extractor: extractor)),
             translationPipeline: StubTranslationPipeline()
         )
-        try queue.enqueue(taskID: task.id)
+        try queue.start(taskID: task.id)
         await queue.waitUntilIdle()
         #expect(queue.errorMessage == nil)
 
@@ -81,7 +86,7 @@ struct EndToEndSmokeTests {
         #expect(completedTask.status == .completed)
         #expect(completedItem.cues.count == 1)
         #expect(completedItem.cues[0].sourceText == "Hello world.")
-        #expect(completedItem.cues[0].translationText == "你好，世界。")
+        #expect(completedItem.cues[0].translation == .succeeded(text: "你好，世界。", sourceRevision: completedItem.cues[0].sourceRevision))
 
         let proofreading = ProofreadingSession(previewKind: .bilingual)
         proofreading.updateSubtitles(completedItem.cues)
@@ -92,12 +97,13 @@ struct EndToEndSmokeTests {
             try library.updateItem(edited, taskID: task.id, comparedTo: original)
         }
         let editedItem = try #require(library.task(for: task.id)?.items.first)
-        #expect(editedItem.cues[0].translationText == "你好，世界！（已校对）")
+        #expect(editedItem.cues[0].translation == .succeeded(text: "你好，世界！（已校对）", sourceRevision: editedItem.cues[0].sourceRevision))
 
         let srtURL = root.appendingPathComponent("smoke.srt")
-        try SubtitleExporter.export(editedItem.cues, kind: .bilingual, to: srtURL)
+        try await SubtitleExporter.export(cues: editedItem.cues, kind: .bilingual, to: srtURL)
         let srtContent = try String(contentsOf: srtURL, encoding: .utf8)
         #expect(srtContent.contains("Hello world."))
         #expect(srtContent.contains("你好，世界！（已校对）"))
     }
 }
+#endif
