@@ -1,5 +1,35 @@
 # Changelog
 
+## 1.3.0 - 2026-12-01
+
+### Improved
+
+- Added direct download and retry actions to model management and applied translation service selections immediately.
+- Reduced subtitle segmentation work and limited playback and processing updates to the relevant proofreading views.
+- Moved the final coordinated write for original media off the main thread during iCloud sync.
+- On Mac, use ⌘N to create a task and ⌘T to open a new tab.
+
+### Fixed
+
+- Keep iOS embedded-subtitle exports in separate temporary folders so exports with the same name do not overwrite each other.
+- Reserve the local Whisper model from the start of transcription through inference to prevent overlapping model operations.
+- Fixed the Mac build script on the Bash version shipped with macOS.
+
+---
+
+### 改进
+
+- 模型管理可直接下载和重试。选择翻译服务后立即应用。
+- 减少字幕切分开销，将播放和处理进度更新限定在对应的校对控件。
+- iCloud 同步原媒体时，将最终文件写入协调移出主线程。
+- Mac 上使用 ⌘N 新建任务，⌘T 新建标签页。
+
+### 修复
+
+- iOS 内封字幕成品使用独立临时目录，避免同名导出互相覆盖。
+- 本地转写从开始到推理结束持续独占 Whisper 模型，防止模型操作交叠。
+- 修复 Mac 构建脚本在系统自带 Bash 下退出的问题。
+
 ## 1.2.2 - 2026-11-13
 
 ### Improved
