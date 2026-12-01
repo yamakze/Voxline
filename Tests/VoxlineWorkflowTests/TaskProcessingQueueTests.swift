@@ -919,7 +919,7 @@ struct TaskProcessingQueueTests {
         #expect(queue.errorMessage == nil)
         var reopened = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
         #expect(reopened.status == .partiallyFailed)
-        #expect(reopened.items[0].status == .failed(reason: "找不到本机媒体文件，请在详情中重新关联。"))
+        #expect(reopened.items[0].extractionState == .failed)
         #expect(reopened.items.dropFirst().allSatisfy {
             $0.status == .completed && !$0.cues.isEmpty && $0.checkpoint?.chunks.allSatisfy(\.isCompleted) == true
         })

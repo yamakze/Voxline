@@ -34,7 +34,7 @@ struct IOSProcessingTests {
         #expect(library.backgroundTask?.requestID == second.requestID)
         while library.queue.taskID != nil { try await Task.sleep(for: .milliseconds(10)) }
         #expect(library.backgroundTask == nil)
-        #expect(library.task(task.id)?.items[0].status == .failed(reason: "找不到本机媒体文件，请在详情中重新关联。"))
+        #expect(library.task(task.id)?.items[0].extractionState == .failed)
 
         try library.queue.start(taskID: task.id)
         library.handleScenePhaseChange(to: .background)
@@ -96,7 +96,7 @@ struct IOSProcessingTests {
         #expect(library.queue.taskID == nil)
         #expect(library.queue.errorMessage == nil)
         let processed = try #require(library.task(task.id))
-        #expect(processed.items[0].status == .failed(reason: "找不到本机媒体文件，请在详情中重新关联。"))
+        #expect(processed.items[0].extractionState == .failed)
         let checkpoint = try #require(processed.items[1].checkpoint)
         #expect(checkpoint.chunks.map(\.range.durationMilliseconds) == [120_000, 1000])
         #expect(checkpoint.parameters == parameters)
@@ -165,7 +165,7 @@ struct IOSRealSampleTests {
         while library.queue.taskID != nil { try await Task.sleep(for: .milliseconds(50)) }
         #expect(library.queue.errorMessage == nil)
         let processed = try #require(library.task(task.id))
-        #expect(processed.items[0].status == .failed(reason: "找不到本机媒体文件，请在详情中重新关联。"))
+        #expect(processed.items[0].extractionState == .failed)
         for item in processed.items.dropFirst() {
             #expect(item.hasCompletedTranscription)
             #expect(item.cues.count == 6)
