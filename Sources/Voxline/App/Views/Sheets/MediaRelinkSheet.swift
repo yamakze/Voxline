@@ -114,6 +114,8 @@ public struct MediaRelinkSheet: View {
         errorMessage = nil
         inspection = nil
         defer { isInspecting = false }
+        let accessStarted = url.startAccessingSecurityScopedResource()
+        defer { if accessStarted { url.stopAccessingSecurityScopedResource() } }
 
         do {
             let result = try await inspector.inspect(url)
@@ -142,6 +144,8 @@ public struct MediaRelinkSheet: View {
 
         Task {
             defer { isCommitting = false }
+            let accessStarted = inspection.url.startAccessingSecurityScopedResource()
+            defer { if accessStarted { inspection.url.stopAccessingSecurityScopedResource() } }
             do {
                 let candidate = try await inspector.confirm(inspection, audioTrackID: trackID)
 

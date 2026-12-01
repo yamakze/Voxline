@@ -3,6 +3,7 @@
 import CoreImage
 import CoreText
 import Foundation
+import Synchronization
 import VoxlineCore
 
 public enum BurnInCodec: String, CaseIterable, Sendable {
@@ -233,15 +234,18 @@ public enum SubtitleBurnInExporter {
 
 /// Core Text lays out the active interval on the render thread; one overlay is retained.
 fileprivate final class BurnInTextRenderer: @unchecked Sendable {
+    private struct CacheState: @unchecked Sendable {
+        var indices: [Int] = []
+        var size: CGSize = .zero
+        var overlay: CIImage?
+    }
+
     // One rendering context per composition; retain subtitle overlays, not intermediate video frames.
     let context = CIContext(options: [.cacheIntermediates: false, .name: "Voxline Subtitle Burn-In"])
     private let cues: [SubtitleCue]
     private let timeline: SubtitleTimeline
     private let options: BurnInOptions
-    private let lock = NSLock()
-    private var cachedIndices: [Int] = []
-    private var cachedSize: CGSize = .zero
-    private var cachedOverlay: CIImage?
+    private let cache = Mutex(CacheState())
 
     init(cues: [SubtitleCue], options: BurnInOptions) {
         self.cues = cues; self.options = options; timeline = SubtitleTimeline(cues: cues)
@@ -249,9 +253,9 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
 
     func frame(source: CIImage, time: Double) throws -> CIImage {
         guard let interval = timeline.interval(atMilliseconds: Int64((time * 1000).rounded(.down))) else { return source }
-        let overlay: CIImage = try lock.withLock {
+        let overlay: CIImage = try cache.withLock { state in
             let size = source.extent.size
-            if cachedIndices != interval.cueIndices || cachedSize != size {
+            if state.indices != interval.cueIndices || state.size != size {
                 let text = try interval.cueIndices.map { try SubtitleExporter.subtitleText(for: cues[$0], kind: options.kind) }.joined(separator: "\n")
                 let (frame, width, height, padding) = try layout(text: text, size: size)
                 guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
@@ -259,18 +263,20 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
                     throw BurnInError.failure(String(localized: "无法分配字幕绘制缓冲。", bundle: voxlineLocalizationBundle))
                 }
+                // Semi-transparent backing keeps subtitles legible over bright video frames.
                 context.setFillColor(CGColor(gray: 0, alpha: 0.72))
                 context.fill(CGRect(x: 0, y: 0, width: width, height: height))
                 context.translateBy(x: padding, y: padding)
                 CTFrameDraw(frame, context)
                 guard let image = context.makeImage() else { throw BurnInError.failure(String(localized: "无法生成字幕图像。", bundle: voxlineLocalizationBundle)) }
-                cachedOverlay = CIImage(cgImage: image).transformed(by: CGAffineTransform(
+                // 5% bottom safe margin avoids player scrubber and overscan overlap.
+                state.overlay = CIImage(cgImage: image).transformed(by: CGAffineTransform(
                     translationX: source.extent.midX - Double(width) / 2,
                     y: source.extent.minY + size.height * 0.05))
-                cachedIndices = interval.cueIndices
-                cachedSize = size
+                state.indices = interval.cueIndices
+                state.size = size
             }
-            guard let overlay = cachedOverlay else { throw BurnInError.failure(String(localized: "字幕图像未生成。", bundle: voxlineLocalizationBundle)) }
+            guard let overlay = state.overlay else { throw BurnInError.failure(String(localized: "字幕图像未生成。", bundle: voxlineLocalizationBundle)) }
             return overlay
         }
         return overlay.composited(over: source).cropped(to: source.extent)
@@ -279,18 +285,20 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
     private func layout(text: String, size: CGSize) throws -> (CTFrame, Int, Int, Double) {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               size.width < Double(Int.max), size.height < Double(Int.max) else { throw BurnInError.invalidGeometry }
+        // Scale configured 1080p-reference font size proportionally to target frame height.
         var fontSize = options.fontSize * size.height / 1080
         let width = Int((size.width * 0.9).rounded(.down))
         var alignment = CTTextAlignment.center
         let paragraph = withUnsafePointer(to: &alignment) {
             CTParagraphStyleCreate([CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: $0)], 1)
         }
-        // Long dialogue uses the same complete, fitted layout in preview and export.
+        // Long dialogue uses the same complete, fitted layout in preview and export; shrink by 15% per step until it fits within 80% height.
         while fontSize > 0 {
             let padding = min(max(2, fontSize * 0.35), size.height * 0.05)
             let availableWidth = Double(width) - 2 * padding
             guard availableWidth > 0 else { throw BurnInError.invalidGeometry }
             let attributed = NSAttributedString(string: text, attributes: [
+                // PingFangSC-Regular provides consistent CJK and Latin metrics across macOS and iOS Core Text.
                 NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("PingFangSC-Regular" as CFString, fontSize, nil),
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
                 NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph

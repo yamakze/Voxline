@@ -10,10 +10,10 @@ macOS 构建采用 SwiftPM，iOS 构建采用 Xcode 工程。两端依赖由根�
 Sources/Voxline/
 ├── Core/               # 领域模型、状态机、SRT 编解码、断句切分
 ├── Media/              # 音频提取、播控时间线、暂停定位补偿、视频导出与封装
-├── Translation/        # 离线翻译协调、OpenAI 兼容协议、云端转写协议、Keychain 凭据
+├── Translation/        # OpenAI 兼容翻译、云端转写实现、Keychain 凭据
 ├── WhisperKit/         # ModelManager 模型管理、WhisperKit 调度与硬件推理
 ├── Workflow/           # TaskLibrary 持久化、单执行者任务队列、检查点提交与同步
-└── App/                # 跨平台 SwiftUI 页面、材质组件、窗口会话与交互绑定
+└── App/                # 跨平台 SwiftUI 页面、Apple 本机翻译协调、材质组件与窗口会话
 ```
 
 ### 依赖关系与架构边界
@@ -63,17 +63,16 @@ graph TD
   - `VideoExportDestination`：统一处理文件覆盖确认、临时路径写入与原子发布事务。使用 Foundation 为目标卷提供的替换目录暂存视频，验证完成后移动或替换用户授权的目标文件，不在仅获单文件授权的父目录创建随机临时文件；成功、失败和取消后清理整个暂存目录。
 
 ### VoxlineWhisperKit
-- **模型生命周期**：`WhisperModelStore` 与 `ModelManager` 管理 Tiny、Base、Small、Large v3、Turbo 5 款模型的下载、SHA-256 完整性校验、沙盒存储占用统计与文件清理。
-- **内存驻留控制**：单进程内仅复用一个已加载模型实例；模型切换时遵循“先释放后加载”策略；空闲时自动卸载以释放统一内存。
+- **模型生命周期**：`WhisperModelStore` 与 `ModelManager` 管理 Tiny、Base、Small、Large v3、Turbo 5 款模型的下载、路径与字节长度完整性校验、沙盒存储占用统计与文件清理。
+- **内存驻留控制**：单进程内仅复用一个已加载模型实例；切换模型、重新下载或删除模型时释放旧实例。
 - **转写推理**：`WhisperKitTranscriptionProvider` 接收 120 秒以内的 PCM 数据切片，调度 Core ML 执行硬件加速推理，输出对齐时间戳与词级证据。
 
 ### VoxlineTranslation
-- **Apple 本机翻译**：`AppleTranslationCoordinator` 调度系统级翻译会话，核验本地离线语言包可用性，支持无网络离线端侧翻译。
 - **OpenAI 兼容翻译**：`OpenAICompatibleTranslationClient` 执行批量字幕翻译，维护双向滑动上下文窗口（前后各 2 句）保障对白语境连贯，支持自定义批大小与系统提示词。
 - **响应格式恢复**：漏项、重复 ID、无效字幕 JSON 或输出长度截断时，队列先对同一批重试一次，再将失败批次二分并持久化；每个子批次仍完整校验后独立提交，子批次最多再重试一次，本次运行不继续拆分。手动恢复仅请求未完成的工作；HTTP 退避、鉴权错误和取消沿用各自规则。
-- **云端转写协议**：`CloudTranscriptionProtocol` 适配 OpenAI Audio Transcriptions、Google Gemini 与阿里云百炼 Qwen 音频协议。
+- **云端转写协议**：基于 `VoxlineCore` 定义的 `CloudTranscriptionConfiguration` 协议配置，适配 OpenAI Audio Transcriptions、Google Gemini 与阿里云百炼 Qwen 音频协议。
 - **时间标注对齐**：针对 Gemini 等生成式服务提供的时间戳异常，回退至音频块时间区间承载正文，并保留原始响应用于诊断。
-- **凭据安全隔离**：`KeychainTranslationCredentialVault` 将 API Key 安全加密存储于系统 Keychain，凭据绝不写入任务文档或同步存储。
+- **凭据安全隔离**：`KeychainTranslationCredentialVault` 将翻译与云端转写服务的 API Key 安全加密存储于系统 Keychain，凭据绝不写入任务文档或同步存储。
 
 ### VoxlineWorkflow
 - **任务持久化**：`TaskLibrary` 维护本地 `.voxline` 任务文档的读写与索引（`task-order.json`），管理关联媒体的安全书签与缓存清理。
@@ -83,7 +82,7 @@ graph TD
 - **iCloud 同步协同**：`TaskSyncCoordinator` 接入用户授权的 iCloud Drive 目录，通过 `NSFileCoordinator` 与 `NSFileVersion` 实现文件协同与冲突保护。
 
 ### VoxlineApp
-- **跨平台界面构建**：SwiftUI 构建共享业务视图，通过平台特化代码适配 macOS 窗口/菜单系统与 iOS 导航/触摸交互。
+- **跨平台界面与本机翻译**：SwiftUI 构建共享业务视图，通过平台特化代码适配 macOS 窗口/菜单系统与 iOS 导航/触摸交互；`AppleTranslationCoordinator` 在 `VoxlineApp` 层调度系统级离线翻译会话。
 - **交互状态管理**：字幕插入、校时、拆分与合并采用互斥弹窗路由；行悬停与高亮状态保留在局部组件内，避免触发全局重绘。
 - **Mac 窗口会话隔离**：独立窗口维护专属导航栈与校对会话，页面切出时自动提交草稿；全局快捷键通过 Focus 路由至活动窗口。
 - **系统材质与辅助功能**：macOS 26+ 采用原生 Liquid Glass 浮层，macOS 15+ 采用系统 Material；适配系统深色模式、VoiceOver 辅助标签、减少动态效果与减少透明度。
@@ -109,5 +108,5 @@ graph TD
 ## 资源组织与本地化
 
 - **多语言资源**：简体中文与英文资源按模块组织于各子模块的 `Resources/*.lproj`。
-- **类型安全本地化**：统一采用 `String(localized:bundle:)` 配合确定命名常量引用，确保编译器静态分析与字符串提取一致。
+- **类型安全本地化**：统一采用 `String(localized:bundle:)` 配合中文源键名内联声明，由 `Scripts/check-localization.py` 提取中文条目并核对各模块 `Localizable.strings` 完整性。
 - **工程元数据**：版本号与构建号在根目录 `Version.xcconfig`（`MARKETING_VERSION` 与 `CURRENT_PROJECT_VERSION`）集中声明，macOS 与 iOS 目标工程自动同步。

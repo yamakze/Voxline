@@ -212,8 +212,12 @@ public final class TaskLibrary {
                 let access = otherURL.startAccessingSecurityScopedResource()
                 defer { if access { otherURL.stopAccessingSecurityScopedResource() } }
                 do {
-                    let data = try sharedDocuments?.contains(otherURL) == true
-                        ? sharedDocuments!.read(otherURL, recordSnapshot: false) : Data(contentsOf: otherURL)
+                    let data: Data
+                    if let sharedDocuments, sharedDocuments.contains(otherURL) {
+                        data = try sharedDocuments.read(otherURL, recordSnapshot: false)
+                    } else {
+                        data = try Data(contentsOf: otherURL)
+                    }
                     retainedTasks.append(try TaskDocumentCodec.decode(data))
                 } catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
                 catch { cleanupWarnings.append("\(otherURL.path)：\(error.localizedDescription)") }
@@ -251,7 +255,10 @@ public final class TaskLibrary {
             throw TaskValidationError.taskChanged
         }
         let current = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
-        let reordered = entryIDs.map { current[$0]! }
+        let reordered = try entryIDs.map { id -> TaskLibraryEntry in
+            guard let entry = current[id] else { throw TaskValidationError.taskChanged }
+            return entry
+        }
         try JSONEncoder().encode(entryIDs).write(to: orderURL, options: .atomic)
         orderedEntryIDs = entryIDs
         entries = reordered

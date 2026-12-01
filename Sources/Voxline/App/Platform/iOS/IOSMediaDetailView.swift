@@ -613,10 +613,6 @@ struct IOSMediaDetailView: View {
         }
     }
 
-    private func formatTime(_ milliseconds: Int64) -> String {
-        Duration.milliseconds(milliseconds).formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2, fractionalSecondsLength: 3)))
-    }
-
     private func formatDuration(_ milliseconds: Int64) -> String {
         String(format: "%.1fs", Double(milliseconds) / 1000.0)
     }

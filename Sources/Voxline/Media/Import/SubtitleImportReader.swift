@@ -75,8 +75,9 @@ public actor SubtitleImportReader {
             let dataLength = CMBlockBufferGetDataLength(buffer)
             guard dataLength >= 2 else { throw SubtitleTrackError.invalidSample }
             var data = Data(count: dataLength)
-            let status = data.withUnsafeMutableBytes {
-                CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: dataLength, destination: $0.baseAddress!)
+            let status = data.withUnsafeMutableBytes { bufferPtr -> OSStatus in
+                guard let baseAddress = bufferPtr.baseAddress else { return kCMBlockBufferBadBlockLengthErr }
+                return CMBlockBufferCopyDataBytes(buffer, atOffset: 0, dataLength: dataLength, destination: baseAddress)
             }
             guard status == noErr else { throw SubtitleTrackError.invalidSample }
             var offset = 0
@@ -88,11 +89,7 @@ public actor SubtitleImportReader {
                 let bytes = Data(data[(offset + 2)..<(offset + 2 + length)])
                 offset += size
                 if length == 0 { continue }
-                let text: String?
-                if bytes.starts(with: [0xff, 0xfe]) { text = String(data: bytes.dropFirst(2), encoding: .utf16LittleEndian) }
-                else if bytes.starts(with: [0xfe, 0xff]) { text = String(data: bytes.dropFirst(2), encoding: .utf16BigEndian) }
-                else { text = String(data: bytes, encoding: .utf8) }
-                guard let text else { throw SubtitleTrackError.invalidSample }
+                guard let text = try? SubtitleImporter.decodeText(bytes) else { throw SubtitleTrackError.invalidSample }
                 var timing = CMSampleTimingInfo()
                 guard CMSampleBufferGetSampleTimingInfo(sample, at: index, timingInfoOut: &timing) == noErr else { throw SubtitleTrackError.invalidSample }
                 let start = try SubtitleTimeOffset.milliseconds(from: timing.presentationTimeStamp.seconds)

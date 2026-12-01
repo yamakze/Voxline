@@ -57,7 +57,7 @@ public extension TaskMediaItem {
         }
         var updated = self
         for (id, entries) in grouped {
-            let index = positions[id]!
+            guard let index = positions[id] else { throw CheckpointError.editedCue }
             updated.cues[index].translation = .succeeded(text: entries.map(\.text).joined(separator: "\n"), sourceRevision: updated.cues[index].sourceRevision)
         }
         // Unassigned text remains in the document and can be explicitly matched after reopening.

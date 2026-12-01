@@ -48,13 +48,17 @@ public enum SubtitleImportError: LocalizedError, Equatable {
 }
 
 public enum SubtitleImporter {
-    public static func parse(_ data: Data, format: SubtitleFileFormat) throws -> [SubtitleImportEntry] {
+    public static func decodeText(_ data: Data) throws -> String {
         let text: String?
         if data.starts(with: [0xff, 0xfe]) { text = String(data: data.dropFirst(2), encoding: .utf16LittleEndian) }
         else if data.starts(with: [0xfe, 0xff]) { text = String(data: data.dropFirst(2), encoding: .utf16BigEndian) }
         else { text = String(data: data, encoding: .utf8) }
         guard let text else { throw SubtitleImportError.unsupportedEncoding }
-        return try parse(text, format: format)
+        return text
+    }
+
+    public static func parse(_ data: Data, format: SubtitleFileFormat) throws -> [SubtitleImportEntry] {
+        try parse(decodeText(data), format: format)
     }
 
     public static func parse(_ text: String, format: SubtitleFileFormat) throws -> [SubtitleImportEntry] {
@@ -63,7 +67,6 @@ public enum SubtitleImporter {
         if format == .vtt, !(lines[0] == "WEBVTT" || lines[0].hasPrefix("WEBVTT ") || lines[0].hasPrefix("WEBVTT\t")) {
             throw SubtitleImportError.invalidRecord(1)
         }
-        let timing = try NSRegularExpression(pattern: #"^\s*((?:\d+:)?\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*((?:\d+:)?\d{2}:\d{2}[,.]\d{1,3})(?:\s+.*)?$"#)
         var blocks: [(line: Int, lines: [String])] = []
         var block: [String] = []
         var firstLine = 1
@@ -83,7 +86,7 @@ public enum SubtitleImporter {
             let timeIndex = first.contains("-->") ? 0 : 1
             guard block.lines.indices.contains(timeIndex) else { throw SubtitleImportError.invalidRecord(block.line) }
             let line = block.lines[timeIndex]
-            guard let match = timing.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+            guard let match = timingPattern.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
                   let startRange = Range(match.range(at: 1), in: line), let endRange = Range(match.range(at: 2), in: line),
                   let start = milliseconds(String(line[startRange])), let end = milliseconds(String(line[endRange])), end > start else {
                 throw SubtitleImportError.invalidRecord(block.line + timeIndex)
@@ -99,8 +102,8 @@ public enum SubtitleImporter {
 
     private static func milliseconds(_ text: String) -> Int64? {
         let components = text.replacingOccurrences(of: ",", with: ".").split(separator: ":")
-        guard components.count == 2 || components.count == 3 else { return nil }
-        let seconds = components.last!.split(separator: ".")
+        guard components.count == 2 || components.count == 3, let lastComponent = components.last else { return nil }
+        let seconds = lastComponent.split(separator: ".")
         guard seconds.count == 2, let second = Int64(seconds[0]), second < 60,
               let minute = Int64(components[components.count - 2]), minute < 60,
               let fraction = Int64(seconds[1].padding(toLength: 3, withPad: "0", startingAt: 0)) else { return nil }
@@ -110,6 +113,8 @@ public enum SubtitleImporter {
     }
 
     // Fixed source-code patterns: compilation failure is a programming error, not invalid subtitle data.
+    private static let timingPattern = try! NSRegularExpression(
+        pattern: #"^\s*((?:\d+:)?\d{2}:\d{2}[,.]\d{1,3})\s*-->\s*((?:\d+:)?\d{2}:\d{2}[,.]\d{1,3})(?:\s+.*)?$"#)
     private static let presentationTags = try! NSRegularExpression(
         pattern: #"</?(?:b|i|u|font|c|v|lang|ruby|rt)(?:[.\s][^>]*)?>|<\d{2}:\d{2}(?::\d{2})?\.\d{3}>"#, options: .caseInsensitive)
     private static let characterReferences = try! NSRegularExpression(

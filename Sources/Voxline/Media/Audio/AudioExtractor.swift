@@ -75,6 +75,7 @@ public actor AudioExtractor {
                     }
                     let url = Self.chunkURL(in: root, index: index)
                     let values = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+                    // A valid PCM WAV chunk must exceed the 44-byte RIFF/WAV header.
                     guard values.isRegularFile == true, let size = values.fileSize, size > 44 else {
                         throw AudioExtractionError.invalidCache
                     }

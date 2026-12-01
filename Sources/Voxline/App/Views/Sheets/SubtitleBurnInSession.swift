@@ -53,6 +53,7 @@ final class SubtitleBurnInSession {
     func close() { operation?.cancel(); plan?.releaseAccess(); temporaryExport = nil }
 
     func refreshPreview() {
+        operation?.cancel()
         isPreparing = true
         errorMessage = nil
         exportedURL = nil

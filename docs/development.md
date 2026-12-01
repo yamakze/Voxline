@@ -1,6 +1,6 @@
 # 开发工作流与测试
 
-项目工程基线为 Xcode 26.2 与 Swift 6.2，系统运行基线为 macOS 15 与 iOS 18。
+项目工程基线为 Xcode 26.2，macOS SwiftPM 包声明为 Swift 6.2，iOS Xcode 工程配置为 `SWIFT_VERSION = 6.0`，系统运行基线为 macOS 15 与 iOS 18。
 
 ## 构建与运行命令
 
@@ -11,7 +11,8 @@
 make build            # 编译 Mac 应用包（产物：dist/macos/Voxline.app）
 make run              # 编译并在前台启动 Mac 应用（自动退出旧进程）
 make run CONFIGURATION=release  # 以 Release 优化模式编译并启动
-make test             # 执行核心单元测试与工作流测试套件
+make test             # 串行执行单元测试、媒体测试与工作流测试套件（不含需下载模型的 WhisperKit 集成测试）
+make release          # 构建带版本号的通用架构 Mac ZIP、未签名 iOS IPA 与校验文件
 
 # iOS 应用
 make ios              # 调用 xcodebuild 编译 iOS 模拟器版本

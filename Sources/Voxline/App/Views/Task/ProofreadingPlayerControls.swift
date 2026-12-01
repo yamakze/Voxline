@@ -6,10 +6,9 @@ import AppKit
 
 struct ProofreadingPlayerControls: View {
     @Bindable var playback: MediaPlaybackController
-    var style: Style = .capsule
+    var style: Style = .card
 
     enum Style {
-        case capsule
         case card
         #if os(macOS)
         case docked
@@ -18,8 +17,6 @@ struct ProofreadingPlayerControls: View {
 
     var body: some View {
         switch style {
-        case .capsule:
-            capsuleContent
         case .card:
             cardContent
         #if os(macOS)
@@ -27,62 +24,6 @@ struct ProofreadingPlayerControls: View {
             dockedContent
         #endif
         }
-    }
-
-    private var capsuleContent: some View {
-        HStack(spacing: 14) {
-            Button {
-                playback.togglePlayPause()
-            } label: {
-                Image(systemName: playback.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.system(size: 15, weight: .bold))
-                    .foregroundStyle(Color.voxlineAccent)
-                    .frame(width: 30, height: 30)
-                    .background(Color.voxlineAccent.opacity(0.15), in: .circle)
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(playback.isPlaying ? String(localized: "暂停", bundle: appLocalizationBundle) : String(localized: "播放", bundle: appLocalizationBundle))
-
-            Button {
-                playback.seekRelative(by: -5.0)
-            } label: {
-                Image(systemName: "gobackward.5")
-                    .font(.system(size: 14, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "快退 5 秒", bundle: appLocalizationBundle))
-            .help(String(localized: "快退 5 秒", bundle: appLocalizationBundle))
-
-            Button {
-                playback.seekRelative(by: 5.0)
-            } label: {
-                Image(systemName: "goforward.5")
-                    .font(.system(size: 14, weight: .medium))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel(String(localized: "快进 5 秒", bundle: appLocalizationBundle))
-            .help(String(localized: "快进 5 秒", bundle: appLocalizationBundle))
-
-            PlaybackCurrentTime(playback: playback)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundStyle(.primary)
-
-            PlaybackProgressSlider(playback: playback)
-                .controlSize(.mini)
-                .tint(Color.voxlineAccent)
-                .accessibilityLabel(String(localized: "播放进度", bundle: appLocalizationBundle))
-                .frame(minWidth: 100)
-
-            Text(playback.formattedDuration)
-                .font(.system(size: 11, weight: .regular, design: .monospaced))
-                .foregroundStyle(.secondary)
-
-            speedMenu
-        }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 8)
-        .liquidGlassCapsule()
-        .disabled(!playback.isReady)
     }
 
     private var cardContent: some View {
@@ -239,7 +180,7 @@ struct ProofreadingPlayerControls: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel(playback.isPlaying ? String(localized: "暂停", bundle: appLocalizationBundle) : String(localized: "播放", bundle: appLocalizationBundle))
-            .help(playback.isPlaying ? String(localized: "暂停 (空格键)", bundle: appLocalizationBundle) : String(localized: "播放 (空格键)", bundle: appLocalizationBundle))
+            .help(playback.isPlaying ? String(localized: "暂停", bundle: appLocalizationBundle) : String(localized: "播放", bundle: appLocalizationBundle))
 
             Button {
                 playback.seekRelative(by: 5.0)

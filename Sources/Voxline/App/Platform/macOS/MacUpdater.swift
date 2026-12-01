@@ -1,26 +1,31 @@
 #if os(macOS)
 import AppKit
 import Combine
+import Observation
 import Sparkle
 import VoxlineWorkflow
 
 @MainActor
-final class MacUpdater: NSObject, ObservableObject, SPUUpdaterDelegate {
+@Observable
+final class MacUpdater: NSObject, SPUUpdaterDelegate {
     static let shared = MacUpdater()
-    @Published private(set) var canCheckForUpdates = false
-    @Published private(set) var isConfigured = false
-    @Published private(set) var automaticallyChecksForUpdates = false
-    @Published private(set) var automaticallyDownloadsUpdates = false
-    @Published private(set) var errorMessage: String?
-    private var controller: SPUStandardUpdaterController!
-    private var deferredInstallation: Task<Void, Never>?
+    private(set) var canCheckForUpdates = false
+    private(set) var isConfigured = false
+    private(set) var automaticallyChecksForUpdates = false
+    private(set) var automaticallyDownloadsUpdates = false
+    private(set) var errorMessage: String?
+    @ObservationIgnored private var controller: SPUStandardUpdaterController!
+    @ObservationIgnored private var deferredInstallation: Task<Void, Never>?
+    @ObservationIgnored private var observations: [AnyCancellable] = []
 
     private override init() {
         super.init()
         controller = SPUStandardUpdaterController(startingUpdater: false, updaterDelegate: self, userDriverDelegate: nil)
-        controller.updater.publisher(for: \.canCheckForUpdates).assign(to: &$canCheckForUpdates)
-        controller.updater.publisher(for: \.automaticallyChecksForUpdates).assign(to: &$automaticallyChecksForUpdates)
-        controller.updater.publisher(for: \.automaticallyDownloadsUpdates).assign(to: &$automaticallyDownloadsUpdates)
+        observations = [
+            controller.updater.publisher(for: \.canCheckForUpdates).sink { [weak self] in self?.canCheckForUpdates = $0 },
+            controller.updater.publisher(for: \.automaticallyChecksForUpdates).sink { [weak self] in self?.automaticallyChecksForUpdates = $0 },
+            controller.updater.publisher(for: \.automaticallyDownloadsUpdates).sink { [weak self] in self?.automaticallyDownloadsUpdates = $0 }
+        ]
     }
 
     func start() {

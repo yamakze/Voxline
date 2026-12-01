@@ -377,7 +377,6 @@ private struct IOSTaskDetailView: View {
     @State private var configuringTask = false
     @State private var showConflictSheet = false
     @State private var errorMessage: String?
-    @State private var noticeMessage: String?
     @State private var sharingFile: TemporaryExportFile?
     @State private var changingCloudService = false
     @State private var selectedMediaID: UUID?
@@ -539,10 +538,6 @@ private struct IOSTaskDetailView: View {
                 get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
                 Button(String(localized: "好", bundle: appLocalizationBundle)) { errorMessage = nil }
             } message: { Text(errorMessage ?? "") }
-            .alert(String(localized: "提示", bundle: appLocalizationBundle), isPresented: Binding(
-                get: { noticeMessage != nil }, set: { if !$0 { noticeMessage = nil } })) {
-                Button(String(localized: "好", bundle: appLocalizationBundle)) { noticeMessage = nil }
-            } message: { Text(noticeMessage ?? "") }
             .onDisappear { fileOperation?.cancel() }
         } else {
             ContentUnavailableView(String(localized: "任务不存在", bundle: appLocalizationBundle), systemImage: "tray")

@@ -31,6 +31,7 @@ public actor WhisperModelStore {
 
     public func activityChanges() -> AsyncStream<Bool> {
         let id = UUID()
+        // Keep at most 2 transitions (initial state + latest toggle) so slow observers never miss idle/busy changes.
         let (stream, continuation) = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(2))
         activityObservers[id] = continuation
         continuation.yield(operating)
@@ -107,6 +108,10 @@ public actor WhisperModelStore {
         if loadedModelID == modelID { return }
         operating = true
         defer { operating = false }
+        try await loadModel(modelID: modelID)
+    }
+
+    private func loadModel(modelID: String) async throws {
         let model = try WhisperModels.model(id: modelID)
         let inventory = try inventory(modelID: modelID)
         guard case .installed = inventory.state else {
@@ -140,18 +145,20 @@ public actor WhisperModelStore {
     func transcribe(audio: TranscriptionAudio, settings: TranscriptionSettings, seeker: TranscriptionEvidenceSeeker,
                     onProgress: @escaping @Sendable (VoxlineCore.TranscriptionProgress) -> Void) async throws -> [RawTranscriptionSegment] {
         guard !operating else { throw WhisperTranscriptionError.busy }
+        operating = true
+        defer { operating = false }
         try Task.checkCancellation()
         onProgress(.readingAudio)
         let audioArray = try Self.readPCMSamples(audio)
-        if loadedModelID != settings.modelID { onProgress(.loadingModel) }
-        try await load(modelID: settings.modelID)
+        if loadedModelID != settings.modelID {
+            onProgress(.loadingModel)
+            try await loadModel(modelID: settings.modelID)
+        }
         try Task.checkCancellation()
-        guard !operating else { throw WhisperTranscriptionError.busy }
         guard let kit = loadedKit, loadedModelID == settings.modelID else { throw WhisperModelError.notInstalled }
-        operating = true
         let previousSeeker = kit.segmentSeeker
         kit.segmentSeeker = seeker
-        defer { seeker.stopProgress(); kit.segmentSeeker = previousSeeker; operating = false }
+        defer { seeker.stopProgress(); kit.segmentSeeker = previousSeeker }
         var language = settings.languageCode
         if settings.languageMode == .automatic {
             onProgress(.detectingLanguage)
@@ -187,6 +194,7 @@ public actor WhisperModelStore {
     static func readPCMSamples(_ audio: TranscriptionAudio) throws -> [Float] {
         let file = try AVAudioFile(forReading: audio.localURL)
         let format = file.processingFormat
+        // Enforce the 120s chunk limit (120 * 16_000 = 1_920_000 samples at 16 kHz mono Float32).
         guard format.sampleRate == 16_000, format.channelCount == 1,
               file.fileFormat.commonFormat == .pcmFormatFloat32, file.length > 0, file.length <= 1_920_000,
               audio.durationMilliseconds == (file.length + 15) / 16 else {

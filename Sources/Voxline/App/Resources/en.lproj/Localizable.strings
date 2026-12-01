@@ -457,13 +457,11 @@
 "语言状态" = "Language Status";
 "语言识别" = "Language Detection";
 "语音转写" = "Speech Transcription";
-"请先在左侧添加音视频。" = "Please add audio and video on the left side first.";
+"请先添加音视频。" = "Please add audio or video first.";
 "请先添加本地音视频。" = "Please add local audio and video first.";
 "请在语言设置中完成下载后继续翻译。" = "Download the required languages in Language Settings, then continue translation.";
 "请求下载云端任务" = "Download Cloud Task";
 "请求下载失败：%@" = "Download request failed: %1$@";
-"请点击右上角“调整参数与媒体”导入音视频。" = "Please click \"Adjust Parameters and Media\" in the upper right corner to import audio and video.";
-"请点击右上角参数菜单添加音视频。" = "Please click the parameter menu in the upper right corner to add audio and video.";
 "本地媒体文件已移动或无法访问。" = "The local media file has moved or is unavailable.";
 "请输入有效的 HTTP 或 HTTPS API 根地址。" = "Please enter a valid HTTP or HTTPS API root address.";
 "请输入转写模型 ID。" = "Enter a transcription model ID.";
@@ -604,7 +602,6 @@
 "重译" = "Retranslate";
 "重新关联…" = "Relink…";
 "字幕文件" = "Subtitle File";
-"请点击右上角“调整参数”添加音视频。" = "Tap “Adjust Parameters” in the top right to add media.";
 "导出软字幕视频" = "Export Soft Subtitles";
 "取消选择" = "Deselect";
 "快退 5 秒" = "Skip Back 5 Seconds";
@@ -738,8 +735,6 @@
 "全屏" = "Full Screen";
 "退出全屏" = "Exit Full Screen";
 "全屏 (⌃⌘F)" = "Full Screen (⌃⌘F)";
-"播放 (空格键)" = "Play (Space)";
-"暂停 (空格键)" = "Pause (Space)";
 "上移" = "Move Up";
 "下移" = "Move Down";
 "选择预览字幕" = "Choose Preview Cue";

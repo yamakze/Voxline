@@ -85,6 +85,7 @@ distribution = os.environ.get("VOXLINE_MAC_DISTRIBUTION") == "1"
 timestamp_options = ["--timestamp"] if distribution else ["--timestamp=none"]
 signing_options = ["--options", "runtime", *timestamp_options] if distribution else timestamp_options
 framework_version = framework / "Versions/B"
+# Sign embedded Sparkle XPCs/helpers from inside out before signing the outer framework and app bundle.
 for component in (framework_version / "XPCServices/Installer.xpc", framework_version / "XPCServices/Downloader.xpc",
                   framework_version / "Autoupdate", framework_version / "Updater.app", framework):
     subprocess.run(["codesign", "--force", "--sign", identity, "--options", "runtime", *timestamp_options,

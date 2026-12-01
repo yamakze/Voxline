@@ -368,12 +368,21 @@ public struct TaskSyncSettingsView: View {
 
     // MARK: - Live Sync Monitor Card
     private var liveMonitorCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            let taskCount = settings.fileStates.keys.filter { $0.pathExtension == "voxline" }.count
-            let mediaCount = settings.fileStates.keys.filter { $0.pathExtension != "voxline" }.count
-            let conflictCount = settings.fileStates.values.filter { $0 == .conflict }.count
-            let uploadingCount = settings.fileStates.values.filter { $0 == .uploading || $0 == .waitingForUpload }.count
-            let downloadingCount = settings.fileStates.values.filter { $0 == .downloading || $0 == .notDownloaded }.count
+        var taskCount = 0
+        var mediaCount = 0
+        var conflictCount = 0
+        var uploadingCount = 0
+        var downloadingCount = 0
+        for (url, state) in settings.fileStates {
+            if url.pathExtension == "voxline" { taskCount += 1 } else { mediaCount += 1 }
+            switch state {
+            case .conflict: conflictCount += 1
+            case .uploading, .waitingForUpload: uploadingCount += 1
+            case .downloading, .notDownloaded: downloadingCount += 1
+            default: break
+            }
+        }
+        return VStack(alignment: .leading, spacing: 10) {
 
             HStack(spacing: 20) {
                 HStack(spacing: 7) {

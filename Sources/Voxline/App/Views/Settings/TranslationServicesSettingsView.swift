@@ -7,8 +7,6 @@ public struct TranslationServicesSettingsView: View {
     @State private var isAddingService = false
     @State private var editingService: TranslationServiceConfig?
     @State private var errorMessage: String?
-    @State private var connectionTask: Task<Void, Never>?
-    @State private var bindingService: TranslationServiceConfig?
     @State private var deletingService: TranslationServiceConfig?
     private var onBindService: ((TranslationServiceConfig) throws -> Void)?
     private var referencedService: TranslationServiceConfig?
@@ -105,7 +103,6 @@ public struct TranslationServicesSettingsView: View {
             }
         }
         #endif
-        .onDisappear { connectionTask?.cancel() }
         .sheet(isPresented: $isAddingService) {
             ServiceEditorModal(service: nil, store: store) { newService, key in
                 try await store.addOrUpdate(newService, apiKey: key)
@@ -115,18 +112,6 @@ public struct TranslationServicesSettingsView: View {
             ServiceEditorModal(service: service, store: store) { updated, key in
                 try await store.addOrUpdate(updated, apiKey: key)
             }
-        }
-        .confirmationDialog(String(localized: "本次任务使用此服务？", bundle: appLocalizationBundle), isPresented: Binding(
-            get: { bindingService != nil }, set: { if !$0 { bindingService = nil } }), titleVisibility: .visible) {
-            Button(String(localized: "绑定到本次任务", bundle: appLocalizationBundle)) {
-                do {
-                    if let bindingService { try onBindService?(bindingService) }
-                    bindingService = nil
-                } catch { errorMessage = error.localizedDescription }
-            }
-            Button(String(localized: "取消", bundle: appLocalizationBundle), role: .cancel) { bindingService = nil }
-        } message: {
-            Text(String(localized: "本次任务将使用所选服务地址和模型，保留原目标语言、批量数量、提示词与已有译文。\n\(bindingService?.name ?? "") · \(bindingService?.modelID ?? "")\n\(bindingService?.baseURL.absoluteString ?? "")", bundle: appLocalizationBundle))
         }
         .confirmationDialog(String(localized: "删除翻译服务？", bundle: appLocalizationBundle), isPresented: Binding(
             get: { deletingService != nil }, set: { if !$0 { deletingService = nil } }), titleVisibility: .visible) {
@@ -203,7 +188,8 @@ public struct TranslationServicesSettingsView: View {
             HStack(spacing: 8) {
                 if onBindService != nil {
                     Button(referencedService?.id == service.id ? String(localized: "已绑定", bundle: appLocalizationBundle) : String(localized: "使用", bundle: appLocalizationBundle)) {
-                        bindingService = service
+                        do { try onBindService?(service) }
+                        catch { errorMessage = error.localizedDescription }
                     }
                     .buttonStyle(.bordered)
                     .controlSize(.small)

@@ -85,16 +85,21 @@ public struct MediaDetailProofreadingView: View {
                 .disabled(queue.taskID != nil || session.editingSnapshot?.id != nil)
                 .help(String(localized: "添加字幕", bundle: appLocalizationBundle))
 
-                Button(String(localized: "撤销", bundle: appLocalizationBundle), systemImage: "arrow.uturn.backward") {
-                    do {
-                        try session.undo(in: item, onCommit: onCommit)
-                    } catch {
-                        session.errorMessage = error.localizedDescription
+                if session.editingSnapshot == nil {
+                    Button(String(localized: "撤销", bundle: appLocalizationBundle), systemImage: "arrow.uturn.backward") {
+                        do {
+                            try session.undo(in: item, onCommit: onCommit)
+                        } catch {
+                            session.errorMessage = error.localizedDescription
+                        }
                     }
+                    .disabled(!session.canUndo(in: item) || queue.taskID != nil)
+                    .keyboardShortcut("z", modifiers: [.command])
+                    .help(String(localized: "撤销最近一次编辑 (⌘Z)", bundle: appLocalizationBundle))
+                } else {
+                    Button(String(localized: "撤销", bundle: appLocalizationBundle), systemImage: "arrow.uturn.backward") {}
+                        .disabled(true)
                 }
-                .disabled(!session.canUndo(in: item) || queue.taskID != nil)
-                .keyboardShortcut("z", modifiers: [.command])
-                .help(String(localized: "撤销最近一次编辑 (⌘Z)", bundle: appLocalizationBundle))
 
                 Menu {
                     SubtitleImportActions(state: importState, item: item,

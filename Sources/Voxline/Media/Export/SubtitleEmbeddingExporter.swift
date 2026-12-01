@@ -1,6 +1,7 @@
 @preconcurrency import AVFoundation
 import CoreMedia
 import Foundation
+import Synchronization
 import VoxlineCore
 
 public enum SubtitleEmbeddingError: LocalizedError {
@@ -224,7 +225,10 @@ public enum SubtitleEmbeddingExporter {
             offsetToData: 0, dataLength: data.count, flags: 0, blockBufferOut: &block) == noErr, let block else {
             throw SubtitleEmbeddingError.invalidText
         }
-        let copied = data.withUnsafeBytes { CMBlockBufferReplaceDataBytes(with: $0.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count) }
+        let copied = data.withUnsafeBytes { bufferPtr -> OSStatus in
+            guard let baseAddress = bufferPtr.baseAddress else { return kCMBlockBufferBadBlockLengthErr }
+            return CMBlockBufferReplaceDataBytes(with: baseAddress, blockBuffer: block, offsetIntoDestination: 0, dataLength: data.count)
+        }
         var timing = CMSampleTimingInfo(duration: CMTime(value: end - start, timescale: 1000),
             presentationTimeStamp: CMTime(value: start, timescale: 1000), decodeTimeStamp: .invalid)
         var size = data.count
@@ -240,12 +244,15 @@ public enum SubtitleEmbeddingExporter {
 /// Serializes native finish/cancel calls. Cancellation resumes only after cancelWriting has stopped
 /// the writer, so temporary-file cleanup cannot race a still-running native finalization.
 final class SubtitleEmbeddingFinalization: @unchecked Sendable {
+    private struct State: Sendable {
+        var continuation: CheckedContinuation<Void, Never>?
+        var finished = false
+        var cancelled = false
+    }
+
     private let writer: AVAssetWriter
     private let queue = DispatchQueue(label: "Voxline.SubtitleEmbedding.Finalization")
-    private let lock = NSLock()
-    private var continuation: CheckedContinuation<Void, Never>?
-    private var finished = false
-    private var cancelled = false
+    private let state = Mutex(State())
     // Accessed only on the serial native-operation queue.
     private var finalizationStarted = false
 
@@ -254,15 +261,15 @@ final class SubtitleEmbeddingFinalization: @unchecked Sendable {
     func wait() async {
         await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
-                let alreadyFinished = lock.withLock {
-                    if finished { return true }
-                    self.continuation = continuation
+                let alreadyFinished = state.withLock { current in
+                    if current.finished { return true }
+                    current.continuation = continuation
                     return false
                 }
                 if alreadyFinished { continuation.resume() }
                 else {
                     queue.async {
-                        guard !self.lock.withLock({ self.cancelled }) else { return }
+                        guard !self.state.withLock({ $0.cancelled }) else { return }
                         self.finalizationStarted = true
                         self.writer.finishWriting {
                             self.queue.async { self.complete() }
@@ -274,9 +281,9 @@ final class SubtitleEmbeddingFinalization: @unchecked Sendable {
     }
 
     private func cancel() {
-        let shouldCancel = lock.withLock {
-            guard !finished, !cancelled else { return false }
-            cancelled = true
+        let shouldCancel = state.withLock { current in
+            guard !current.finished, !current.cancelled else { return false }
+            current.cancelled = true
             return true
         }
         guard shouldCancel else { return }
@@ -288,11 +295,11 @@ final class SubtitleEmbeddingFinalization: @unchecked Sendable {
     }
 
     private func complete() {
-        let waiting = lock.withLock { () -> CheckedContinuation<Void, Never>? in
-            guard !finished else { return nil }
-            finished = true
-            let waiting = continuation
-            continuation = nil
+        let waiting = state.withLock { current -> CheckedContinuation<Void, Never>? in
+            guard !current.finished else { return nil }
+            current.finished = true
+            let waiting = current.continuation
+            current.continuation = nil
             return waiting
         }
         waiting?.resume()

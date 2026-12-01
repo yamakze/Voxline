@@ -145,6 +145,7 @@ public enum SubtitleSegmenter {
                            (words[end].startSeconds - words[end - 1].endSeconds) * 1000 >= Double(policy.silenceMilliseconds) { break }
                         if punctuation == .pause {
                             preferredEnd = end
+                            // Allow pause punctuation to split early once a cue reaches 2.5s or half max width.
                             if width >= policy.maximumWidth / 2 || duration >= 2500 { break }
                         }
                     }
@@ -173,6 +174,7 @@ public enum SubtitleSegmenter {
                                         index > 0 ? entries[index - 1].cue.endMilliseconds : evidence.sourceStartMilliseconds)
             cue.endMilliseconds = min(rangeEnd, cue.endMilliseconds)
             let nextStart = index + 1 < entries.count ? max(cue.startMilliseconds, entries[index + 1].cue.startMilliseconds) : rangeEnd
+            // Clamp minor Whisper timestamp rounding overlaps (<= 50 ms) to the next cue boundary; larger overlaps fail validation.
             if cue.endMilliseconds > nextStart, cue.endMilliseconds - nextStart <= 50 {
                 cue.endMilliseconds = nextStart
             }
@@ -197,10 +199,11 @@ public enum SubtitleSegmenter {
     private static func timedCue(sourceID: UUID, segmentIndex: Int, wordIndex: Int?,
                                  start: Double, end: Double, text: String) throws -> SubtitleCue {
         guard segmentIndex <= 0xFFFFFF, wordIndex.map({ $0 < Int(UInt32.max) }) != false,
+              // Tolerate up to -50 ms rounding jitter from Whisper window alignment before clamping.
               start >= -0.05, end * 1000 < Double(Int64.max) else { throw SubtitleSegmentationError.invalidRange }
         var bytes = withUnsafeBytes(of: sourceID.uuid) { Array($0) }
         let anchor = (UInt64(segmentIndex) << 32) | UInt64(wordIndex.map(UInt32.init) ?? UInt32.max)
-        // Preserve the UUID variant/version and use a bijection within the source namespace.
+        // Preserve bytes 0..8 (including RFC 4122 version at byte 6 and variant at byte 8); XOR the 56-bit anchor into bytes 9..15.
         for index in 0..<7 { bytes[index + 9] ^= UInt8(truncatingIfNeeded: anchor >> (index * 8)) }
         let id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
                              bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
@@ -217,15 +220,22 @@ public enum SubtitleSegmenter {
         text.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
     }
 
+    private static let enclosingPunctuation = CharacterSet(charactersIn: "\"'”’）)]}")
+    private static let abbreviations: Set<String> = ["mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e."]
+
+    private static func isDoubleWidth(_ character: Character) -> Bool {
+        character.unicodeScalars.contains { scalar in
+            (0x1100...0x11FF).contains(scalar.value) || (0x2E80...0xA4CF).contains(scalar.value) ||
+            (0xAC00...0xD7AF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value) ||
+            (0xFE10...0xFE6F).contains(scalar.value) || (0xFF01...0xFF60).contains(scalar.value) ||
+            (0x1F300...0x1FAFF).contains(scalar.value) || (0x20000...0x3FFFF).contains(scalar.value)
+        }
+    }
+
     /// CJK/full-width graphemes count as two columns; this is a text budget, not font measurement.
     static func visualWidth(_ text: String) -> Int {
         text.reduce(0) { width, character in
-            width + (character.unicodeScalars.contains { scalar in
-                (0x1100...0x11FF).contains(scalar.value) || (0x2E80...0xA4CF).contains(scalar.value) ||
-                (0xAC00...0xD7AF).contains(scalar.value) || (0xF900...0xFAFF).contains(scalar.value) ||
-                (0xFE10...0xFE6F).contains(scalar.value) || (0xFF01...0xFF60).contains(scalar.value) ||
-                (0x1F300...0x1FAFF).contains(scalar.value) || (0x20000...0x3FFFF).contains(scalar.value)
-            } ? 2 : 1)
+            width + (isDoubleWidth(character) ? 2 : 1)
         }
     }
 
@@ -234,16 +244,16 @@ public enum SubtitleSegmenter {
         let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.allSatisfy({ $0.isPunctuation }) { return false }
         if first.isWhitespace { return true }
-        return visualWidth(String(first)) == 2 || current.last.map { visualWidth(String($0)) == 2 } == true
+        return isDoubleWidth(first) || current.last.map(isDoubleWidth) == true
     }
 
     private enum Punctuation { case sentence, pause, none }
     private static func finalPunctuation(_ text: String) -> Punctuation {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "\"'”’）)]}"))
+            .trimmingCharacters(in: enclosingPunctuation)
         guard let last = value.last else { return .none }
         if "。！？!?…".contains(last) { return .sentence }
-        if last == ".", !["mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e."].contains(value.lowercased()),
+        if last == ".", !abbreviations.contains(value.lowercased()),
            value.filter({ $0 == "." }).count == 1 { return .sentence }
         return "，,；;：:、".contains(last) ? .pause : .none
     }

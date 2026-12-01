@@ -4,6 +4,13 @@ import Foundation
 /// Preserve legacy AAC's implicit priming when AssetWriter adds a zero-origin edit.
 /// Only movie metadata is changed; encoded packets and their file offsets stay intact.
 enum SubtitleEmbeddingAudioTiming {
+    private static let soundHandlerType = Data("soun".utf8)
+    private static let freeBoxType = Data("free".utf8)
+    private static let moovBoxType = Data("moov".utf8)
+    // Standard AAC encoder priming duration (2112 samples) and 16.16 fixed-point rate 1.0.
+    private static let aacPrimingSamples: Int64 = 2112
+    private static let normalFixedPointRate: UInt64 = 0x0001_0000
+
     static func preserveImplicitPriming(_ priming: CMTime, from source: URL, audioTrackID: CMPersistentTrackID, in output: URL) throws {
         let original = try FileHandle(forReadingFrom: source)
         defer { try? original.close() }
@@ -18,7 +25,8 @@ enum SubtitleEmbeddingAudioTiming {
         if try boxes(sourceMovie, in: sourceTrack.body).contains(where: { $0.type == "edts" }) { return }
 
         let file = try FileHandle(forUpdating: output)
-        defer { try? file.close() }
+        var fileClosed = false
+        defer { if !fileClosed { try? file.close() } }
         let (base, movie) = try movieHeader(file)
         let children = try boxes(movie, in: 0..<movie.count)
         guard let movieHeader = children.first(where: { $0.type == "mvhd" }) else { throw SubtitleEmbeddingError.invalidOutput }
@@ -31,7 +39,7 @@ enum SubtitleEmbeddingAudioTiming {
             guard let media = trackChildren.first(where: { $0.type == "mdia" }) else { continue }
             let mediaChildren = try boxes(movie, in: media.body)
             guard let handler = mediaChildren.first(where: { $0.type == "hdlr" }), handler.body.count >= 12,
-                  movie[(handler.body.lowerBound + 8)..<(handler.body.lowerBound + 12)] == Data("soun".utf8) else { continue }
+                  movie[(handler.body.lowerBound + 8)..<(handler.body.lowerBound + 12)] == soundHandlerType else { continue }
             guard let mediaHeader = mediaChildren.first(where: { $0.type == "mdhd" }),
                   let trackHeader = trackChildren.first(where: { $0.type == "tkhd" }),
                   let edits = trackChildren.first(where: { $0.type == "edts" }),
@@ -43,10 +51,10 @@ enum SubtitleEmbeddingAudioTiming {
                   try unsigned(movie, at: list.body.lowerBound + 4, count: 4) == 1 else { throw SubtitleEmbeddingError.unsupportedFormat }
             let mediaScale = try unsigned(movie, at: mediaHeader.body.lowerBound + (mediaVersion == 1 ? 20 : 12), count: 4)
             guard let mediaTimeScale = Int32(exactly: mediaScale), mediaTimeScale > 0,
-                  priming == CMTime(value: 2112, timescale: mediaTimeScale) else { throw SubtitleEmbeddingError.unsupportedFormat }
+                  priming == CMTime(value: aacPrimingSamples, timescale: mediaTimeScale) else { throw SubtitleEmbeddingError.unsupportedFormat }
             let origin = list.body.lowerBound + (editVersion == 1 ? 16 : 12), width = editVersion == 1 ? 8 : 4
             guard try unsigned(movie, at: origin, count: width) == 0,
-                  try unsigned(movie, at: origin + width, count: 4) == 0x0001_0000 else { throw SubtitleEmbeddingError.unsupportedFormat }
+                  try unsigned(movie, at: origin + width, count: 4) == normalFixedPointRate else { throw SubtitleEmbeddingError.unsupportedFormat }
             let mediaDuration = try unsigned(movie, at: mediaHeader.body.lowerBound + (mediaVersion == 1 ? 24 : 16), count: mediaVersion == 1 ? 8 : 4)
             guard let durationValue = Int64(exactly: mediaDuration) else { throw SubtitleEmbeddingError.invalidOutput }
             let rawDuration = CMTimeConvertScale(CMTime(value: durationValue, timescale: mediaTimeScale), timescale: movieTimeScale, method: .roundAwayFromZero).value
@@ -60,7 +68,9 @@ enum SubtitleEmbeddingAudioTiming {
                 try write(UInt64(rawDuration), width: movieVersion == 1 ? 8 : 4, at: base + UInt64(movieDurationOffset), to: file)
             }
             try file.seek(toOffset: base + UInt64(edits.body.lowerBound - 4))
-            try file.write(contentsOf: Data("free".utf8))
+            try file.write(contentsOf: freeBoxType)
+            try file.close()
+            fileClosed = true
             return
         }
         throw SubtitleEmbeddingError.invalidOutput
@@ -77,7 +87,7 @@ enum SubtitleEmbeddingAudioTiming {
             let headerSize: UInt64 = smallSize == 1 ? 16 : 8
             let size = smallSize == 1 ? try unsigned(header, at: 8, count: 8) : (smallSize == 0 ? length - offset : smallSize)
             guard size >= headerSize, size <= length - offset else { throw SubtitleEmbeddingError.invalidOutput }
-            if header[4..<8] == Data("moov".utf8) {
+            if header[4..<8] == moovBoxType {
                 try file.seek(toOffset: offset + headerSize)
                 let body = try file.read(upToCount: Int(size - headerSize)) ?? Data()
                 guard body.count == Int(size - headerSize) else { throw SubtitleEmbeddingError.invalidOutput }

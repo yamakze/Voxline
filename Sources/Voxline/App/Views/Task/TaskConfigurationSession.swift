@@ -95,7 +95,7 @@ final class TaskConfigurationSession {
     var preflightBlockReason: String? {
         let totalCount = existingItems.count + candidates.filter({ $0.error == nil }).count
         if totalCount == 0 {
-            return String(localized: "请先在左侧添加音视频。", bundle: appLocalizationBundle)
+            return String(localized: "请先添加音视频。", bundle: appLocalizationBundle)
         }
         for candidate in candidates where candidate.error == nil {
             if candidate.inspection != nil && candidate.trackID == nil {

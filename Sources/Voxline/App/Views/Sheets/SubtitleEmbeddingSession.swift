@@ -34,6 +34,7 @@ final class SubtitleEmbeddingSession {
     func cancel() { exportTask?.cancel() }
 
     func startExport(to destination: URL, accessDirectory directory: URL, allowOverwrite: Bool) {
+        exportTask?.cancel()
         errorMessage = nil
         exportedURL = nil
         isExporting = true

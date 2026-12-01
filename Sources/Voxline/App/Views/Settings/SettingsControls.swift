@@ -2,12 +2,13 @@ import SwiftUI
 
 // MARK: - Storage usage
 public struct StorageSegment: Identifiable {
-    public let id = UUID()
+    public let id: String
     public let title: String
     public let byteCount: Int64
     public let color: Color
 
-    public init(title: String, byteCount: Int64, color: Color) {
+    public init(id: String? = nil, title: String, byteCount: Int64, color: Color) {
+        self.id = id ?? title
         self.title = title
         self.byteCount = byteCount
         self.color = color

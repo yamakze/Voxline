@@ -28,6 +28,7 @@ public struct ModelManagementView: View {
     }
 
     public var body: some View {
+        let totalBytes = modelManager.totalDiskUsage()
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
                 // Storage Breakdown Card
@@ -36,7 +37,6 @@ public struct ModelManagementView: View {
                         Label(String(localized: "模型储存空间", bundle: appLocalizationBundle), systemImage: "internaldrive")
                             .font(.headline)
                         Spacer()
-                        let totalBytes = modelManager.totalDiskUsage()
                         let mb = Double(totalBytes) / 1_000_000.0
                         Text(mb >= 1000 ? String(format: String(localized: "已用 %.2f GB", bundle: appLocalizationBundle), locale: .current, mb / 1000.0) : String(format: String(localized: "已用 %.0f MB", bundle: appLocalizationBundle), locale: .current, mb))
                             .font(.subheadline.monospacedDigit().bold())
@@ -44,7 +44,7 @@ public struct ModelManagementView: View {
                     }
 
                     StorageBreakdownBar(
-                        totalDiskBytes: max(modelManager.totalDiskUsage(), 1),
+                        totalDiskBytes: max(totalBytes, 1),
                         segments: storageSegments
                     ) {
                         #if os(macOS)

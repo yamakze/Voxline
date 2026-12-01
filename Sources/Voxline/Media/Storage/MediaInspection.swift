@@ -116,6 +116,9 @@ public actor MediaInspector {
                                          fingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined(),
                                          durationMilliseconds: Int64((seconds * 1000).rounded()),
                                          videoTracks: videoTracks, audioTracks: audioTracks)
+        if inspectedFiles.count >= 256 {
+            inspectedFiles.removeAll(keepingCapacity: true)
+        }
         inspectedFiles[cacheKey] = (size, modified, inspection)
         return inspection
     }

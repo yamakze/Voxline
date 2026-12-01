@@ -23,16 +23,16 @@ struct MacWorkspaceCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button(String(localized: "新建标签页", bundle: appLocalizationBundle)) {
-                NSApp.sendAction(#selector(NSWindow.newWindowForTab(_:)), to: nil, from: nil)
-            }
-            .keyboardShortcut("n", modifiers: .command)
-
             Button(String(localized: "新建任务", bundle: appLocalizationBundle)) {
                 files?.createTask()
             }
-            .keyboardShortcut("t", modifiers: .command)
+            .keyboardShortcut("n", modifiers: .command)
             .disabled(files == nil)
+
+            Button(String(localized: "新建标签页", bundle: appLocalizationBundle)) {
+                NSApp.sendAction(#selector(NSWindow.newWindowForTab(_:)), to: nil, from: nil)
+            }
+            .keyboardShortcut("t", modifiers: .command)
 
             Button(String(localized: "打开任务文件…", bundle: appLocalizationBundle)) {
                 files?.openTask()

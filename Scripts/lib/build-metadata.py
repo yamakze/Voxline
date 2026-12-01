@@ -19,6 +19,7 @@ if sys.argv[1:] == ["version"]:
         print(requested)
         sys.exit(0)
     now = datetime.datetime.now(datetime.timezone.utc)
+    # Encode UTC date/time as a monotonically increasing CFBundleVersion within Apple's 3-part integer limit (<= 9999.99.99).
     version = ((now.date() - datetime.date(2020, 1, 1)).days, now.hour, now.minute)
     record = settings / "build-version"
     if record.exists():

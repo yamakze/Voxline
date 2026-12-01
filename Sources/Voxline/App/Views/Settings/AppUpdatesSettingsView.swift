@@ -82,7 +82,7 @@ private struct AppIconView: View {
 
 #if os(macOS)
 public struct MacCheckForUpdatesButton: View {
-    @ObservedObject private var updater = MacUpdater.shared
+    private var updater = MacUpdater.shared
 
     public init() {}
 
@@ -112,7 +112,7 @@ public struct AppUpdatesSettingsView: View {
 
 #if os(macOS)
 private struct MacAppUpdatesSettingsView: View {
-    @ObservedObject private var updater = MacUpdater.shared
+    private var updater = MacUpdater.shared
 
     private var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"

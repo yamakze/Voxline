@@ -1,0 +1,62 @@
+import Foundation
+import Testing
+import VoxlineCore
+import VoxlineMedia
+@testable import VoxlineApp
+
+@Suite("Export session integration", .serialized) @MainActor
+struct ExportSessionIntegrationTests {
+    @Test func burnInSessionDefaultsAndOptionChangesResetStaleState() throws {
+        let translatedCue = try SubtitleCue(
+            id: UUID(),
+            startMilliseconds: 0,
+            endMilliseconds: 1000,
+            sourceText: "Hello",
+            translation: .succeeded(text: "你好", sourceRevision: 0)
+        )
+        let translatedItem = TaskMediaItem(title: "Sample", kind: .video, source: .unassociated, cues: [translatedCue])
+        let translatedSession = SubtitleBurnInSession(item: translatedItem)
+        #expect(translatedSession.options.kind == .bilingual)
+        #expect(translatedSession.previewCueID == translatedCue.id)
+        #expect(translatedSession.fileName == "Sample.subtitled.mp4")
+
+        translatedSession.exportedURL = URL(fileURLWithPath: "/tmp/stale.mp4")
+        translatedSession.errorMessage = "stale"
+        translatedSession.options.codec = .hevc
+        #expect(translatedSession.exportedURL == nil)
+        #expect(translatedSession.errorMessage == nil)
+
+        translatedSession.close()
+        #expect(translatedSession.plan == nil)
+
+        let untranslatedCue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 1000, sourceText: "Only source")
+        let sourceItem = TaskMediaItem(title: "Clip", kind: .video, source: .unassociated, cues: [untranslatedCue])
+        let sourceSession = SubtitleBurnInSession(item: sourceItem)
+        #expect(sourceSession.options.kind == .source)
+    }
+
+    @Test func embeddingSessionResolvesKindAndLanguageTagFromTaskParameters() throws {
+        let cue = try SubtitleCue(
+            id: UUID(),
+            startMilliseconds: 0,
+            endMilliseconds: 1200,
+            sourceText: "Line",
+            translation: .succeeded(text: "台词", sourceRevision: 0)
+        )
+        let item = TaskMediaItem(title: "Movie.mov", kind: .video, source: .unassociated, cues: [cue])
+        let parameters = try TaskParameters(
+            transcription: TranscriptionSettings(modelID: "openai_whisper-base", languageMode: .specified, languageCode: "en"),
+            translation: TranslationSettings(engine: .appleTranslation, targetLanguage: "zh-Hans")
+        )
+        let task = ProcessingTask(title: "Export", parameters: parameters, items: [item])
+        let session = SubtitleEmbeddingSession(item: item, task: task)
+
+        #expect(session.missingTranslationCount == 0)
+        #expect(session.selectedKind == .bilingual)
+        #expect(session.fileName == "Movie.embedded.mp4")
+        #expect(session.languageTag == "zh-Hans")
+
+        session.selectedKind = .source
+        #expect(session.languageTag == "en")
+    }
+}
