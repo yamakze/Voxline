@@ -52,6 +52,8 @@ public final class TaskSyncCoordinator {
         let hasConflict: Bool
     }
     @ObservationIgnored private var documentRevisions: [URL: DocumentRevision] = [:]
+    @ObservationIgnored private var revisionAccessTimes: [URL: UInt64] = [:]
+    @ObservationIgnored private var revisionAccessTick: UInt64 = 0
     @ObservationIgnored private var refreshWork: Task<Void, Never>?
     @ObservationIgnored private var changedURLs = Set<URL>()
     @ObservationIgnored private var needsDirectoryScan = false
@@ -216,6 +218,7 @@ public final class TaskSyncCoordinator {
 
     public func refresh() {
         documentRevisions = [:] // An explicit refresh also retries files without a metadata change.
+        revisionAccessTimes = [:]
         scheduleRefresh()
     }
 
@@ -317,10 +320,18 @@ public final class TaskSyncCoordinator {
             if changed == nil {
                 let active = Set(urls)
                 documentRevisions = documentRevisions.filter { active.contains($0.key) }
-            } else if documentRevisions.count > 512 {
-                documentRevisions.removeAll(keepingCapacity: true)
+                revisionAccessTimes = revisionAccessTimes.filter { active.contains($0.key) }
             }
-            for url in urls where documents.contains(url) { documentRevisions[url] = revisions[url] }
+            for url in urls where documents.contains(url) {
+                documentRevisions[url] = revisions[url]
+                revisionAccessTick &+= 1
+                revisionAccessTimes[url] = revisionAccessTick
+            }
+            while documentRevisions.count > 512,
+                  let oldestKey = revisionAccessTimes.min(by: { $0.value < $1.value })?.key {
+                documentRevisions.removeValue(forKey: oldestKey)
+                revisionAccessTimes.removeValue(forKey: oldestKey)
+            }
             errorMessage = nil
         } catch {
             if refreshGeneration == generation { errorMessage = error.localizedDescription }
@@ -369,7 +380,7 @@ public final class TaskSyncCoordinator {
     private func stopObserving() {
         refreshGeneration = UUID()
         refreshWork?.cancel(); refreshWork = nil
-        changedURLs = []; needsDirectoryScan = false; documentRevisions = [:]
+        changedURLs = []; needsDirectoryScan = false; documentRevisions = [:]; revisionAccessTimes = [:]
         if let presenter { NSFileCoordinator.removeFilePresenter(presenter) }
         presenter = nil
         query?.stop(); query = nil

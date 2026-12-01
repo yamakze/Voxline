@@ -37,7 +37,8 @@ public struct MediaInspection: Sendable {
 /// Inspect tracks and a bounded head/tail fingerprint off the main actor.
 public actor MediaInspector {
     public static let shared = MediaInspector()
-    private var inspectedFiles: [URL: (size: Int, modified: Date, inspection: MediaInspection)] = [:]
+    private var inspectedFiles: [URL: (size: Int, modified: Date, inspection: MediaInspection, accessedAt: UInt64)] = [:]
+    private var cacheAccessTick: UInt64 = 0
     public init() {}
 
     public nonisolated static func kind(of url: URL) throws -> TaskMediaKind {
@@ -72,7 +73,10 @@ public actor MediaInspector {
         }
         defer { try? handle.close() }
         let cacheKey = url.standardizedFileURL
-        if let cached = inspectedFiles[cacheKey], cached.size == size, cached.modified == modified {
+        if var cached = inspectedFiles[cacheKey], cached.size == size, cached.modified == modified {
+            cacheAccessTick &+= 1
+            cached.accessedAt = cacheAccessTick
+            inspectedFiles[cacheKey] = cached
             let previous = cached.inspection
             return MediaInspection(url: url, kind: kind, byteCount: previous.byteCount, fingerprint: previous.fingerprint,
                                    durationMilliseconds: previous.durationMilliseconds,
@@ -116,10 +120,12 @@ public actor MediaInspector {
                                          fingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined(),
                                          durationMilliseconds: Int64((seconds * 1000).rounded()),
                                          videoTracks: videoTracks, audioTracks: audioTracks)
-        if inspectedFiles.count >= 256 {
-            inspectedFiles.removeAll(keepingCapacity: true)
+        if inspectedFiles[cacheKey] == nil, inspectedFiles.count >= 256,
+           let oldestKey = inspectedFiles.min(by: { $0.value.accessedAt < $1.value.accessedAt })?.key {
+            inspectedFiles.removeValue(forKey: oldestKey)
         }
-        inspectedFiles[cacheKey] = (size, modified, inspection)
+        cacheAccessTick &+= 1
+        inspectedFiles[cacheKey] = (size, modified, inspection, cacheAccessTick)
         return inspection
     }
 

@@ -10,7 +10,7 @@ Voxline does not operate an account service or a centralized subtitle backend. A
 | --- | --- | --- |
 | 端侧 WhisperKit 转写<br>Local WhisperKit Transcription | 本地设备处理<br>On-device processing | 音频在设备本地 Core ML 环境下解码并转写，模型权重经由沙盒独立下载与存储。<br>Audio is decoded and transcribed locally via Core ML; model weights are downloaded directly to the application sandbox. |
 | Apple 本机翻译<br>Apple Translation | 本地设备处理<br>On-device processing | 调用系统翻译框架与本地已安装的离线语言包完成翻译，无外部网络请求。<br>Processed locally using system translation frameworks and installed offline language assets. |
-| 云端语音转写<br>Cloud Transcription | 用户配置的服务端点<br>Configured provider endpoint | 提取后的音频切片发送至用户填写的服务接口（如 OpenAI Audio、Gemini、百炼）。支持 HTTPS 与用户自定义的局域网 HTTP 兼容端点（iOS 工程配置 `NSAllowsArbitraryLoads = true`）。<br>Extracted audio chunks are transmitted to the user-specified provider endpoint (HTTPS or custom local HTTP; `NSAllowsArbitraryLoads = true` on iOS). |
+| 云端语音转写<br>Cloud Transcription | 用户配置的服务端点<br>Configured provider endpoint | 提取后的音频切片发送至用户填写的服务接口（如 OpenAI Audio、Gemini、百炼）。支持 HTTPS 与用户自定义的 HTTP 兼容端点（iOS 工程配置 `NSAllowsArbitraryLoads = true`）。<br>Extracted audio chunks are transmitted to the user-specified provider endpoint (HTTPS or custom HTTP; `NSAllowsArbitraryLoads = true` on iOS). |
 | API 智能翻译<br>API Translation | 用户配置的服务端点<br>Configured provider endpoint | 待翻译字幕文本、前后滑动上下文（各 2 句）与自定义系统提示词发送至配置的服务接口。<br>Subtitle text, surrounding sliding context (2 cues), and system prompts are sent to the configured endpoint. |
 | iCloud 同步（可选）<br>Optional iCloud Sync | 用户授权的 iCloud Drive 目录<br>User-selected iCloud Drive folder | 仅在用户手动选择授权目录后生效；同步任务元数据与字幕文本，源媒体文件需显式勾选后才参与拷贝。<br>Active only when explicitly enabled; synchronizes task metadata and subtitle text. Source media is copied only if configured. |
 
