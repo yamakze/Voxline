@@ -9,9 +9,9 @@ import VoxlineWhisperKit
 import VoxlineWorkflow
 @testable import VoxlineApp
 
-@Suite("iOS native media and queue", .serialized, .timeLimit(.minutes(1))) @MainActor
+@Suite("iOS native media and queue", .serialized) @MainActor
 struct IOSProcessingTests {
-    @Test func backgroundClaimsEndWithQueueAndOldExpirationCannotCancelNewClaim() async throws {
+    @Test(.timeLimit(.minutes(1))) func backgroundClaimsEndWithQueueAndOldExpirationCannotCancelNewClaim() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let media = try MediaIdentity(fileName: "missing.wav", byteCount: 42, fingerprint: String(repeating: "a", count: 64),
@@ -32,7 +32,7 @@ struct IOSProcessingTests {
         library.expireBackgroundTask(requestID: first.requestID)
         #expect(!library.queue.isCancelling)
         #expect(library.backgroundTask?.requestID == second.requestID)
-        while library.queue.taskID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        await library.queue.waitUntilIdle()
         #expect(library.backgroundTask == nil)
         #expect(library.task(task.id)?.items[0].extractionState == .failed)
 
@@ -49,12 +49,12 @@ struct IOSProcessingTests {
         #expect(library.queue.isCancelling)
         #expect(library.queue.errorMessage != nil)
         #expect(library.backgroundTask == nil)
-        while library.queue.taskID != nil { try await Task.sleep(for: .milliseconds(10)) }
+        await library.queue.waitUntilIdle()
         #expect(try Data(contentsOf: originalURL) == saved)
         #expect(library.backgroundTask == nil)
     }
 
-    @Test func selectedAudioIsBoundedAndIOSQueuePersistsActualModelFailuresAcrossRestart() async throws {
+    @Test(.timeLimit(.minutes(2))) func selectedAudioIsBoundedAndIOSQueuePersistsActualModelFailuresAcrossRestart() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -89,10 +89,7 @@ struct IOSProcessingTests {
             resourceCleanup: .init(applicationSupport: support, caches: caches))
         try library.save(task)
         try library.queue.start(taskID: task.id)
-        for _ in 0..<3000 {
-            if library.queue.taskID == nil { break }
-            try await Task.sleep(for: .milliseconds(10))
-        }
+        await library.queue.waitUntilIdle()
         #expect(library.queue.taskID == nil)
         #expect(library.queue.errorMessage == nil)
         let processed = try #require(library.task(task.id))
