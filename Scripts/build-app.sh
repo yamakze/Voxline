@@ -20,17 +20,18 @@ VOXLINE_BUILD_VERSION=$(python3 Scripts/lib/build-metadata.py version)
 binary_directories=()
 read -r -a architectures <<< "${VOXLINE_MAC_ARCHS:-$(uname -m)}"
 emit_localization="${VOXLINE_EMIT_LOCALIZED_STRINGS:-0}"
+localization_directory="$PWD/.build/localization/mac/$configuration"
 if [[ "$emit_localization" == "1" ]]; then
-    rm -rf .build/localization/mac
-    mkdir -p .build/localization/mac
+    # Incremental builds keep the compiler output for source files they reuse.
+    mkdir -p "$localization_directory"
 fi
 for index in "${!architectures[@]}"; do
     architecture="${architectures[$index]}"
-    swift_flags=()
+    swift_flags=(--configuration "$configuration" --product Voxline --arch "$architecture")
     if [[ "$emit_localization" == "1" && "$index" -eq 0 ]]; then
-        swift_flags=(-Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$PWD/.build/localization/mac")
+        swift_flags+=(-Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$localization_directory")
     fi
-    swift build --configuration "$configuration" --product Voxline --arch "$architecture" "${swift_flags[@]}"
+    swift build "${swift_flags[@]}"
     binary_directories+=("$(swift build --configuration "$configuration" --arch "$architecture" --show-bin-path)")
 done
 python3 Scripts/lib/package-app.py "$configuration" "${binary_directories[@]}"

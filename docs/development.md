@@ -105,12 +105,13 @@ xcodebuild -project Voxline.xcodeproj -scheme VoxlineIOS \
 
 ### 本地化资源完整性校验
 
-静态提取源码中所有 `String(localized:)` 声明，核对资源文件缺失项：
+核对 Swift 编译器提取的本地化文案与资源文件：
 
 ```bash
+mkdir -p .build/localization/mac/debug
 swift build --product Voxline -Xswiftc -emit-localized-strings \
-  -Xswiftc -emit-localized-strings-path -Xswiftc "$PWD/.build/localization/mac"
-python3 Scripts/check-localization.py .build/localization/mac \
+  -Xswiftc -emit-localized-strings-path -Xswiftc "$PWD/.build/localization/mac/debug"
+python3 Scripts/check-localization.py .build/localization/mac/debug \
   .build/ios/device/DerivedData/Build/Intermediates.noindex/Voxline.build/Debug-iphoneos
 ```
 

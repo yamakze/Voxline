@@ -125,13 +125,8 @@ jobs:
       - name: Check automatic update signing configuration
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
-          RELEASE_MODE: ${{ steps.signing.outputs.mode }}
         run: |
-          if [[ "$RELEASE_MODE" == "notarized" ]]; then
-            : "${SPARKLE_PRIVATE_KEY:?Missing SPARKLE_PRIVATE_KEY repository secret}"
-          elif [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
-            echo 'SPARKLE_PRIVATE_KEY is not set; skipping Sparkle appcast generation in ad-hoc mode.'
-          fi
+          : "${SPARKLE_PRIVATE_KEY:?Missing SPARKLE_PRIVATE_KEY repository secret}"
       - name: Build Universal Mac archive and unsigned iOS IPA
         env:
           RELEASE_MODE: ${{ steps.signing.outputs.mode }}
@@ -145,14 +140,12 @@ jobs:
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
-          if [[ -n "$SPARKLE_PRIVATE_KEY" ]]; then
-            python3 Scripts/lib/release-assets.py appcast "$RELEASE_TAG" "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
-            python3 Scripts/lib/release-assets.py checksums
-          fi
+          python3 Scripts/lib/release-assets.py appcast "$RELEASE_TAG" "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
+          python3 Scripts/lib/release-assets.py checksums
       - name: Check localization
         run: |
           python3 Scripts/check-localization.py \
-            .build/localization/mac \
+            .build/localization/mac/release \
             .build/ios/device/DerivedData/Build/Intermediates.noindex/Voxline.build/Release-iphoneos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -202,8 +195,7 @@ jobs:
               repository(owner:$owner,name:$repo){ release(tagName:$tag){ isDraft } }
             }' -f owner="$owner" -f repo="$repo" -f tag="$RELEASE_TAG" \
             --jq '.data.repository.release | if . == null then "missing" elif .isDraft then "draft" else "published" end')
-          assets=(Voxline-*.zip Voxline-iOS-*.ipa SHA256SUMS.txt CHANGELOG.md)
-          if [[ -f appcast.xml ]]; then assets+=(appcast.xml); fi
+          assets=(Voxline-*.zip Voxline-iOS-*.ipa SHA256SUMS.txt CHANGELOG.md appcast.xml)
           case "$state" in
             missing)
               gh release create "$RELEASE_TAG" "${assets[@]}" --draft --verify-tag \

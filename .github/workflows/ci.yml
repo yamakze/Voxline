@@ -48,7 +48,7 @@ jobs:
           VOXLINE_EMIT_LOCALIZED_STRINGS: '1'
         run: Scripts/build-app.sh debug
       - name: Check macOS localization
-        run: python3 Scripts/check-localization.py .build/localization/mac
+        run: python3 Scripts/check-localization.py .build/localization/mac/debug
 
   ios:
     runs-on: macos-15

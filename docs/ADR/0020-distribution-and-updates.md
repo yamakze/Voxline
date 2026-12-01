@@ -10,7 +10,7 @@ macOS 端继续采用 SwiftPM（`Package.swift`）配合 Python 打包脚本组�
 
 - **macOS 自动更新**：集成 Sparkle 2.10.0 与 Ed25519 签名公钥（`Resources/SparklePublicKey.txt`）；生成 `appcast.xml` 时指定 `--maximum-deltas 0` 禁用差分更新包，确保每次更新独立校验完整归档；队列正在执行任务时推迟自动重启安装。
 - **Homebrew Cask 同步**：稳定版 Release 发布后由 `homebrew.yml` 自动校验 `SHA256SUMS.txt` 并更新 `Casks/voxline.rb`；当默认分支开启分支保护时自动回退为创建 PR。
-- **Ad-hoc 与未签名分发**：GitHub Release 流水线在未配置 Developer ID 签名与公证凭据时，自动降级生成 ad-hoc 签名的 Mac 草稿包（不强制生成 Sparkle appcast）；iOS 产物通过 `ditto --norsrc --noextattr` 生成未签名 `Voxline-unsigned.ipa` 供侧载，并通过 GitHub Releases `/releases/latest` 检查更新。
+- **Ad-hoc 与未签名分发**：缺少 Developer ID 签名与公证凭据时使用 ad-hoc 签名的 Mac 归档。Mac 发布归档均使用独立的 Sparkle 更新签名。iOS 产物为未签名 IPA，供侧载，并通过 GitHub Releases 检查更新。
 
 ## 理由
 
