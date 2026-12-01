@@ -64,13 +64,24 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
       VOXLINE_BUILD_VERSION: ${{ needs.notes.outputs.build-version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ env.RELEASE_TAG }}
           persist-credentials: false
+      - name: Select Xcode toolchain
+        run: |
+          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
+          fi
+      - name: Cache SwiftPM and iOS build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-release-build-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-release-build-
       - name: Test core workflows
         run: make test
       - name: Configure signing and notarization
@@ -114,11 +125,17 @@ jobs:
       - name: Check automatic update signing configuration
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+          RELEASE_MODE: ${{ steps.signing.outputs.mode }}
         run: |
-          : "${SPARKLE_PRIVATE_KEY:?Missing SPARKLE_PRIVATE_KEY repository secret}"
+          if [[ "$RELEASE_MODE" == "notarized" ]]; then
+            : "${SPARKLE_PRIVATE_KEY:?Missing SPARKLE_PRIVATE_KEY repository secret}"
+          elif [[ -z "$SPARKLE_PRIVATE_KEY" ]]; then
+            echo 'SPARKLE_PRIVATE_KEY is not set; skipping Sparkle appcast generation in ad-hoc mode.'
+          fi
       - name: Build Universal Mac archive and unsigned iOS IPA
         env:
           RELEASE_MODE: ${{ steps.signing.outputs.mode }}
+          VOXLINE_EMIT_LOCALIZED_STRINGS: '1'
         run: Scripts/build-release.sh all "$RELEASE_MODE"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -128,10 +145,15 @@ jobs:
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
-          python3 Scripts/lib/release-assets.py appcast "$RELEASE_TAG" "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
-          python3 Scripts/lib/release-assets.py checksums
+          if [[ -n "$SPARKLE_PRIVATE_KEY" ]]; then
+            python3 Scripts/lib/release-assets.py appcast "$RELEASE_TAG" "$RUNNER_TEMP/release-notes/RELEASE_NOTES.md"
+            python3 Scripts/lib/release-assets.py checksums
+          fi
       - name: Check localization
-        run: python3 Scripts/check-localization.py .build/ios/device/DerivedData/Build/Intermediates.noindex/Voxline.build/Release-iphoneos
+        run: |
+          python3 Scripts/check-localization.py \
+            .build/localization/mac \
+            .build/ios/device/DerivedData/Build/Intermediates.noindex/Voxline.build/Release-iphoneos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-packages
@@ -147,6 +169,7 @@ jobs:
         run: |
           rm -f "$RUNNER_TEMP/voxline.p12"
           if [[ -f "$RUNNER_TEMP/voxline-release.keychain-db" ]]; then
+            security list-keychains -d user -s login.keychain-db || true
             security delete-keychain "$RUNNER_TEMP/voxline-release.keychain-db"
           fi
 

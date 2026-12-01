@@ -3,9 +3,9 @@ name: Core checks and iOS build
 on:
   push:
     branches: [master, main]
-    paths-ignore: ['docs/**', 'README*']
+    paths-ignore: ['docs/**', 'README*', 'Casks/**', 'CHANGELOG.md', 'AGENTS.md', '.agents/**']
   pull_request:
-    paths-ignore: ['docs/**', 'README*']
+    paths-ignore: ['docs/**', 'README*', 'Casks/**', 'CHANGELOG.md', 'AGENTS.md', '.agents/**']
   workflow_dispatch:
 
 permissions:
@@ -16,26 +16,81 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  check:
+  macos:
     runs-on: macos-15
-    timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Select Xcode toolchain
+        run: |
+          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
+          fi
       - name: Show toolchain
         run: |
           xcodebuild -version
           swift --version
+      - name: Cache SwiftPM build
+        uses: actions/cache@v4
+        with:
+          path: .build
+          key: ${{ runner.os }}-mac-spm-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-mac-spm-
       - name: Test core workflows
         run: make test
-      - name: Package macOS application
+      - name: Package Universal macOS application
         env:
+          VOXLINE_MAC_ARCHS: arm64 x86_64
           VOXLINE_MAC_SIGN_IDENTITY: '-'
+          VOXLINE_EMIT_LOCALIZED_STRINGS: '1'
         run: Scripts/build-app.sh debug
+      - name: Check macOS localization
+        run: python3 Scripts/check-localization.py .build/localization/mac
+
+  ios:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Select Xcode toolchain
+        run: |
+          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
+          fi
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+      - name: Cache iOS DerivedData
+        uses: actions/cache@v4
+        with:
+          path: .build/ios
+          key: ${{ runner.os }}-ios-derived-${{ hashFiles('Package.resolved') }}
+          restore-keys: |
+            ${{ runner.os }}-ios-derived-
       - name: Build unsigned iOS application
         run: Scripts/build-ios.sh device debug
-      - name: Check localization
+      - name: Check iOS localization
         run: python3 Scripts/check-localization.py .build/ios/device/DerivedData/Build/Intermediates.noindex/Voxline.build/Debug-iphoneos
+      - name: Run iOS simulator tests
+        run: |
+          simulator_id=$(xcrun simctl list devices available --json | python3 -c '
+          import json, sys
+          devices = [d for runtime, group in json.load(sys.stdin)["devices"].items()
+                     if ".iOS-" in runtime for d in group if d.get("isAvailable")]
+          selected = next((d for d in devices if d["name"] == "iPhone 17 Pro"), None)
+          if selected is None:
+              selected = next((d for d in devices if "iPhone" in d["name"]), None)
+          if selected is None:
+              sys.exit("No available iOS simulator found")
+          print(selected["udid"])
+          ')
+          xcodebuild -project Voxline.xcodeproj -scheme VoxlineIOS \
+            -destination "platform=iOS Simulator,id=$simulator_id" \
+            -derivedDataPath "$PWD/.build/ios/simulator/DerivedData" \
+            CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- test

@@ -19,8 +19,18 @@ export VOXLINE_BUILD_VERSION
 VOXLINE_BUILD_VERSION=$(python3 Scripts/lib/build-metadata.py version)
 binary_directories=()
 read -r -a architectures <<< "${VOXLINE_MAC_ARCHS:-$(uname -m)}"
-for architecture in "${architectures[@]}"; do
-    swift build --configuration "$configuration" --product Voxline --arch "$architecture"
+emit_localization="${VOXLINE_EMIT_LOCALIZED_STRINGS:-0}"
+if [[ "$emit_localization" == "1" ]]; then
+    rm -rf .build/localization/mac
+    mkdir -p .build/localization/mac
+fi
+for index in "${!architectures[@]}"; do
+    architecture="${architectures[$index]}"
+    swift_flags=()
+    if [[ "$emit_localization" == "1" && "$index" -eq 0 ]]; then
+        swift_flags=(-Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$PWD/.build/localization/mac")
+    fi
+    swift build --configuration "$configuration" --product Voxline --arch "$architecture" "${swift_flags[@]}"
     binary_directories+=("$(swift build --configuration "$configuration" --arch "$architecture" --show-bin-path)")
 done
 python3 Scripts/lib/package-app.py "$configuration" "${binary_directories[@]}"

@@ -14,7 +14,7 @@ build:
 run:
 	Scripts/compile_and_run.sh $(CONFIGURATION)
 test:
-	swift test --no-parallel --filter 'VoxlineCoreTests|VoxlineTranslationTests|VoxlineWorkflowTests|VoxlineAppTests'
+	swift test --no-parallel --filter 'VoxlineCoreTests|VoxlineMediaTests|VoxlineTranslationTests|VoxlineWorkflowTests|VoxlineAppTests'
 ios:
 	Scripts/build-ios.sh simulator $(CONFIGURATION)
 ios-run:

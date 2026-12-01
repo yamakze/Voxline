@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: write
+  pull-requests: write
 
 concurrency:
   group: homebrew-cask
@@ -20,16 +21,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.repository.default_branch }}
-      - name: Download latest stable release and generate Cask
+      - name: Download release and generate Cask
+        id: cask
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
         run: |
-          tag=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          if [[ -n "$EVENT_TAG" ]]; then
+            tag="$EVENT_TAG"
+          else
+            tag=$(gh api "repos/$GH_REPO/releases/latest" --jq .tag_name)
+          fi
           if [[ ! "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo 'Expected a stable version tag' >&2
+            echo "Expected a stable version tag, got: $tag" >&2
             exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
           archive="Voxline-${tag#v}.zip"
           gh release download "$tag" --pattern "$archive" --pattern SHA256SUMS.txt --dir "$RUNNER_TEMP/release"
           python3 - "$RUNNER_TEMP/release" "$archive" <<'PY'
@@ -43,7 +51,11 @@ jobs:
               raise SystemExit('Published archive does not match SHA256SUMS.txt')
           PY
           python3 Scripts/update-homebrew-cask.py "$tag" "$RUNNER_TEMP/release/$archive"
-      - name: Commit Cask on default branch
+      - name: Publish Cask update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_TAG: ${{ steps.cask.outputs.tag }}
         run: |
           if [[ -z "$(git status --porcelain -- Casks/voxline.rb)" ]]; then
             echo 'Cask is already current.'
@@ -52,5 +64,12 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git add Casks/voxline.rb
-          git commit -m 'chore: update Homebrew Cask from published release'
-          git push
+          git commit -m "chore: update Homebrew Cask for $RELEASE_TAG"
+          if ! git push; then
+            branch="chore/homebrew-cask-${RELEASE_TAG}"
+            git checkout -B "$branch"
+            git push -f origin "$branch"
+            gh pr create --base "$DEFAULT_BRANCH" --head "$branch" \
+              --title "chore: update Homebrew Cask for $RELEASE_TAG" \
+              --body "Automated Homebrew Cask update for release \`$RELEASE_TAG\`."
+          fi
