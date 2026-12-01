@@ -8,4 +8,4 @@ SDK 的词级输出适合保存识别证据，逐词导出不适合阅读。原�
 
 字幕身份以不可变转写来源与原始位置为基础。人工编辑和翻译必须继续受版本保护；稳定身份不能替代内容版本检查。原始时间与阅读延长后的时间在切分结果中分开表达，完整识别证据保存在设备诊断缓存；Task 保留当前字幕与完成摘要，不依赖完成块的原始证据续跑。未完成识别的恢复证据仍随 Task 保存，持久规则见 [ADR-0010](0010-atomic-task-checkpoints.md)。
 
-当前接口、规则与接入边界统一见 [架构：VoxlineCore](../architecture/README.md#voxlinecore)。验收证据与执行状态见 [Project](https://github.com/users/yamakze/projects/1)。
+当前接口、规则与接入边界统一见 [架构：VoxlineCore](../architecture/README.md#voxlinecore)。

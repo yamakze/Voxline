@@ -8,4 +8,4 @@ Task 需要保留处理参数并跨文件迁移，API 密钥则只用于本机�
 
 Task 冻结服务地址、模型和目标语言，执行时只查找对应凭据；默认模型修改不改变历史任务。地址变更需要明确恢复配置，或停止执行后通过任务参数／服务绑定更新快照，决定见 [ADR-0017](0017-explicit-task-parameter-edits.md)。连接测试和实际字幕翻译共用聊天协议与严格结果检查。此决定不引入账户、跨设备执行或云冲突机制。
 
-当前规则见 [架构：VoxlineTranslation](../architecture/README.md#voxlinetranslation)，验收结果统一见 [Project](https://github.com/users/yamakze/projects/1)。
+当前规则见 [架构：VoxlineTranslation](../architecture/README.md#voxlinetranslation)。

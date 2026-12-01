@@ -28,4 +28,4 @@ iCloud 同步与同步选项的暂废弃决定已由 [ADR-0019](0019-icloud-and-
 
 Task 模型与本地存储 → 原生任务列表和创建参数 → 本地音视频与音轨 → 顺序队列与分段恢复 → 翻译 → 媒体详情播放校对 → 导出与 Mac 验收 → iOS 原生播放校对。
 
-具体条目、前置和状态以 [GitHub Project](https://github.com/users/yamakze/projects/1/views/1) 为准。需求边界见 [RFC](../RFC/voxline-v1.md)。
+需求边界见 [RFC](../RFC/voxline-v1.md)，后续规划见 [路线图](../roadmap.md)。
