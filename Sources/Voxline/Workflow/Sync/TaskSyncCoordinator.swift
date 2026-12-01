@@ -448,7 +448,7 @@ public final class TaskSyncCoordinator {
         let temporary = target.deletingLastPathComponent().appendingPathComponent("\(UUID()).partial")
             .appendingPathExtension(target.pathExtension)
         do {
-            let copyWork = Task.detached {
+            try await Self.runDetachedCoordination {
                 var result: Result<Void, any Error>?
                 var coordinationError: NSError?
                 NSFileCoordinator().coordinate(readingItemAt: sourceURL, options: [], error: &coordinationError) { source in
@@ -461,18 +461,19 @@ public final class TaskSyncCoordinator {
                 guard let result else { throw CocoaError(.fileWriteUnknown) }
                 try result.get()
             }
-            try await withTaskCancellationHandler { try await copyWork.value } onCancel: { copyWork.cancel() }
             try Task.checkCancellation()
             let actual = try await inspector.inspect(temporary).identity(audioTrackID: identity.audioTrackID)
             guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
-            var result: Result<Void, any Error>?
-            var coordinationError: NSError?
-            NSFileCoordinator().coordinate(writingItemAt: target, options: [], error: &coordinationError) { destination in
-                result = Result { try FileManager.default.moveItem(at: temporary, to: destination) }
+            try await Self.runDetachedCoordination {
+                var result: Result<Void, any Error>?
+                var coordinationError: NSError?
+                NSFileCoordinator().coordinate(writingItemAt: target, options: [], error: &coordinationError) { destination in
+                    result = Result { try FileManager.default.moveItem(at: temporary, to: destination) }
+                }
+                if let coordinationError { throw coordinationError }
+                guard let result else { throw CocoaError(.fileWriteUnknown) }
+                try result.get()
             }
-            if let coordinationError { throw coordinationError }
-            guard let result else { throw CocoaError(.fileWriteUnknown) }
-            try result.get()
         } catch {
             let cause = error
             if FileManager.default.fileExists(atPath: temporary.path) {
@@ -481,6 +482,11 @@ public final class TaskSyncCoordinator {
             }
             throw cause
         }
+    }
+
+    nonisolated private static func runDetachedCoordination(_ operation: @escaping @Sendable () throws -> Void) async throws {
+        let task = Task.detached { try operation() }
+        try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
     }
 
     public func originalMediaState(for item: TaskMediaItem) -> FileState? {
