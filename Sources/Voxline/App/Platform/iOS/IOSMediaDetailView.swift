@@ -221,36 +221,7 @@ struct IOSMediaDetailView: View {
                 }
 
                 // 悬浮字幕预览（支持重叠字幕同时展示）
-                if !playback.activeSubtitles.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(playback.activeSubtitles) { cue in
-                            VStack(spacing: 2) {
-                                if session.previewKind != .translation {
-                                    Text(cue.sourceText)
-                                        .font(.subheadline.weight(.medium))
-                                }
-                                if session.previewKind != .source {
-                                    if case .succeeded(let text, _) = cue.translation, cue.hasTranslation {
-                                        Text(text)
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                    } else {
-                                        Text(String(localized: "待更新", bundle: appLocalizationBundle))
-                                            .font(.caption2)
-                                            .foregroundStyle(.orange)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .nativeControlSurface(cornerRadius: 10)
-                    .padding(.horizontal, 16)
-                    .padding(.bottom, item.kind == .video ? 16 : 8)
-                    .allowsHitTesting(false)
-                }
+                IOSActiveSubtitleOverlay(playback: playback, previewKind: session.previewKind, isVideo: item.kind == .video)
             }
 
             // 精致播放控制卡片
@@ -288,21 +259,7 @@ struct IOSMediaDetailView: View {
             }
             .pickerStyle(.segmented)
 
-            Menu {
-                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { speed in
-                    Button("\(speed, specifier: "%.2g")x") {
-                        playback.setRate(Float(speed))
-                    }
-                }
-            } label: {
-                Text("\(playback.playbackRate, specifier: "%.2g")x")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(Color.secondary.opacity(0.12), in: Capsule())
-            }
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
+            IOSPlaybackRateMenu(playback: playback)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -311,84 +268,20 @@ struct IOSMediaDetailView: View {
     // MARK: - 字幕列表区域
     @ViewBuilder
     private func subtitlesList(_ item: TaskMediaItem) -> some View {
-        ScrollViewReader { proxy in
-            List {
-                // 处理状态栏
-                if library.queue.taskID == taskID && library.queue.mediaID == mediaID {
-                    HStack(spacing: 10) {
-                        ProgressView().controlSize(.small)
-                        Text(library.queue.progressText ?? String(localized: "正在处理…", bundle: appLocalizationBundle))
-                            .font(.caption)
-                        Spacer()
-                        Button(library.queue.isCancelling ? String(localized: "取消中", bundle: appLocalizationBundle) : String(localized: "取消", bundle: appLocalizationBundle)) {
-                            do { try library.queue.cancel(mediaID: mediaID) }
-                            catch { session.errorMessage = error.localizedDescription }
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.mini)
-                        .disabled(library.queue.isCancelling)
-                    }
-                    .padding(.vertical, 2)
-                    .listRowBackground(Color.blue.opacity(0.08))
-                }
-
-                if item.cues.isEmpty {
-                    VStack(spacing: 12) {
-                        ContentUnavailableView(String(localized: "暂无字幕内容", bundle: appLocalizationBundle), systemImage: "character.bubble")
-                        Button(String(localized: "导入原文字幕…", bundle: appLocalizationBundle)) {
-                            importState.presentation = .original
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(library.queue.taskID != nil || item.media == nil)
-                    }
-                    .padding(.vertical, 30)
-                }
-
-                let activeIDs = Set(playback.activeSubtitles.map(\.id))
-                ForEach(session.transcriptRows) { row in
-                    let cue = row.cue
-                    ProofreadingCueRow(
-                        cue: cue,
-                        nextCue: row.nextCue,
-                        session: session,
-                        isActive: activeIDs.contains(cue.id),
-                        canRetranslate: task?.parameters.translation != nil,
-                        isTaskRunning: library.queue.taskID != nil,
-                        onSeek: {
-                            followsPlayback = true
-                            playback.seek(toMilliseconds: $0)
-                        },
-                        onRetranslate: { targetCue in
-                            do { try library.queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: [targetCue.id]) }
-                            catch { session.errorMessage = error.localizedDescription }
-                        },
-                        onAdjustTiming: { targetCue in structureState.presentation = .timing(targetCue) },
-                        onSplit: { targetCue in structureState.presentation = .splitting(targetCue) },
-                        onMerge: { cues in structureState.presentation = .merging(cues) },
-                        onDelete: { targetCue in deleteCue(targetCue) }
-                    )
-                    .id(cue.id)
-                }
-            }
-            .listStyle(.plain)
-            .onScrollPhaseChange { _, phase in
-                if phase == .tracking || phase == .interacting || phase == .decelerating {
-                    followsPlayback = false
-                }
-            }
-            .onChange(of: playback.isPlaying) { _, playing in
-                if playing { followsPlayback = true }
-            }
-            .onChange(of: playback.activeSubtitle?.id) { _, newID in
-                if let newID, playback.isPlaying, followsPlayback, session.searchQuery.isEmpty,
-                   session.editingSnapshot == nil, !session.isSelecting {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
-                        proxy.scrollTo(newID, anchor: .center)
-                    }
-                }
-            }
-        }
+        IOSSubtitlesListView(
+            library: library,
+            taskID: taskID,
+            mediaID: mediaID,
+            item: item,
+            canRetranslate: task?.parameters.translation != nil,
+            session: session,
+            playback: playback,
+            structureState: structureState,
+            importState: importState,
+            followsPlayback: $followsPlayback,
+            reduceMotion: reduceMotion,
+            onDeleteCue: deleteCue
+        )
     }
 
     // MARK: - 多选悬浮操作栏
@@ -699,6 +592,162 @@ private struct IOSSubtitleOffsetEditor: View {
                         } catch {
                             errorMessage = error.localizedDescription
                         }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct IOSActiveSubtitleOverlay: View {
+    let playback: MediaPlaybackController
+    let previewKind: SRTOutputKind
+    let isVideo: Bool
+
+    var body: some View {
+        if !playback.activeSubtitles.isEmpty {
+            VStack(spacing: 6) {
+                ForEach(playback.activeSubtitles) { cue in
+                    VStack(spacing: 2) {
+                        if previewKind != .translation {
+                            Text(cue.sourceText)
+                                .font(.subheadline.weight(.medium))
+                        }
+                        if previewKind != .source {
+                            if case .succeeded(let text, _) = cue.translation, cue.hasTranslation {
+                                Text(text)
+                                    .font(.footnote)
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(String(localized: "待更新", bundle: appLocalizationBundle))
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                            }
+                        }
+                    }
+                }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .nativeControlSurface(cornerRadius: 10)
+            .padding(.horizontal, 16)
+            .padding(.bottom, isVideo ? 16 : 8)
+            .allowsHitTesting(false)
+        }
+    }
+}
+
+private struct IOSPlaybackRateMenu: View {
+    let playback: MediaPlaybackController
+
+    var body: some View {
+        Menu {
+            ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { speed in
+                Button("\(speed, specifier: "%.2g")x") {
+                    playback.setRate(Float(speed))
+                }
+            }
+        } label: {
+            Text("\(playback.playbackRate, specifier: "%.2g")x")
+                .font(.caption2.bold())
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.secondary.opacity(0.12), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+    }
+}
+
+private struct IOSSubtitlesListView: View {
+    let library: IOSTaskLibrary
+    let taskID: UUID
+    let mediaID: UUID
+    let item: TaskMediaItem
+    let canRetranslate: Bool
+    let session: ProofreadingSession
+    let playback: MediaPlaybackController
+    let structureState: SubtitleStructureState
+    let importState: SubtitleImportState
+    @Binding var followsPlayback: Bool
+    let reduceMotion: Bool
+    let onDeleteCue: (SubtitleCue) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            List {
+                if library.queue.taskID == taskID && library.queue.mediaID == mediaID {
+                    HStack(spacing: 10) {
+                        ProgressView().controlSize(.small)
+                        Text(library.queue.progressText ?? String(localized: "正在处理…", bundle: appLocalizationBundle))
+                            .font(.caption)
+                        Spacer()
+                        Button(library.queue.isCancelling ? String(localized: "取消中", bundle: appLocalizationBundle) : String(localized: "取消", bundle: appLocalizationBundle)) {
+                            do { try library.queue.cancel(mediaID: mediaID) }
+                            catch { session.errorMessage = error.localizedDescription }
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(library.queue.isCancelling)
+                    }
+                    .padding(.vertical, 2)
+                    .listRowBackground(Color.blue.opacity(0.08))
+                }
+
+                if item.cues.isEmpty {
+                    VStack(spacing: 12) {
+                        ContentUnavailableView(String(localized: "暂无字幕内容", bundle: appLocalizationBundle), systemImage: "character.bubble")
+                        Button(String(localized: "导入原文字幕…", bundle: appLocalizationBundle)) {
+                            importState.presentation = .original
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(library.queue.taskID != nil || item.media == nil)
+                    }
+                    .padding(.vertical, 30)
+                }
+
+                let activeIDs = Set(playback.activeSubtitles.map(\.id))
+                ForEach(session.transcriptRows) { row in
+                    let cue = row.cue
+                    ProofreadingCueRow(
+                        cue: cue,
+                        nextCue: row.nextCue,
+                        session: session,
+                        isActive: activeIDs.contains(cue.id),
+                        canRetranslate: canRetranslate,
+                        isTaskRunning: library.queue.taskID != nil,
+                        onSeek: {
+                            followsPlayback = true
+                            playback.seek(toMilliseconds: $0)
+                        },
+                        onRetranslate: { targetCue in
+                            do { try library.queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: [targetCue.id]) }
+                            catch { session.errorMessage = error.localizedDescription }
+                        },
+                        onAdjustTiming: { targetCue in structureState.presentation = .timing(targetCue) },
+                        onSplit: { targetCue in structureState.presentation = .splitting(targetCue) },
+                        onMerge: { cues in structureState.presentation = .merging(cues) },
+                        onDelete: { targetCue in onDeleteCue(targetCue) }
+                    )
+                    .id(cue.id)
+                }
+            }
+            .listStyle(.plain)
+            .onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting || phase == .decelerating {
+                    followsPlayback = false
+                }
+            }
+            .onChange(of: playback.isPlaying) { _, playing in
+                if playing { followsPlayback = true }
+            }
+            .onChange(of: playback.activeSubtitle?.id) { _, newID in
+                if let newID, playback.isPlaying, followsPlayback, session.searchQuery.isEmpty,
+                   session.editingSnapshot == nil, !session.isSelecting {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        proxy.scrollTo(newID, anchor: .center)
                     }
                 }
             }

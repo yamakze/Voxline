@@ -442,63 +442,18 @@ public struct MediaDetailProofreadingView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ScrollViewReader { proxy in
-                    let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
-                    ScrollView {
-                        LazyVStack(spacing: 16) {
-                            ForEach(session.transcriptRows) { row in
-                                let cue = row.cue
-                                let isActive = activeIDs.contains(cue.id)
-                                let isPast = cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds
-
-                                ProofreadingCueRow(
-                                    cue: cue,
-                                    nextCue: row.nextCue,
-                                    session: session,
-                                    isActive: isActive,
-                                    isPast: isPast,
-                                    canRetranslate: true,
-                                    isTaskRunning: queue.taskID != nil,
-                                    onSeek: {
-                                        followsPlayback = true
-                                        playbackController.seek(toMilliseconds: $0)
-                                    },
-                                    onRetranslate: { targetCue in
-                                        do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: [targetCue.id]) }
-                                        catch { session.errorMessage = error.localizedDescription }
-                                    },
-                                    onSaveEdit: {
-                                        do { try session.saveEditing(in: item, onCommit: onCommit) }
-                                        catch { session.errorMessage = error.localizedDescription }
-                                    },
-                                    onAdjustTiming: { targetCue in structureState.presentation = .timing(targetCue) },
-                                    onSplit: { targetCue in structureState.presentation = .splitting(targetCue) },
-                                    onMerge: { cues in structureState.presentation = .merging(cues) },
-                                    onDelete: { targetCue in deleteCue(targetCue) }
-                                )
-                                .id(cue.id)
-                            }
-                        }
-                        .padding(.vertical, 40)
-                        .padding(.horizontal, 24)
-                    }
-                    .onScrollPhaseChange { _, phase in
-                        if phase == .tracking || phase == .interacting || phase == .decelerating {
-                            followsPlayback = false
-                        }
-                    }
-                    .onChange(of: playbackController.isPlaying) { _, playing in
-                        if playing { followsPlayback = true }
-                    }
-                    .onChange(of: playbackController.activeSubtitle?.id) { _, newActiveID in
-                        if let newActiveID, followsPlayback, session.searchQuery.isEmpty,
-                           session.editingSnapshot == nil, !session.isSelecting {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
-                                proxy.scrollTo(newActiveID, anchor: .center)
-                            }
-                        }
-                    }
-                }
+                ProofreadingCueListView(
+                    item: item,
+                    taskID: taskID,
+                    session: session,
+                    playbackController: playbackController,
+                    queue: queue,
+                    structureState: structureState,
+                    followsPlayback: $followsPlayback,
+                    reduceMotion: reduceMotion,
+                    onCommit: onCommit,
+                    onDeleteCue: deleteCue
+                )
             }
         }
     }
@@ -521,6 +476,79 @@ private struct ProofreadingQueueProgressLabel: View {
     var body: some View {
         Text(queue.progressText ?? String(localized: "处理中", bundle: appLocalizationBundle))
             .font(.caption)
+    }
+}
+
+private struct ProofreadingCueListView: View {
+    let item: TaskMediaItem
+    let taskID: UUID
+    let session: ProofreadingSession
+    let playbackController: MediaPlaybackController
+    let queue: TaskProcessingQueue
+    let structureState: SubtitleStructureState
+    @Binding var followsPlayback: Bool
+    let reduceMotion: Bool
+    let onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void
+    let onDeleteCue: (SubtitleCue) -> Void
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
+            ScrollView {
+                LazyVStack(spacing: 16) {
+                    ForEach(session.transcriptRows) { row in
+                        let cue = row.cue
+                        let isActive = activeIDs.contains(cue.id)
+                        let isPast = cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds
+
+                        ProofreadingCueRow(
+                            cue: cue,
+                            nextCue: row.nextCue,
+                            session: session,
+                            isActive: isActive,
+                            isPast: isPast,
+                            canRetranslate: true,
+                            isTaskRunning: queue.taskID != nil,
+                            onSeek: {
+                                followsPlayback = true
+                                playbackController.seek(toMilliseconds: $0)
+                            },
+                            onRetranslate: { targetCue in
+                                do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: [targetCue.id]) }
+                                catch { session.errorMessage = error.localizedDescription }
+                            },
+                            onSaveEdit: {
+                                do { try session.saveEditing(in: item, onCommit: onCommit) }
+                                catch { session.errorMessage = error.localizedDescription }
+                            },
+                            onAdjustTiming: { targetCue in structureState.presentation = .timing(targetCue) },
+                            onSplit: { targetCue in structureState.presentation = .splitting(targetCue) },
+                            onMerge: { cues in structureState.presentation = .merging(cues) },
+                            onDelete: { targetCue in onDeleteCue(targetCue) }
+                        )
+                        .id(cue.id)
+                    }
+                }
+                .padding(.vertical, 40)
+                .padding(.horizontal, 24)
+            }
+            .onScrollPhaseChange { _, phase in
+                if phase == .tracking || phase == .interacting || phase == .decelerating {
+                    followsPlayback = false
+                }
+            }
+            .onChange(of: playbackController.isPlaying) { _, playing in
+                if playing { followsPlayback = true }
+            }
+            .onChange(of: playbackController.activeSubtitle?.id) { _, newActiveID in
+                if let newActiveID, followsPlayback, session.searchQuery.isEmpty,
+                   session.editingSnapshot == nil, !session.isSelecting {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) {
+                        proxy.scrollTo(newActiveID, anchor: .center)
+                    }
+                }
+            }
+        }
     }
 }
 

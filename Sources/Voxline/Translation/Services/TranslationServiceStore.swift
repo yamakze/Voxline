@@ -80,17 +80,10 @@ public final class TranslationServiceStore {
         errorMessage = nil
         defer { isLoading = false }
         do {
-            let data: Data
-            do { data = try Data(contentsOf: storageURL) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                services = []; credentialPresence = [:]; return
-            }
-            let metadata = try JSONDecoder().decode([TranslationServiceConfig].self, from: data)
-            guard Set(metadata.map(\.id)).count == metadata.count else { throw TranslationServiceError.duplicateService }
-            var presence: [UUID: Bool] = [:]
-            for service in metadata { presence[service.id] = try await vault.contains(serviceID: service.id) }
-            services = metadata
-            credentialPresence = presence
+            let loaded: (services: [TranslationServiceConfig], presence: [UUID: Bool]) =
+                try await ServiceConfigurationStorage.load(from: storageURL, vault: vault)
+            services = loaded.services
+            credentialPresence = loaded.presence
             errorMessage = nil
         } catch { errorMessage = String(localized: "服务配置读取失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle) }
     }
@@ -100,26 +93,21 @@ public final class TranslationServiceStore {
         try service.validate()
         isSaving = true
         defer { isSaving = false }
-        let previousKey = try await vault.read(serviceID: service.id)
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        try await vault.write(key.isEmpty ? nil : key, serviceID: service.id)
         var updated = services
         if let index = updated.firstIndex(where: { $0.id == service.id }) { updated[index] = service }
         else { updated.append(service) }
-        do { try persist(updated) }
-        catch {
-            let writeError = error
-            do { try await vault.write(previousKey, serviceID: service.id) }
-            catch {
-                let failure = TranslationServiceError.rollbackFailed(error.localizedDescription)
-                errorMessage = failure.localizedDescription
-                throw failure
+        let hasCredential: Bool
+        do {
+            hasCredential = try await ServiceConfigurationStorage.save(updated, serviceID: service.id, apiKey: apiKey, to: storageURL, vault: vault)
+        } catch {
+            if case .rollbackFailed = error as? TranslationServiceError {
+                errorMessage = error.localizedDescription
             }
-            throw writeError
+            throw error
         }
         services = updated
         errorMessage = nil
-        credentialPresence[service.id] = !key.isEmpty
+        credentialPresence[service.id] = hasCredential
         testResult[service.id] = nil
     }
 
@@ -128,19 +116,14 @@ public final class TranslationServiceStore {
         guard services.contains(where: { $0.id == id }) else { throw TranslationServiceError.unknownService }
         isSaving = true
         defer { isSaving = false }
-        let previousKey = try await vault.read(serviceID: id)
-        try await vault.write(nil, serviceID: id)
         let updated = services.filter { $0.id != id }
-        do { try persist(updated) }
-        catch {
-            let writeError = error
-            do { try await vault.write(previousKey, serviceID: id) }
-            catch {
-                let failure = TranslationServiceError.rollbackFailed(error.localizedDescription)
-                errorMessage = failure.localizedDescription
-                throw failure
+        do {
+            try await ServiceConfigurationStorage.remove(id: id, remaining: updated, from: storageURL, vault: vault)
+        } catch {
+            if case .rollbackFailed = error as? TranslationServiceError {
+                errorMessage = error.localizedDescription
             }
-            throw writeError
+            throw error
         }
         services = updated
         credentialPresence[id] = nil
@@ -187,10 +170,5 @@ public final class TranslationServiceStore {
             testResult[service.id] = .success(result)
             return result
         } catch { testResult[service.id] = .failure(error); throw error }
-    }
-
-    private func persist(_ services: [TranslationServiceConfig]) throws {
-        try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(services).write(to: storageURL, options: .atomic)
     }
 }

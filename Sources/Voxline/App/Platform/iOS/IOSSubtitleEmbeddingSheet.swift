@@ -125,18 +125,22 @@ public struct IOSSubtitleEmbeddingSheet: View {
             }
             .sheet(isPresented: $showPreviewPlayer) {
                 if let exportedURL = session.exportedURL {
-                    IOSExportVideoPreview(url: exportedURL)
+                    IOSExportVideoPreview(url: exportedURL, retainedFile: session.temporaryExport)
                 }
             }
             .onDisappear {
-                session.cancel()
+                session.close()
             }
         }
     }
 
     private func startExport() {
-        let name = session.fileName.trimmingCharacters(in: .whitespacesAndNewlines)
-        session.startExport(to: FileManager.default.temporaryDirectory.appendingPathComponent(name), accessDirectory: FileManager.default.temporaryDirectory, allowOverwrite: true)
+        do {
+            let file = try TemporaryExportFile(fileName: session.fileName)
+            session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: true, temporaryFile: file)
+        } catch {
+            session.errorMessage = error.localizedDescription
+        }
     }
 }
 

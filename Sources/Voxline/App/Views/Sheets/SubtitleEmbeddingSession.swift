@@ -13,6 +13,7 @@ final class SubtitleEmbeddingSession {
     var fileName: String
     var errorMessage: String?
     var exportedURL: URL?
+    private(set) var temporaryExport: TemporaryExportFile?
     private(set) var isExporting = false
     private(set) var progress: Double = 0
     @ObservationIgnored private var exportTask: Task<Void, Never>?
@@ -32,11 +33,14 @@ final class SubtitleEmbeddingSession {
     }
 
     func cancel() { exportTask?.cancel() }
+    func close() { exportTask?.cancel(); temporaryExport = nil }
 
-    func startExport(to destination: URL, accessDirectory directory: URL, allowOverwrite: Bool) {
+    func startExport(to destination: URL, accessDirectory directory: URL, allowOverwrite: Bool,
+                     temporaryFile: TemporaryExportFile? = nil) {
         exportTask?.cancel()
         errorMessage = nil
         exportedURL = nil
+        temporaryExport = nil
         isExporting = true
         progress = 0
         let kind = selectedKind
@@ -51,6 +55,8 @@ final class SubtitleEmbeddingSession {
             do {
                 try await SubtitleEmbeddingExporter.export(item: item, kind: kind, to: destination,
                     languageTag: tag, allowOverwrite: allowOverwrite, progress: { self.progress = $0 })
+                try Task.checkCancellation()
+                temporaryExport = temporaryFile
                 exportedURL = destination
             } catch is CancellationError {
                 errorMessage = String(localized: "导出已取消。", bundle: appLocalizationBundle)

@@ -46,20 +46,12 @@ public final class CloudTranscriptionServiceStore {
         isLoading = true
         defer { isLoading = false }
         do {
-            let data: Data
-            do { data = try Data(contentsOf: storageURL) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                services = []; credentialPresence = [:]; errorMessage = nil; return
-            }
-            let services = try JSONDecoder().decode([CloudTranscriptionServiceConfig].self, from: data)
-            guard Set(services.map(\.id)).count == services.count else { throw TranslationServiceError.duplicateService }
-            var presence: [UUID: Bool] = [:]
-            for service in services {
-                _ = try service.settings()
-                presence[service.id] = try await vault.contains(serviceID: service.id)
-            }
-            self.services = services
-            credentialPresence = presence
+            let loaded: (services: [CloudTranscriptionServiceConfig], presence: [UUID: Bool]) =
+                try await ServiceConfigurationStorage.load(from: storageURL, vault: vault) { service in
+                    _ = try service.settings()
+                }
+            services = loaded.services
+            credentialPresence = loaded.presence
             errorMessage = nil
         } catch { errorMessage = String(localized: "转写服务读取失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle) }
     }
@@ -69,21 +61,20 @@ public final class CloudTranscriptionServiceStore {
         _ = try service.settings()
         isSaving = true
         defer { isSaving = false }
-        let previousKey = try await vault.read(serviceID: service.id)
-        let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
-        try await vault.write(key.isEmpty ? nil : key, serviceID: service.id)
         var updated = services
         if let index = updated.firstIndex(where: { $0.id == service.id }) { updated[index] = service }
         else { updated.append(service) }
-        do { try persist(updated) }
-        catch {
-            let writeError = error
-            do { try await vault.write(previousKey, serviceID: service.id) }
-            catch { errorMessage = TranslationServiceError.rollbackFailed(error.localizedDescription).localizedDescription; throw TranslationServiceError.rollbackFailed(error.localizedDescription) }
-            throw writeError
+        let hasCredential: Bool
+        do {
+            hasCredential = try await ServiceConfigurationStorage.save(updated, serviceID: service.id, apiKey: apiKey, to: storageURL, vault: vault)
+        } catch {
+            if case .rollbackFailed = error as? TranslationServiceError {
+                errorMessage = error.localizedDescription
+            }
+            throw error
         }
         services = updated
-        credentialPresence[service.id] = !key.isEmpty
+        credentialPresence[service.id] = hasCredential
         errorMessage = nil
     }
 
@@ -92,15 +83,14 @@ public final class CloudTranscriptionServiceStore {
         guard services.contains(where: { $0.id == id }) else { throw CloudTranscriptionError.unconfiguredService }
         isSaving = true
         defer { isSaving = false }
-        let key = try await vault.read(serviceID: id)
-        try await vault.write(nil, serviceID: id)
         let updated = services.filter { $0.id != id }
-        do { try persist(updated) }
-        catch {
-            let writeError = error
-            do { try await vault.write(key, serviceID: id) }
-            catch { errorMessage = TranslationServiceError.rollbackFailed(error.localizedDescription).localizedDescription; throw TranslationServiceError.rollbackFailed(error.localizedDescription) }
-            throw writeError
+        do {
+            try await ServiceConfigurationStorage.remove(id: id, remaining: updated, from: storageURL, vault: vault)
+        } catch {
+            if case .rollbackFailed = error as? TranslationServiceError {
+                errorMessage = error.localizedDescription
+            }
+            throw error
         }
         services = updated; credentialPresence[id] = nil; errorMessage = nil
     }
@@ -125,10 +115,4 @@ public final class CloudTranscriptionServiceStore {
         guard let service = services.first(where: { $0.id == serviceID }) else { throw CloudTranscriptionError.unconfiguredService }
         return try await apiKey(for: service.settings())
     }
-
-    private func persist(_ services: [CloudTranscriptionServiceConfig]) throws {
-        try FileManager.default.createDirectory(at: storageURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(services).write(to: storageURL, options: .atomic)
-    }
-
 }
