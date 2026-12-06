@@ -101,13 +101,14 @@ struct IOSTaskLibraryView: View {
             .confirmationDialog(String(localized: "删除任务？", bundle: appLocalizationBundle), isPresented: Binding(
                 get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } }), titleVisibility: .visible) {
                 Button(String(localized: "删除", bundle: appLocalizationBundle), role: .destructive) {
-                    do {
-                        if let deletingTask {
-                            guard library.queue.taskID != deletingTask.id else { throw CheckpointError.workRunning }
-                            try library.storage.delete(taskID: deletingTask.id)
-                        }
-                        deletingTask = nil
-                    } catch { library.errorMessage = error.localizedDescription }
+                    guard let task = deletingTask else { return }
+                    deletingTask = nil
+                    Task {
+                        do {
+                            guard library.queue.taskID != task.id else { throw CheckpointError.workRunning }
+                            try await library.storage.deleteAsync(taskID: task.id)
+                        } catch { library.errorMessage = error.localizedDescription }
+                    }
                 }
                 Button(String(localized: "取消", bundle: appLocalizationBundle), role: .cancel) { deletingTask = nil }
             } message: {
@@ -302,8 +303,6 @@ struct IOSTaskLibraryView: View {
     private func downloadPlaceholder(url: URL) {
         do {
             try syncSettings.requestDownload(url)
-            Task { await library.load() }
-            syncSettings.refresh()
         } catch {
             library.errorMessage = String(localized: "请求下载失败：\(error.localizedDescription)", bundle: appLocalizationBundle)
         }

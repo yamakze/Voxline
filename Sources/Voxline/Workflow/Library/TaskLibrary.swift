@@ -40,19 +40,23 @@ public final class TaskLibrary {
     private let forgetRecentDocument: @MainActor (URL) -> Void
     private let resourceCleanup: TaskResourceCleanup
     private let sharedPublicationInterval: Duration
+    private let asyncPublication: Bool
     @ObservationIgnored private var publicationWork: Task<Void, Never>?
+    @ObservationIgnored private var immediatePublicationWork: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = UUID()
 
     public init(tasksDirectory: URL, recentDocumentURLs: @escaping @MainActor () -> [URL] = { [] },
                 noteRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
                 forgetRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
-                resourceCleanup: TaskResourceCleanup = .init(), sharedPublicationInterval: Duration = .seconds(60)) {
+                resourceCleanup: TaskResourceCleanup = .init(), sharedPublicationInterval: Duration = .seconds(60),
+                asyncPublication: Bool = false) {
         self.tasksDirectory = tasksDirectory
         self.recentDocumentURLs = recentDocumentURLs
         self.noteRecentDocument = noteRecentDocument
         self.forgetRecentDocument = forgetRecentDocument
         self.resourceCleanup = resourceCleanup
         self.sharedPublicationInterval = sharedPublicationInterval
+        self.asyncPublication = asyncPublication
         refreshImmediately()
     }
 
@@ -91,10 +95,16 @@ public final class TaskLibrary {
         register(task, at: targetURL)
         if previousMedia != task.items.map(\.media) { onMediaSourcesSaved?(task) }
         guard let documents = sharedDocuments, documents.contains(targetURL) else { return .local }
-        scheduleSharedPublication()
         if publishingImmediately {
+            if asyncPublication && documents.savesCheckpointsLocally {
+                scheduleImmediatePublication()
+                return .pendingPublication
+            }
+            scheduleSharedPublication()
             do { try documents.publishCheckpoint(at: targetURL) }
             catch { return .pendingPublication }
+        } else {
+            scheduleSharedPublication()
         }
         return documents.pendingURLs.contains(targetURL.standardizedFileURL)
             ? .pendingPublication : .published
@@ -143,7 +153,7 @@ public final class TaskLibrary {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         if let sharedDocuments, sharedDocuments.contains(url) {
             if sharedDocuments.savesCheckpointsLocally { try sharedDocuments.saveCheckpoint(data, to: url) }
-            else { try sharedDocuments.write(data, to: url) }
+            else { try sharedDocuments.writeValidated(data, to: url) }
         }
         else {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -156,6 +166,8 @@ public final class TaskLibrary {
         guard let documents = sharedDocuments else { return }
         publicationWork?.cancel()
         publicationWork = nil
+        immediatePublicationWork?.cancel()
+        immediatePublicationWork = nil
         var firstFailure: (any Error)?
         for url in documents.pendingURLs {
             do { try documents.publishCheckpoint(at: url) }
@@ -165,8 +177,40 @@ public final class TaskLibrary {
         if let firstFailure { throw firstFailure }
     }
 
+    /// Off-main-actor publication used by UI saves, timers, and processing queues.
+    public func publishSharedCheckpointsAsync() async throws {
+        guard let documents = sharedDocuments else { return }
+        publicationWork?.cancel()
+        publicationWork = nil
+        immediatePublicationWork?.cancel()
+        immediatePublicationWork = nil
+        var firstFailure: (any Error)?
+        for url in documents.pendingURLs {
+            guard sharedDocuments === documents else { return }
+            do { try await documents.publishCheckpointAsync(at: url) }
+            catch { if firstFailure == nil { firstFailure = error } }
+        }
+        if let firstFailure { throw firstFailure }
+    }
+
+    private func scheduleImmediatePublication() {
+        publicationWork?.cancel()
+        publicationWork = nil
+        immediatePublicationWork?.cancel()
+        guard let documents = sharedDocuments, !documents.pendingURLs.isEmpty else { return }
+        immediatePublicationWork = Task { [weak self, weak documents] in
+            do { try await Task.sleep(for: .milliseconds(50)) }
+            catch { return }
+            guard let self, let documents, self.sharedDocuments === documents else { return }
+            self.immediatePublicationWork = nil
+            do { try await self.publishSharedCheckpointsAsync() }
+            catch { return }
+        }
+    }
+
     private func scheduleSharedPublication() {
-        guard publicationWork == nil, let documents = sharedDocuments, !documents.pendingURLs.isEmpty else { return }
+        guard publicationWork == nil, immediatePublicationWork == nil,
+              let documents = sharedDocuments, !documents.pendingURLs.isEmpty else { return }
         let interval = sharedPublicationInterval
         publicationWork = Task { [weak self, weak documents] in
             do { try await Task.sleep(for: interval) }
@@ -174,8 +218,8 @@ public final class TaskLibrary {
             catch { self?.libraryError = error.localizedDescription; return }
             guard let self, let documents, self.sharedDocuments === documents else { return }
             self.publicationWork = nil
-            do { try self.publishSharedCheckpoints() }
-            catch { return } // publishSharedCheckpoints exposes the error; recovery is retained.
+            do { try await self.publishSharedCheckpointsAsync() }
+            catch { return } // publishSharedCheckpointsAsync exposes the error; recovery is retained.
         }
     }
 
@@ -193,7 +237,7 @@ public final class TaskLibrary {
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         if let sharedDocuments, sharedDocuments.contains(url), let task = entry.task {
             try sharedDocuments.publishCheckpoint(at: url)
-            var current = try TaskDocumentCodec.decode(sharedDocuments.read(url, recordSnapshot: false))
+            var current = try sharedDocuments.readTask(url, recordSnapshot: false)
             current.interruptRunningItems()
             guard current == task else { throw SharedDocumentError.changed }
         }
@@ -212,13 +256,11 @@ public final class TaskLibrary {
                 let access = otherURL.startAccessingSecurityScopedResource()
                 defer { if access { otherURL.stopAccessingSecurityScopedResource() } }
                 do {
-                    let data: Data
                     if let sharedDocuments, sharedDocuments.contains(otherURL) {
-                        data = try sharedDocuments.read(otherURL, recordSnapshot: false)
+                        retainedTasks.append(try sharedDocuments.readTask(otherURL, recordSnapshot: false))
                     } else {
-                        data = try Data(contentsOf: otherURL)
+                        retainedTasks.append(try TaskDocumentCodec.decode(Data(contentsOf: otherURL)))
                     }
-                    retainedTasks.append(try TaskDocumentCodec.decode(data))
                 } catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
                 catch { cleanupWarnings.append("\(otherURL.path)：\(error.localizedDescription)") }
             }
@@ -235,6 +277,83 @@ public final class TaskLibrary {
         // turn successful task deletion into a failed edit or remove another task's resources.
         if let task = entry.task, cleanupWarnings.isEmpty {
             cleanupWarnings = resourceCleanup.removeResources(of: task, retaining: retainedTasks)
+        }
+        if !cleanupWarnings.isEmpty { libraryError = TaskDeletionError.cleanupFailed(cleanupWarnings).localizedDescription }
+    }
+
+    public func deleteAsync(taskID: UUID) async throws {
+        guard let entry = entries.first(where: { $0.taskID == taskID }) else { throw CheckpointError.taskUnavailable }
+        try await deleteAsync(entryID: entry.id)
+    }
+
+    /// Off-main-actor deletion keeping reference scanning, cloud deletion, and cache cleanup off the UI thread.
+    public func deleteAsync(entryID: String) async throws {
+        guard let entry = entries.first(where: { $0.id == entryID }), let url = entry.url else {
+            throw CheckpointError.taskUnavailable
+        }
+        guard entry.task?.status != .running else { throw CheckpointError.workRunning }
+        let access = url.startAccessingSecurityScopedResource()
+        defer { if access { url.stopAccessingSecurityScopedResource() } }
+        let documents = sharedDocuments
+        if let documents, documents.contains(url), let task = entry.task {
+            try await documents.publishCheckpointAsync(at: url)
+            var current = try await documents.readTaskAsync(url, recordSnapshot: false)
+            current.interruptRunningItems()
+            guard current == task else { throw SharedDocumentError.changed }
+        }
+        var retainedTasks = entries.filter { $0.id != entryID }.compactMap(\.task)
+        var cleanupWarnings: [String] = []
+        if entry.task != nil {
+            let tasksDir = tasksDirectory
+            let sharedDir = documents?.directory
+            let knownEntryURLs = entries.compactMap(\.url)
+            let recentURLs = recentDocumentURLs()
+            let (scannedTasks, warnings) = await Task.detached(priority: .utility) {
+                let localFiles = (try? FileManager.default.contentsOfDirectory(at: tasksDir, includingPropertiesForKeys: nil)
+                    .filter { $0.pathExtension == "voxline" }) ?? []
+                let sharedFiles = sharedDir.flatMap {
+                    try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)
+                        .filter { $0.pathExtension == "voxline" }
+                } ?? []
+                var checked: Set<URL> = [url.resolvingSymlinksInPath().standardizedFileURL]
+                var found: [ProcessingTask] = []
+                var scanWarnings: [String] = []
+                for otherURL in knownEntryURLs + recentURLs + localFiles + sharedFiles {
+                    guard checked.insert(otherURL.resolvingSymlinksInPath().standardizedFileURL).inserted else { continue }
+                    let access = otherURL.startAccessingSecurityScopedResource()
+                    defer { if access { otherURL.stopAccessingSecurityScopedResource() } }
+                    do {
+                        let data = try Data(contentsOf: otherURL)
+                        found.append(try TaskDocumentCodec.decode(data))
+                    } catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
+                    catch { scanWarnings.append("\(otherURL.path)：\(error.localizedDescription)") }
+                }
+                return (found, scanWarnings)
+            }.value
+            retainedTasks.append(contentsOf: scannedTasks)
+            cleanupWarnings = warnings
+        }
+        let remainingOrder = orderedEntryIDs.filter { $0 != entry.id }
+        let orderTarget = orderURL
+        try await Task.detached(priority: .utility) {
+            try JSONEncoder().encode(remainingOrder).write(to: orderTarget, options: .atomic)
+        }.value
+        if let documents, documents.contains(url) { try await documents.removeAsync(url) }
+        else {
+            try await Task.detached(priority: .utility) {
+                try FileManager.default.removeItem(at: url)
+            }.value
+        }
+        orderedEntryIDs = remainingOrder
+        openTasks[entry.taskID] = nil
+        entries.removeAll { $0.id == entryID }
+        forgetRecentDocument(url)
+        if let task = entry.task, cleanupWarnings.isEmpty {
+            let cleanup = resourceCleanup
+            let retained = retainedTasks
+            cleanupWarnings = await Task.detached(priority: .utility) {
+                cleanup.removeResources(of: task, retaining: retained)
+            }.value
         }
         if !cleanupWarnings.isEmpty { libraryError = TaskDeletionError.cleanupFailed(cleanupWarnings).localizedDescription }
     }
@@ -277,6 +396,12 @@ public final class TaskLibrary {
         return try documents.versions(at: url)
     }
 
+    public func conflictVersionsAsync(taskID: UUID) async throws -> [SharedTaskDocuments.Version] {
+        guard protectedTaskID != taskID else { throw SharedDocumentError.busy }
+        guard let documents = sharedDocuments, let url = url(for: taskID), documents.contains(url) else { throw SharedDocumentError.missingFolder }
+        return try await documents.versionsAsync(at: url)
+    }
+
     public func keepConflictVersion(_ versionID: UUID, taskID: UUID) throws {
         guard protectedTaskID != taskID else { throw SharedDocumentError.busy }
         guard let documents = sharedDocuments, let url = url(for: taskID), documents.contains(url) else { throw SharedDocumentError.missingFolder }
@@ -285,38 +410,85 @@ public final class TaskLibrary {
         refreshImmediately()
     }
 
-    public func connectSharedDocuments(_ documents: SharedTaskDocuments?) throws {
+    public func keepConflictVersionAsync(_ versionID: UUID, taskID: UUID) async throws {
+        guard protectedTaskID != taskID else { throw SharedDocumentError.busy }
+        guard let documents = sharedDocuments, let url = url(for: taskID), documents.contains(url) else { throw SharedDocumentError.missingFolder }
+        let task = try await documents.keepVersionAsync(versionID, at: url)
+        register(task, at: url)
+        await refresh()
+    }
+
+    public func connectSharedDocumentsAsync(_ documents: SharedTaskDocuments?) async throws {
         if let documents {
-            let sharedNames = Set(try FileManager.default.contentsOfDirectory(at: documents.directory, includingPropertiesForKeys: nil)
-                .filter { $0.pathExtension == "voxline" }.map(\.lastPathComponent) + documents.pendingURLs.map(\.lastPathComponent))
-            let sharedIDs = Set(sharedNames.compactMap { UUID(uuidString: ($0 as NSString).deletingPathExtension) })
-            let localFiles = try FileManager.default.contentsOfDirectory(at: tasksDirectory, includingPropertiesForKeys: nil)
             let knownURLs = Set(openTasks.values.compactMap(\.url) + recentDocumentURLs())
-            let knownByCanonicalURL = Dictionary(grouping: knownURLs) { $0.resolvingSymlinksInPath().standardizedFileURL }
-            var archivedURLs = Set<URL>()
-            defer {
-                openTasks = openTasks.filter { entry in
-                    entry.value.url.map { !archivedURLs.contains($0.resolvingSymlinksInPath().standardizedFileURL) } ?? true
-                }
+            let tasksDir = tasksDirectory
+            let backupsDir = backupsDirectory
+            let sharedDir = documents.directory
+            let pendingNames = documents.pendingURLs.map(\.lastPathComponent)
+            let (archivedURLs, forgottenURLs) = try await Task.detached(priority: .utility) {
+                try Self.archiveDuplicatedLocalTasks(sharedDirectory: sharedDir, pendingNames: pendingNames,
+                    tasksDirectory: tasksDir, backupsDirectory: backupsDir, knownURLs: knownURLs)
+            }.value
+            openTasks = openTasks.filter { entry in
+                entry.value.url.map { !archivedURLs.contains($0.resolvingSymlinksInPath().standardizedFileURL) } ?? true
             }
-            for url in localFiles where url.pathExtension == "voxline" {
-                let id: UUID
-                do { id = try TaskDocumentCodec.decode(Data(contentsOf: url)).id }
-                catch { continue } // Keep unreadable documents as explicit error entries in refresh.
-                guard sharedIDs.contains(id) else { continue }
-                let taskBackups = backupsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: taskBackups, withIntermediateDirectories: true)
-                let backup = taskBackups.appendingPathComponent(UUID().uuidString).appendingPathExtension("voxline")
-                let canonical = url.resolvingSymlinksInPath().standardizedFileURL
-                try FileManager.default.moveItem(at: url, to: backup)
-                archivedURLs.insert(canonical)
-                for original in Set(knownByCanonicalURL[canonical] ?? []).union([url]) {
-                    forgetRecentDocument(original)
-                }
-            }
+            for original in forgottenURLs { forgetRecentDocument(original) }
         }
         publicationWork?.cancel()
         publicationWork = nil
+        immediatePublicationWork?.cancel()
+        immediatePublicationWork = nil
+        if let previous = sharedDocuments {
+            openTasks = openTasks.filter { $0.value.url.map { !previous.contains($0) } ?? true }
+        }
+        sharedDocuments = documents
+        await refresh()
+        scheduleSharedPublication()
+    }
+
+    nonisolated private static func archiveDuplicatedLocalTasks(sharedDirectory: URL, pendingNames: [String],
+                                                                tasksDirectory: URL, backupsDirectory: URL,
+                                                                knownURLs: Set<URL>) throws -> (archived: Set<URL>, forgotten: Set<URL>) {
+        let sharedNames = Set(try FileManager.default.contentsOfDirectory(at: sharedDirectory, includingPropertiesForKeys: nil)
+            .filter { $0.pathExtension == "voxline" }.map(\.lastPathComponent) + pendingNames)
+        let sharedIDs = Set(sharedNames.compactMap { UUID(uuidString: ($0 as NSString).deletingPathExtension) })
+        try FileManager.default.createDirectory(at: tasksDirectory, withIntermediateDirectories: true)
+        let localFiles = try FileManager.default.contentsOfDirectory(at: tasksDirectory, includingPropertiesForKeys: nil)
+        let knownByCanonicalURL = Dictionary(grouping: knownURLs) { $0.resolvingSymlinksInPath().standardizedFileURL }
+        var archivedURLs = Set<URL>()
+        var forgottenURLs = Set<URL>()
+        for url in localFiles where url.pathExtension == "voxline" {
+            let id: UUID
+            do { id = try TaskDocumentCodec.decode(Data(contentsOf: url)).id }
+            catch { continue }
+            guard sharedIDs.contains(id) else { continue }
+            let taskBackups = backupsDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+            try FileManager.default.createDirectory(at: taskBackups, withIntermediateDirectories: true)
+            let backup = taskBackups.appendingPathComponent(UUID().uuidString).appendingPathExtension("voxline")
+            let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+            try FileManager.default.moveItem(at: url, to: backup)
+            archivedURLs.insert(canonical)
+            forgottenURLs.formUnion(knownByCanonicalURL[canonical] ?? [])
+            forgottenURLs.insert(url)
+        }
+        return (archivedURLs, forgottenURLs)
+    }
+
+    public func connectSharedDocuments(_ documents: SharedTaskDocuments?) throws {
+        if let documents {
+            let knownURLs = Set(openTasks.values.compactMap(\.url) + recentDocumentURLs())
+            let (archivedURLs, forgottenURLs) = try Self.archiveDuplicatedLocalTasks(
+                sharedDirectory: documents.directory, pendingNames: documents.pendingURLs.map(\.lastPathComponent),
+                tasksDirectory: tasksDirectory, backupsDirectory: backupsDirectory, knownURLs: knownURLs)
+            openTasks = openTasks.filter { entry in
+                entry.value.url.map { !archivedURLs.contains($0.resolvingSymlinksInPath().standardizedFileURL) } ?? true
+            }
+            for original in forgottenURLs { forgetRecentDocument(original) }
+        }
+        publicationWork?.cancel()
+        publicationWork = nil
+        immediatePublicationWork?.cancel()
+        immediatePublicationWork = nil
         if let previous = sharedDocuments {
             openTasks = openTasks.filter { $0.value.url.map { !previous.contains($0) } ?? true }
         }
@@ -325,24 +497,27 @@ public final class TaskLibrary {
         scheduleSharedPublication()
     }
 
-    /// Only native-notified shared files are reloaded. Local tasks and recent documents stay untouched.
+    /// Only native-notified shared files are reloaded concurrently off the main actor.
     func reloadSharedDocuments(at urls: Set<URL>) async {
         guard let documents = sharedDocuments else { return }
-        var results: [(url: URL, previous: Entry?, result: Result<ProcessingTask, any Error>)] = []
-        for url in urls.sorted(by: { $0.path < $1.path }) where documents.contains(url) {
-            let previous = entries.first { $0.url?.standardizedFileURL == url.standardizedFileURL }
-            if previous?.taskID == protectedTaskID, protectedTaskID != nil { continue }
-            let result: Result<ProcessingTask, any Error>
-            do { result = .success(try await documents.loadTask(url)) }
-            catch { result = .failure(error) }
-            guard sharedDocuments === documents else { return }
-            results.append((url, previous, result))
+        let previousByURL = Dictionary(entries.compactMap { entry in
+            entry.url.map { ($0.standardizedFileURL, entry) }
+        }, uniquingKeysWith: { first, _ in first })
+        let candidates = urls.sorted(by: { $0.path < $1.path }).filter { url in
+            guard documents.contains(url) else { return false }
+            let previous = previousByURL[url.standardizedFileURL]
+            return previous?.taskID != protectedTaskID || protectedTaskID == nil
         }
+        guard !candidates.isEmpty else { return }
+        let loadedResults = await documents.loadTasks(candidates)
+        guard sharedDocuments === documents else { return }
         var updated = entries
-        for loaded in results {
-            let current = entries.first { $0.url?.standardizedFileURL == loaded.url.standardizedFileURL }
+        for loaded in loadedResults {
+            let key = loaded.url.standardizedFileURL
+            let previous = previousByURL[key]
+            let current = entries.first { $0.url?.standardizedFileURL == key }
             // A local edit or worker commit during I/O takes precedence over this earlier read.
-            guard current == loaded.previous,
+            guard current == previous,
                   current?.taskID != protectedTaskID || protectedTaskID == nil else { continue }
             let entry: Entry
             switch loaded.result {
@@ -350,7 +525,7 @@ public final class TaskLibrary {
                 entry = Entry(id: task.id.uuidString, taskID: task.id, url: loaded.url, task: task, error: nil)
             case .failure(let error as CocoaError) where error.code == .fileReadNoSuchFile:
                 if let current { openTasks[current.taskID] = nil }
-                updated.removeAll { $0.url?.standardizedFileURL == loaded.url.standardizedFileURL }
+                updated.removeAll { $0.url?.standardizedFileURL == key }
                 continue
             case .failure(let error):
                 entry = Entry(id: current?.id ?? loaded.url.absoluteString, taskID: current?.taskID ?? UUID(),
@@ -358,7 +533,7 @@ public final class TaskLibrary {
             }
             guard entry != current else { continue }
             if let current { openTasks[current.taskID] = nil }
-            updated.removeAll { $0.url?.standardizedFileURL == loaded.url.standardizedFileURL || $0.taskID == entry.taskID }
+            updated.removeAll { $0.url?.standardizedFileURL == key || $0.taskID == entry.taskID }
             updated.append(entry)
         }
         if updated != entries { entries = sortedEntries(updated) }
@@ -483,7 +658,7 @@ public final class TaskLibrary {
                         seenIDs.insert(protected.taskID); foundEntries.append(protected); continue
                     }
                     do {
-                        var task = try TaskDocumentCodec.decode(sharedDocuments.read(url))
+                        var task = try sharedDocuments.readTask(url)
                         task.interruptRunningItems()
                         openTasks[task.id] = nil
                         guard seenIDs.insert(task.id).inserted else { continue }

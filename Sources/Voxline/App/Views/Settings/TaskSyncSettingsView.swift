@@ -229,9 +229,7 @@ public struct TaskSyncSettingsView: View {
                 Section(String(localized: "同步异常", bundle: appLocalizationBundle)) {
                     Text(error).font(.subheadline).textSelection(.enabled)
                     Button(String(localized: "重试 / 刷新", bundle: appLocalizationBundle), systemImage: "arrow.clockwise") {
-                        localError = nil
-                        do { try settings.retryPublication() }
-                        catch { localError = error.localizedDescription }
+                        retryPublication()
                     }
                     .disabled(settings.isChanging || isProcessing)
                 }
@@ -456,9 +454,7 @@ public struct TaskSyncSettingsView: View {
             }
             Spacer()
             Button(String(localized: "重试 / 刷新", bundle: appLocalizationBundle)) {
-                localError = nil
-                do { try settings.retryPublication() }
-                catch { localError = error.localizedDescription }
+                retryPublication()
             }
             .buttonStyle(.bordered)
             .controlSize(.small)
@@ -642,15 +638,23 @@ public struct TaskSyncSettingsView: View {
         }
     }
 
+    private func retryPublication() {
+        isProcessing = true
+        localError = nil
+        Task {
+            defer { isProcessing = false }
+            do { try await settings.retryPublicationAsync() }
+            catch { localError = error.localizedDescription }
+        }
+    }
+
     private func disableSync() {
         isProcessing = true
         localError = nil
-        do {
-            try settings.disable()
-            isProcessing = false
-        } catch {
-            isProcessing = false
-            localError = error.localizedDescription
+        Task {
+            defer { isProcessing = false }
+            do { try await settings.disableAsync() }
+            catch { localError = error.localizedDescription }
         }
     }
 }

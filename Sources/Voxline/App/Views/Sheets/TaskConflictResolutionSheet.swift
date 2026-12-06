@@ -194,8 +194,8 @@ public struct TaskConflictResolutionSheet: View {
         #if os(macOS)
         .frame(minWidth: 540, minHeight: 480)
         #endif
-        .onAppear {
-            loadVersions()
+        .task {
+            await loadVersions()
         }
     }
 
@@ -311,10 +311,10 @@ public struct TaskConflictResolutionSheet: View {
         )
     }
 
-    private func loadVersions() {
+    private func loadVersions() async {
         errorMessage = nil
         do {
-            versions = try library.conflictVersions(taskID: taskID)
+            versions = try await library.conflictVersionsAsync(taskID: taskID)
             let failures = library.sharedDocuments?.versionReadErrors ?? []
             errorMessage = failures.isEmpty ? nil : failures.joined(separator: "\n")
             if selectedVersionID == nil {
@@ -333,14 +333,15 @@ public struct TaskConflictResolutionSheet: View {
         }
         isResolving = true
         errorMessage = nil
-        do {
-            try library.keepConflictVersion(versionID, taskID: taskID)
-            isResolving = false
-            onResolved?()
-            dismiss()
-        } catch {
-            isResolving = false
-            errorMessage = error.localizedDescription
+        Task {
+            defer { isResolving = false }
+            do {
+                try await library.keepConflictVersionAsync(versionID, taskID: taskID)
+                onResolved?()
+                dismiss()
+            } catch {
+                errorMessage = error.localizedDescription
+            }
         }
     }
 

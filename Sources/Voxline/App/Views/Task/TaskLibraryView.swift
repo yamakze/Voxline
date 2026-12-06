@@ -110,14 +110,16 @@ public struct TaskLibraryView: View {
             get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } }), titleVisibility: .visible) {
             Button(String(localized: "删除任务文件", bundle: appLocalizationBundle), role: .destructive) {
                 guard let entry = deletingEntry else { return }
-                do {
-                    guard TaskProcessingQueue.shared.taskID != entry.taskID else { throw QueueError.busy }
-                    try library.delete(entryID: entry.id)
-                    deletingEntry = nil
-                    if library.entries.isEmpty {
-                        isEditing = false
-                    }
-                } catch { errorMessage = error.localizedDescription }
+                deletingEntry = nil
+                Task {
+                    do {
+                        guard TaskProcessingQueue.shared.taskID != entry.taskID else { throw QueueError.busy }
+                        try await library.deleteAsync(entryID: entry.id)
+                        if library.entries.isEmpty {
+                            isEditing = false
+                        }
+                    } catch { errorMessage = error.localizedDescription }
+                }
             }
             Button(String(localized: "取消", bundle: appLocalizationBundle), role: .cancel) { deletingEntry = nil }
         } message: {
@@ -142,7 +144,6 @@ public struct TaskLibraryView: View {
     private func requestDownload(_ url: URL) {
         do {
             try syncSettings.requestDownload(url)
-            syncSettings.refresh()
         } catch { errorMessage = error.localizedDescription }
     }
 

@@ -147,24 +147,6 @@ public final class TaskProcessingQueue {
     }
 
     private func consume(taskID: UUID, parameters: TaskParameters, mediaIDs: [UUID], translationBatchIDs: [UUID]? = nil) async {
-        defer {
-            do {
-                try library.publishSharedCheckpoints()
-                publicationErrorMessage = nil
-            } catch { publicationErrorMessage = library.errorMessage ?? error.localizedDescription }
-            progressID = nil
-            progressText = nil
-            extractionFraction = nil
-            mediaWork = nil
-            mediaID = nil
-            self.taskID = nil
-            library.protectedTaskID = nil
-            worker = nil
-            queuedIDs = []
-            cancelledIDs = []
-            isCancelling = false
-            onFinish?()
-        }
         for id in mediaIDs {
             queuedIDs.remove(id)
             if stopRequested { break }
@@ -198,12 +180,28 @@ public final class TaskProcessingQueue {
                 break
             }
             do {
-                try library.publishSharedCheckpoints()
+                try await library.publishSharedCheckpointsAsync()
                 publicationErrorMessage = nil
             } catch { publicationErrorMessage = library.errorMessage ?? error.localizedDescription }
             mediaWork = nil
             progressID = nil
         }
+        do {
+            try await library.publishSharedCheckpointsAsync()
+            publicationErrorMessage = nil
+        } catch { publicationErrorMessage = library.errorMessage ?? error.localizedDescription }
+        progressID = nil
+        progressText = nil
+        extractionFraction = nil
+        mediaWork = nil
+        mediaID = nil
+        self.taskID = nil
+        library.protectedTaskID = nil
+        worker = nil
+        queuedIDs = []
+        cancelledIDs = []
+        isCancelling = false
+        onFinish?()
     }
 
     private func transcribeMedia(taskID: UUID, mediaID: UUID, parameters: TaskParameters) async throws {

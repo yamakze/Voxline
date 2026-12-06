@@ -12,7 +12,8 @@ extension TaskLibrary {
             let retained = controller.recentDocumentURLs.filter { $0 != removed }
             controller.clearRecentDocuments(nil)
             for url in retained.reversed() { controller.noteNewRecentDocumentURL(url) }
-        }
+        },
+        asyncPublication: true
     )
 }
 

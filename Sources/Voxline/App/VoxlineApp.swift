@@ -28,7 +28,7 @@ struct VoxlineApp: App {
             MainWindowView()
                 .preferredColorScheme(appearanceManager.mode.colorScheme)
                 .tint(Color.voxlineAccent)
-                .task { TaskSyncCoordinator.shared.restore() }
+                .task { await TaskSyncCoordinator.shared.restoreAsync() }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1140, height: 740)
@@ -50,7 +50,7 @@ struct VoxlineApp: App {
         WindowGroup {
             IOSRootView()
                 .background(AppleTranslationSessionHost())
-                .task { TaskSyncCoordinator.shared.restore() }
+                .task { await TaskSyncCoordinator.shared.restoreAsync() }
         }
         #endif
     }

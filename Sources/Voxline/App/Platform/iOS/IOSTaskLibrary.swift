@@ -19,7 +19,7 @@ final class IOSTaskLibrary {
 
     init(directory: URL = .documentsDirectory, pipeline: any MediaTranscriptionPipeline = ConfiguredMediaTranscriptionPipeline(),
          resourceCleanup: TaskResourceCleanup = .init()) {
-        let storage = TaskLibrary(tasksDirectory: directory, resourceCleanup: resourceCleanup)
+        let storage = TaskLibrary(tasksDirectory: directory, resourceCleanup: resourceCleanup, asyncPublication: true)
         self.storage = storage
         queue = TaskProcessingQueue(library: storage, pipeline: pipeline, translationPipeline: ConfiguredSubtitleTranslationPipeline())
         queue.onFinish = { [weak self] in self?.endBackgroundTask() }
