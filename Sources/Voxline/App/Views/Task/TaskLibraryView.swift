@@ -239,7 +239,16 @@ private struct TaskLibraryRow: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 8) {
-                if isPlaceholder, let url = entry.url {
+                if hasConflict {
+                    Button {
+                        onResolveConflict()
+                    } label: {
+                        Label(String(localized: "解决冲突", bundle: appLocalizationBundle), systemImage: "exclamationmark.triangle")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(TaskProcessingQueue.shared.taskID == entry.taskID)
+                } else if isPlaceholder, let url = entry.url {
                     Button {
                         onDownload(url)
                     } label: {

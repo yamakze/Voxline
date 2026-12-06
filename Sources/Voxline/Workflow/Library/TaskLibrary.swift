@@ -93,8 +93,8 @@ public final class TaskLibrary {
         let previousMedia = self.task(for: task.id)?.items.map(\.media)
         try persist(task, to: targetURL)
         register(task, at: targetURL)
-        if previousMedia != task.items.map(\.media) { onMediaSourcesSaved?(task) }
         guard let documents = sharedDocuments, documents.contains(targetURL) else { return .local }
+        if previousMedia != task.items.map(\.media) { onMediaSourcesSaved?(task) }
         if publishingImmediately {
             if asyncPublication && documents.savesCheckpointsLocally {
                 scheduleImmediatePublication()
@@ -108,6 +108,14 @@ public final class TaskLibrary {
         }
         return documents.pendingURLs.contains(targetURL.standardizedFileURL)
             ? .pendingPublication : .published
+    }
+
+    /// Triggers original media upload after a local re-association even when the document identity did not change.
+    public func notifyMediaAssociated(taskID: UUID) {
+        guard let documents = sharedDocuments,
+              let url = url(for: taskID), documents.contains(url),
+              let task = task(for: taskID) else { return }
+        onMediaSourcesSaved?(task)
     }
 
     /// Editing views keep their draft until this validated, atomic save succeeds.
@@ -243,26 +251,30 @@ public final class TaskLibrary {
         }
         var retainedTasks = entries.filter { $0.id != entryID }.compactMap(\.task)
         var cleanupWarnings: [String] = []
+        var hasUndownloadedCloudTask = false
         if entry.task != nil {
             let localFiles = try FileManager.default.contentsOfDirectory(at: tasksDirectory, includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension == "voxline" }
             let sharedFiles = try sharedDocuments.map {
                 try FileManager.default.contentsOfDirectory(at: $0.directory, includingPropertiesForKeys: nil)
+                    .map(UbiquitousPath.logicalURL(for:))
                     .filter { $0.pathExtension == "voxline" }
             } ?? []
             var checked: Set<URL> = [url.resolvingSymlinksInPath().standardizedFileURL]
             for otherURL in entries.compactMap(\.url) + recentDocumentURLs() + localFiles + sharedFiles {
-                guard checked.insert(otherURL.resolvingSymlinksInPath().standardizedFileURL).inserted else { continue }
-                let access = otherURL.startAccessingSecurityScopedResource()
-                defer { if access { otherURL.stopAccessingSecurityScopedResource() } }
+                let logical = UbiquitousPath.logicalURL(for: otherURL)
+                guard checked.insert(logical.resolvingSymlinksInPath().standardizedFileURL).inserted else { continue }
+                let access = logical.startAccessingSecurityScopedResource()
+                defer { if access { logical.stopAccessingSecurityScopedResource() } }
                 do {
-                    if let sharedDocuments, sharedDocuments.contains(otherURL) {
-                        retainedTasks.append(try sharedDocuments.readTask(otherURL, recordSnapshot: false))
+                    if let sharedDocuments, sharedDocuments.contains(logical) {
+                        retainedTasks.append(try sharedDocuments.readTask(logical, recordSnapshot: false))
                     } else {
-                        retainedTasks.append(try TaskDocumentCodec.decode(Data(contentsOf: otherURL)))
+                        retainedTasks.append(try TaskDocumentCodec.decode(Data(contentsOf: logical)))
                     }
                 } catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
-                catch { cleanupWarnings.append("\(otherURL.path)：\(error.localizedDescription)") }
+                catch SharedDocumentError.downloadRequired { hasUndownloadedCloudTask = true }
+                catch { cleanupWarnings.append("\(logical.path)：\(error.localizedDescription)") }
             }
         }
         let remainingOrder = orderedEntryIDs.filter { $0 != entry.id }
@@ -275,7 +287,7 @@ public final class TaskLibrary {
         forgetRecentDocument(url)
         // The document is deleted first. Unknown references retain caches; cache failures cannot
         // turn successful task deletion into a failed edit or remove another task's resources.
-        if let task = entry.task, cleanupWarnings.isEmpty {
+        if let task = entry.task, cleanupWarnings.isEmpty, !hasUndownloadedCloudTask {
             cleanupWarnings = resourceCleanup.removeResources(of: task, retaining: retainedTasks)
         }
         if !cleanupWarnings.isEmpty { libraryError = TaskDeletionError.cleanupFailed(cleanupWarnings).localizedDescription }
@@ -303,35 +315,44 @@ public final class TaskLibrary {
         }
         var retainedTasks = entries.filter { $0.id != entryID }.compactMap(\.task)
         var cleanupWarnings: [String] = []
+        var hasUndownloadedCloudTask = false
         if entry.task != nil {
             let tasksDir = tasksDirectory
             let sharedDir = documents?.directory
             let knownEntryURLs = entries.compactMap(\.url)
             let recentURLs = recentDocumentURLs()
-            let (scannedTasks, warnings) = await Task.detached(priority: .utility) {
+            let (scannedTasks, warnings, skippedUndownloaded) = await Task.detached(priority: .utility) {
                 let localFiles = (try? FileManager.default.contentsOfDirectory(at: tasksDir, includingPropertiesForKeys: nil)
                     .filter { $0.pathExtension == "voxline" }) ?? []
                 let sharedFiles = sharedDir.flatMap {
                     try? FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)
+                        .map(UbiquitousPath.logicalURL(for:))
                         .filter { $0.pathExtension == "voxline" }
                 } ?? []
                 var checked: Set<URL> = [url.resolvingSymlinksInPath().standardizedFileURL]
                 var found: [ProcessingTask] = []
                 var scanWarnings: [String] = []
+                var undownloaded = false
                 for otherURL in knownEntryURLs + recentURLs + localFiles + sharedFiles {
-                    guard checked.insert(otherURL.resolvingSymlinksInPath().standardizedFileURL).inserted else { continue }
-                    let access = otherURL.startAccessingSecurityScopedResource()
-                    defer { if access { otherURL.stopAccessingSecurityScopedResource() } }
+                    let logical = UbiquitousPath.logicalURL(for: otherURL)
+                    guard checked.insert(logical.resolvingSymlinksInPath().standardizedFileURL).inserted else { continue }
+                    if case .placeholder = UbiquitousPath.presence(of: logical) {
+                        undownloaded = true
+                        continue
+                    }
+                    let access = logical.startAccessingSecurityScopedResource()
+                    defer { if access { logical.stopAccessingSecurityScopedResource() } }
                     do {
-                        let data = try Data(contentsOf: otherURL)
+                        let data = try Data(contentsOf: logical)
                         found.append(try TaskDocumentCodec.decode(data))
                     } catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
-                    catch { scanWarnings.append("\(otherURL.path)：\(error.localizedDescription)") }
+                    catch { scanWarnings.append("\(logical.path)：\(error.localizedDescription)") }
                 }
-                return (found, scanWarnings)
+                return (found, scanWarnings, undownloaded)
             }.value
             retainedTasks.append(contentsOf: scannedTasks)
             cleanupWarnings = warnings
+            hasUndownloadedCloudTask = skippedUndownloaded
         }
         let remainingOrder = orderedEntryIDs.filter { $0 != entry.id }
         let orderTarget = orderURL
@@ -348,7 +369,7 @@ public final class TaskLibrary {
         openTasks[entry.taskID] = nil
         entries.removeAll { $0.id == entryID }
         forgetRecentDocument(url)
-        if let task = entry.task, cleanupWarnings.isEmpty {
+        if let task = entry.task, cleanupWarnings.isEmpty, !hasUndownloadedCloudTask {
             let cleanup = resourceCleanup
             let retained = retainedTasks
             cleanupWarnings = await Task.detached(priority: .utility) {
@@ -450,6 +471,7 @@ public final class TaskLibrary {
                                                                 tasksDirectory: URL, backupsDirectory: URL,
                                                                 knownURLs: Set<URL>) throws -> (archived: Set<URL>, forgotten: Set<URL>) {
         let sharedNames = Set(try FileManager.default.contentsOfDirectory(at: sharedDirectory, includingPropertiesForKeys: nil)
+            .map(UbiquitousPath.logicalURL(for:))
             .filter { $0.pathExtension == "voxline" }.map(\.lastPathComponent) + pendingNames)
         let sharedIDs = Set(sharedNames.compactMap { UUID(uuidString: ($0 as NSString).deletingPathExtension) })
         try FileManager.default.createDirectory(at: tasksDirectory, withIntermediateDirectories: true)
@@ -467,6 +489,20 @@ public final class TaskLibrary {
             let backup = taskBackups.appendingPathComponent(UUID().uuidString).appendingPathExtension("voxline")
             let canonical = url.resolvingSymlinksInPath().standardizedFileURL
             try FileManager.default.moveItem(at: url, to: backup)
+            archivedURLs.insert(canonical)
+            forgottenURLs.formUnion(knownByCanonicalURL[canonical] ?? [])
+            forgottenURLs.insert(url)
+        }
+        // Also detach external recent documents whose task ID is already managed in the shared folder.
+        let sharedCanonicalDir = sharedDirectory.resolvingSymlinksInPath().standardizedFileURL
+        for url in knownURLs where url.pathExtension == "voxline" {
+            let canonical = url.resolvingSymlinksInPath().standardizedFileURL
+            guard !archivedURLs.contains(canonical),
+                  canonical.deletingLastPathComponent() != sharedCanonicalDir else { continue }
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            guard let id = try? TaskDocumentCodec.decode(Data(contentsOf: url)).id,
+                  sharedIDs.contains(id) else { continue }
             archivedURLs.insert(canonical)
             forgottenURLs.formUnion(knownByCanonicalURL[canonical] ?? [])
             forgottenURLs.insert(url)
@@ -552,6 +588,7 @@ public final class TaskLibrary {
             do {
                 let files = try await Task.detached(priority: .utility) {
                     try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+                        .map(UbiquitousPath.logicalURL(for:))
                 }.value
                 guard refreshGeneration == generation, sharedDocuments === documents else { return }
                 let existing = entries.compactMap(\.url).filter { documents.contains($0) }
@@ -653,6 +690,7 @@ public final class TaskLibrary {
             }
             do {
                 let files = try FileManager.default.contentsOfDirectory(at: sharedDocuments.directory, includingPropertiesForKeys: nil)
+                    .map(UbiquitousPath.logicalURL(for:))
                 for url in Set(files + sharedDocuments.discoveredURLs + sharedDocuments.pendingURLs) where url.pathExtension == "voxline" {
                     if let protected = openTasks.values.first(where: { $0.url?.standardizedFileURL == url.standardizedFileURL && $0.taskID == protectedTaskID }) {
                         seenIDs.insert(protected.taskID); foundEntries.append(protected); continue

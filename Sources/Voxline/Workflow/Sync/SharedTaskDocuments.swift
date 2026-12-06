@@ -100,8 +100,9 @@ public final class SharedTaskDocuments {
     }
 
     nonisolated private static func containsURL(_ url: URL, in directory: URL) -> Bool {
-        url.standardizedFileURL.deletingLastPathComponent() == directory.standardizedFileURL
-            && url.pathExtension == "voxline"
+        let logical = UbiquitousPath.logicalURL(for: url)
+        return logical.deletingLastPathComponent() == directory.standardizedFileURL
+            && logical.pathExtension == "voxline"
     }
 
     nonisolated private static func loadRecoveryRecords(directory: URL, recoveryDirectory local: URL) throws -> [URL: LocalCheckpoint] {
@@ -630,9 +631,16 @@ public final class SharedTaskDocuments {
     }
 
     public static func requestDownload(_ url: URL) throws {
-        let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
+        let logical = UbiquitousPath.logicalURL(for: url)
+        let target: URL
+        switch UbiquitousPath.presence(of: logical) {
+        case .downloaded: return
+        case .placeholder(let existing): target = existing
+        case .missing: target = logical
+        }
+        let values = try target.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
         if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current {
-            try FileManager.default.startDownloadingUbiquitousItem(at: url)
+            try FileManager.default.startDownloadingUbiquitousItem(at: target)
         }
     }
 
@@ -650,10 +658,14 @@ public final class SharedTaskDocuments {
     }
 
     nonisolated private static func requireDownloaded(_ url: URL, allowingMissing: Bool) throws {
-        let values: URLResourceValues
-        do { values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile && allowingMissing { return }
-        if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current { throw SharedDocumentError.downloadRequired }
+        let logical = UbiquitousPath.logicalURL(for: url)
+        switch UbiquitousPath.presence(of: logical) {
+        case .downloaded: return
+        case .placeholder: throw SharedDocumentError.downloadRequired
+        case .missing:
+            if allowingMissing { return }
+            throw CocoaError(.fileReadNoSuchFile)
+        }
     }
 
     nonisolated private static func coordinateWrite(_ url: URL, options: NSFileCoordinator.WritingOptions,

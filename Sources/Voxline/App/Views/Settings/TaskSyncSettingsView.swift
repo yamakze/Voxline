@@ -170,6 +170,12 @@ public struct TaskSyncSettingsView: View {
                             ProgressView()
                             Text(String(localized: "正在同步原媒体文件…", bundle: appLocalizationBundle))
                                 .font(.subheadline)
+                            Spacer()
+                            Button(String(localized: "取消", bundle: appLocalizationBundle)) {
+                                settings.cancelOriginalMediaUpload()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
                         }
                     } else if settings.syncOriginalMedia {
                         Button(String(localized: "重试原媒体上传", bundle: appLocalizationBundle), systemImage: "arrow.clockwise") {
@@ -345,6 +351,12 @@ public struct TaskSyncSettingsView: View {
                     Text(String(localized: "正在同步原媒体文件…", bundle: appLocalizationBundle))
                         .font(.caption)
                         .foregroundStyle(Color.voxlineAccent)
+                    Spacer()
+                    Button(String(localized: "取消", bundle: appLocalizationBundle)) {
+                        settings.cancelOriginalMediaUpload()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
                 }
                 .padding(.top, 2)
             } else if settings.syncOriginalMedia {

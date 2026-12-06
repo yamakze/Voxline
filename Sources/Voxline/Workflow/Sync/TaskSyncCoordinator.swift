@@ -161,7 +161,7 @@ public final class TaskSyncCoordinator {
                     try await documents.writeValidatedAsync(data, to: target)
                 }
             }
-            if originals { try await uploadOriginals(tasks, folder: folder) }
+            if originals { try await uploadOriginals(tasks, folder: folder, skipUnassociatedForeignItems: true) }
             try await persistAsync(folder: folder, originals: originals)
             try await activateAsync(folder, originals: originals, existingDocuments: documents)
             errorMessage = nil
@@ -169,7 +169,8 @@ public final class TaskSyncCoordinator {
     }
 
     public func disable() throws {
-        guard originalMediaWork == nil, library.protectedTaskID == nil else { throw SharedDocumentError.busy }
+        cancelOriginalMediaUpload()
+        guard library.protectedTaskID == nil else { throw SharedDocumentError.busy }
         try library.publishSharedCheckpoints()
         // Downloaded complete copies are required before revoking directory access.
         for entry in library.entries where entry.url.map({ library.sharedDocuments?.contains($0) == true }) == true {
@@ -187,7 +188,8 @@ public final class TaskSyncCoordinator {
     }
 
     public func disableAsync() async throws {
-        guard originalMediaWork == nil, library.protectedTaskID == nil else { throw SharedDocumentError.busy }
+        cancelOriginalMediaUpload()
+        guard library.protectedTaskID == nil else { throw SharedDocumentError.busy }
         try await library.publishSharedCheckpointsAsync()
         let sharedEntries = library.entries.filter { $0.url.map { library.sharedDocuments?.contains($0) == true } == true }
         for entry in sharedEntries {
@@ -241,7 +243,9 @@ public final class TaskSyncCoordinator {
     }
 
     public func setOriginalMediaSync(_ enabled: Bool) async throws {
-        guard !isChanging, originalMediaWork == nil, library.protectedTaskID == nil else { throw SharedDocumentError.busy }
+        guard !isChanging, library.protectedTaskID == nil else { throw SharedDocumentError.busy }
+        if !enabled { cancelOriginalMediaUpload() }
+        else if originalMediaWork != nil { throw SharedDocumentError.busy }
         guard let folderURL, isEnabled else { throw SharedDocumentError.missingFolder }
         isChanging = true
         defer { isChanging = false }
@@ -251,12 +255,18 @@ public final class TaskSyncCoordinator {
                     guard let task = entry.task, entry.error == nil else { throw SharedDocumentError.downloadRequired }
                     return task
                 }
-                try await uploadOriginals(tasks, folder: folderURL)
+                try await uploadOriginals(tasks, folder: folderURL, skipUnassociatedForeignItems: true)
             }
-            try persist(folder: folderURL, originals: enabled)
+            try await persistAsync(folder: folderURL, originals: enabled)
             syncOriginalMedia = enabled
             errorMessage = nil
         } catch { errorMessage = error.localizedDescription; throw error }
+    }
+
+    public func cancelOriginalMediaUpload() {
+        originalMediaWork?.task.cancel()
+        originalMediaWork = nil
+        isCopyingOriginalMedia = false
     }
 
     public func requestDownload(_ url: URL) throws {
@@ -337,13 +347,19 @@ public final class TaskSyncCoordinator {
         guard let folder = folderURL, let documents = library.sharedDocuments else { return }
         let generation = refreshGeneration
         var discovered = Set<URL>()
+        let folderPrefix = folder.standardizedFileURL.path + "/"
+        let resolvedPrefix = folder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         if changed == nil, let query {
             query.disableUpdates()
             for index in 0..<query.resultCount {
                 if let item = query.result(at: index) as? NSMetadataItem,
-                   let url = item.value(forAttribute: NSMetadataItemURLKey) as? URL,
-                   url.standardizedFileURL.path.hasPrefix(folder.standardizedFileURL.path + "/") {
-                    discovered.insert(url.standardizedFileURL)
+                   let rawURL = item.value(forAttribute: NSMetadataItemURLKey) as? URL {
+                    let logical = UbiquitousPath.logicalURL(for: rawURL)
+                    let path = logical.path
+                    let resolvedPath = logical.resolvingSymlinksInPath().standardizedFileURL.path
+                    if path.hasPrefix(folderPrefix) || resolvedPath.hasPrefix(resolvedPrefix) {
+                        discovered.insert(logical)
+                    }
                 }
             }
             query.enableUpdates()
@@ -365,7 +381,7 @@ public final class TaskSyncCoordinator {
                         urls.formUnion(try FileManager.default.contentsOfDirectory(at: media, includingPropertiesForKeys: nil))
                     }
                 }
-                urls = Set(urls.map(\.standardizedFileURL).filter { url in
+                urls = Set(urls.map(UbiquitousPath.logicalURL(for:)).filter { url in
                     (url.deletingLastPathComponent() == tasks && url.pathExtension == "voxline") ||
                     (url.deletingLastPathComponent() == media && !url.lastPathComponent.contains(".partial."))
                 })
@@ -494,13 +510,20 @@ public final class TaskSyncCoordinator {
         NSFileCoordinator.addFilePresenter(presenter)
         let query = NSMetadataQuery()
         query.searchScopes = [NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope]
-        query.predicate = NSPredicate(format: "%K BEGINSWITH %@", NSMetadataItemPathKey, folder.path + "/")
+        let canonicalPrefix = folder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
+        let rawPrefix = folder.standardizedFileURL.path + "/"
+        if canonicalPrefix == rawPrefix {
+            query.predicate = NSPredicate(format: "%K BEGINSWITH %@", NSMetadataItemPathKey, canonicalPrefix)
+        } else {
+            query.predicate = NSPredicate(format: "(%K BEGINSWITH %@) OR (%K BEGINSWITH %@)",
+                NSMetadataItemPathKey, canonicalPrefix, NSMetadataItemPathKey, rawPrefix)
+        }
         self.query = query
         for name in [NSNotification.Name.NSMetadataQueryDidFinishGathering, NSNotification.Name.NSMetadataQueryDidUpdate] {
             observations.append(NotificationCenter.default.addObserver(forName: name, object: query, queue: .main) { [weak self] notification in
                 let keys = [NSMetadataQueryUpdateAddedItemsKey, NSMetadataQueryUpdateChangedItemsKey, NSMetadataQueryUpdateRemovedItemsKey]
                 let items = keys.flatMap { notification.userInfo?[$0] as? [NSMetadataItem] ?? [] }
-                let urls = Set(items.compactMap { $0.value(forAttribute: NSMetadataItemURLKey) as? URL })
+                let urls = Set(items.compactMap { ($0.value(forAttribute: NSMetadataItemURLKey) as? URL).map(UbiquitousPath.logicalURL(for:)) })
                 Task { @MainActor in self?.scheduleRefresh(changed: urls.isEmpty ? nil : urls) }
             })
         }
@@ -549,7 +572,9 @@ public final class TaskSyncCoordinator {
         isChanging = true
         defer { isChanging = false }
         do {
-            try await uploadOriginals(library.entries.compactMap(\.task), folder: folderURL)
+            try await uploadOriginals(library.entries.compactMap(\.task), folder: folderURL,
+                skipUnassociatedForeignItems: true, continueOnFailure: true)
+            errorMessage = nil
             refresh()
         } catch { errorMessage = error.localizedDescription; throw error }
     }
@@ -560,7 +585,7 @@ public final class TaskSyncCoordinator {
         let id = UUID()
         let work = Task { [weak self] in
             await preceding?.value
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             self.isCopyingOriginalMedia = true
             defer {
                 if self.originalMediaWork?.id == id {
@@ -568,33 +593,62 @@ public final class TaskSyncCoordinator {
                     self.isCopyingOriginalMedia = false
                 }
             }
-            do { try await self.uploadOriginals([task], folder: folderURL); self.refresh() }
+            do {
+                try await self.uploadOriginals([task], folder: folderURL,
+                    skipUnassociatedForeignItems: true, continueOnFailure: true)
+                self.refresh()
+            } catch is CancellationError { return }
             catch { self.errorMessage = String(localized: "原媒体同步失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle) }
         }
         originalMediaWork = (id, work)
     }
 
-    private func uploadOriginals(_ tasks: [ProcessingTask], folder: URL) async throws {
+    private func uploadOriginals(_ tasks: [ProcessingTask], folder: URL,
+                                 skipUnassociatedForeignItems: Bool = false,
+                                 continueOnFailure: Bool = false) async throws {
         let directory = folder.appendingPathComponent("Media", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try await Task.detached(priority: .utility) {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }.value
         var copied: Set<URL> = []
+        var firstFailure: (any Error)?
         for item in tasks.flatMap(\.items) {
             try Task.checkCancellation()
             guard let identity = item.media else { continue }
             let target = originalURL(identity, folder: folder)
             guard copied.insert(target).inserted else { continue }
-            if FileManager.default.fileExists(atPath: target.path) {
-                let actual = try await inspector.inspect(target).identity(audioTrackID: identity.audioTrackID)
+            do {
+                switch UbiquitousPath.presence(of: target) {
+                case .placeholder:
+                    // Already stored in iCloud as an evicted placeholder; do not force download or duplicate.
+                    continue
+                case .downloaded:
+                    let actual = try await inspector.inspect(target).identity(audioTrackID: identity.audioTrackID)
+                    guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
+                    continue
+                case .missing:
+                    break
+                }
+                guard let source = try await mediaStore.resolve(mediaID: item.id, identity: identity) else {
+                    if skipUnassociatedForeignItems { continue }
+                    throw MediaAccessError.invalidBookmark
+                }
+                let access = source.url.startAccessingSecurityScopedResource()
+                defer { if access { source.url.stopAccessingSecurityScopedResource() } }
+                let actual = try await inspector.inspect(source.url).identity(audioTrackID: identity.audioTrackID)
                 guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
-                continue
+                try await copyOriginal(source.url, identity: identity, to: target)
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if continueOnFailure {
+                    if firstFailure == nil { firstFailure = error }
+                    continue
+                }
+                throw error
             }
-            guard let source = try await mediaStore.resolve(mediaID: item.id, identity: identity) else { throw MediaAccessError.invalidBookmark }
-            let access = source.url.startAccessingSecurityScopedResource()
-            defer { if access { source.url.stopAccessingSecurityScopedResource() } }
-            let actual = try await inspector.inspect(source.url).identity(audioTrackID: identity.audioTrackID)
-            guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
-            try await copyOriginal(source.url, identity: identity, to: target)
         }
+        if let firstFailure { throw firstFailure }
     }
 
     /// Validation precedes publication; a changed source never acquires the expected hash filename.
@@ -660,12 +714,25 @@ public final class TaskSyncCoordinator {
     }
 
     nonisolated private static func state(of url: URL) throws -> FileState {
-        let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemHasUnresolvedConflictsKey,
+        let logical = UbiquitousPath.logicalURL(for: url)
+        let inspectedURL: URL
+        switch UbiquitousPath.presence(of: logical) {
+        case .downloaded:
+            inspectedURL = logical
+        case .placeholder(let existing):
+            inspectedURL = existing
+        case .missing:
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        var fresh = inspectedURL
+        fresh.removeAllCachedResourceValues()
+        let values = try fresh.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemHasUnresolvedConflictsKey,
             .ubiquitousItemIsDownloadingKey, .ubiquitousItemDownloadingStatusKey, .ubiquitousItemIsUploadingKey,
             .ubiquitousItemIsUploadedKey, .ubiquitousItemDownloadingErrorKey, .ubiquitousItemUploadingErrorKey])
         if values.ubiquitousItemHasUnresolvedConflicts == true { return .conflict }
         if let error = values.ubiquitousItemDownloadingError ?? values.ubiquitousItemUploadingError { return .failed(error.localizedDescription) }
         if values.ubiquitousItemIsDownloading == true { return .downloading }
+        if UbiquitousPath.isPlaceholder(inspectedURL) { return .notDownloaded }
         if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current { return .notDownloaded }
         if values.ubiquitousItemIsUploading == true { return .uploading }
         if values.ubiquitousItemIsUploaded == true { return .synced }
