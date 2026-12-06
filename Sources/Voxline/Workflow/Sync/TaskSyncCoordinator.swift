@@ -213,7 +213,29 @@ public final class TaskSyncCoordinator {
         clearSyncState()
     }
 
+    private struct SyncedOriginalResolver: CloudOriginalMediaResolver {
+        let folder: URL
+        let inspector: MediaInspector
+
+        func resolveOriginal(for identity: MediaIdentity) async throws -> URL? {
+            let target = TaskSyncCoordinator.originalURL(identity, folder: folder)
+            switch UbiquitousPath.presence(of: target) {
+            case .missing:
+                return nil
+            case .placeholder(let existing):
+                try? FileManager.default.startDownloadingUbiquitousItem(at: existing)
+                throw MediaAccessError.cloudDownloadRequired(identity.fileName)
+            case .downloaded:
+                let actual = try await inspector.inspect(target).identity(audioTrackID: identity.audioTrackID)
+                guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
+                return target
+            }
+        }
+    }
+
     private func clearSyncState() {
+        let store = mediaStore
+        Task { await store.setCloudOriginalResolver(nil) }
         if let scopedURL { scopedURL.stopAccessingSecurityScopedResource() }
         scopedURL = nil; folderURL = nil; isEnabled = false; systemFileStates = [:]; syncOriginalMedia = false
         rebuildFileStates()
@@ -277,10 +299,16 @@ public final class TaskSyncCoordinator {
     /// A downloaded original is associated only after checking its content and selected track.
     public func associateOriginal(for item: TaskMediaItem) async throws {
         guard let folderURL, let identity = item.media else { throw SharedDocumentError.missingFolder }
-        let url = originalURL(identity, folder: folderURL)
+        let url = Self.originalURL(identity, folder: folderURL)
         try SharedTaskDocuments.requestDownload(url)
-        let values = try url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey])
-        if values.isUbiquitousItem == true, values.ubiquitousItemDownloadingStatus != .current { throw SharedDocumentError.downloadRequired }
+        switch UbiquitousPath.presence(of: url) {
+        case .placeholder:
+            throw SharedDocumentError.downloadRequired
+        case .missing:
+            throw MediaAccessError.missingFile(identity.fileName)
+        case .downloaded:
+            break
+        }
         let actual = try await inspector.inspect(url).identity(audioTrackID: identity.audioTrackID)
         guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
         try await mediaStore.save(mediaID: item.id, identity: identity, url: url)
@@ -454,6 +482,9 @@ public final class TaskSyncCoordinator {
             documents.onPublicationStateChanged = { [weak self] in self?.rebuildFileStates() }
             try library.connectSharedDocuments(documents)
             try startObserving(folder: folder, presenter: presenter)
+            let store = mediaStore
+            let resolver = SyncedOriginalResolver(folder: folder, inspector: inspector)
+            Task { await store.setCloudOriginalResolver(resolver) }
             rebuildFileStates()
             refresh()
         } catch {
@@ -486,6 +517,7 @@ public final class TaskSyncCoordinator {
             documents.onPublicationStateChanged = { [weak self] in self?.rebuildFileStates() }
             try await library.connectSharedDocumentsAsync(documents)
             try startObserving(folder: folder, presenter: presenter)
+            await mediaStore.setCloudOriginalResolver(SyncedOriginalResolver(folder: folder, inspector: inspector))
             rebuildFileStates()
             refresh()
         } catch {
@@ -700,17 +732,22 @@ public final class TaskSyncCoordinator {
 
     public func originalMediaState(for item: TaskMediaItem) -> FileState? {
         guard let folderURL, let identity = item.media else { return nil }
-        return fileStates[originalURL(identity, folder: folderURL).standardizedFileURL]
+        return fileStates[Self.originalURL(identity, folder: folderURL).standardizedFileURL]
     }
 
     public func originalMediaURL(for identity: MediaIdentity) throws -> URL {
         guard let folderURL else { throw SharedDocumentError.missingFolder }
-        return originalURL(identity, folder: folderURL)
+        return Self.originalURL(identity, folder: folderURL)
+    }
+
+    nonisolated private static func originalURL(_ identity: MediaIdentity, folder: URL) -> URL {
+        let ext = (identity.fileName as NSString).pathExtension.lowercased()
+        let base = folder.appendingPathComponent("Media", isDirectory: true).appendingPathComponent(identity.fingerprint)
+        return ext.isEmpty ? base : base.appendingPathExtension(ext)
     }
 
     private func originalURL(_ identity: MediaIdentity, folder: URL) -> URL {
-        folder.appendingPathComponent("Media", isDirectory: true).appendingPathComponent(identity.fingerprint)
-            .appendingPathExtension((identity.fileName as NSString).pathExtension.lowercased())
+        Self.originalURL(identity, folder: folder)
     }
 
     nonisolated private static func state(of url: URL) throws -> FileState {

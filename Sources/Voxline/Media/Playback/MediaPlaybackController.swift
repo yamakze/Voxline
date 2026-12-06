@@ -109,8 +109,8 @@ public final class MediaPlaybackController {
             if item.kind == .video { try inspection.requireDecodableVideo() }
             let current = try inspection.identity(audioTrackID: identity.audioTrackID)
             guard identity.matchesContent(of: current) else { throw DomainValidationError.differentMedia }
-            if bookmark.isStale {
-                try await mediaStore.save(mediaID: item.id, identity: identity, url: bookmark.url)
+            if bookmark.isStale, !bookmark.isCloudOriginal {
+                try? await mediaStore.save(mediaID: item.id, identity: identity, url: bookmark.url)
             }
             let asset = AVURLAsset(url: bookmark.url)
             let audioTracks = try await asset.loadTracks(withMediaType: .audio)

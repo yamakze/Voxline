@@ -44,7 +44,9 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
         }
         // Extraction verifies the selected track and content before reusing or producing PCM.
         let result = try await extractor.extract(mediaURL: bookmark.url, mediaID: item.id, identity: media, onProgress: progress)
-        if bookmark.isStale { try await mediaStore.save(mediaID: item.id, identity: media, url: bookmark.url) }
+        if bookmark.isStale, !bookmark.isCloudOriginal {
+            try? await mediaStore.save(mediaID: item.id, identity: media, url: bookmark.url)
+        }
         return result.chunks
     }
 

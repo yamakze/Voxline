@@ -204,7 +204,10 @@ public struct MediaDetailProofreadingView: View {
         .sheet(isPresented: $showBurnInSheet) { SubtitleBurnInSheet(item: item) }
         .sheet(isPresented: $showRelinkSheet) {
             MediaRelinkSheet(item: item) { updated, original in
-                try onCommit(updated, original)
+                if updated != original {
+                    try onCommit(updated, original)
+                }
+                TaskLibrary.shared.notifyMediaAssociated(taskID: taskID)
                 if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: original) {
                     localAssociationRevision += 1
                 }
@@ -286,6 +289,14 @@ public struct MediaDetailProofreadingView: View {
                                 HStack {
                                     Button(String(localized: "重新关联", bundle: appLocalizationBundle), systemImage: "link") { showRelinkSheet = true }
                                     if item.media != nil {
+                                        if TaskSyncCoordinator.shared.originalMediaState(for: item) == .notDownloaded,
+                                           let identity = item.media,
+                                           let cloudURL = try? TaskSyncCoordinator.shared.originalMediaURL(for: identity) {
+                                            Button(String(localized: "下载", bundle: appLocalizationBundle), systemImage: "icloud.and.arrow.down") {
+                                                do { try TaskSyncCoordinator.shared.requestDownload(cloudURL) }
+                                                catch { session.errorMessage = error.localizedDescription }
+                                            }
+                                        }
                                         Button(String(localized: "重试播放", bundle: appLocalizationBundle), systemImage: "arrow.clockwise") {
                                             Task { await playbackController.loadMedia(for: item) }
                                         }

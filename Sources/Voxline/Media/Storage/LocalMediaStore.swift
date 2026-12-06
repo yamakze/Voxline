@@ -4,14 +4,31 @@ import VoxlineCore
 public struct ResolvedMediaBookmark: Sendable {
     public let url: URL
     public let isStale: Bool
+    public let isCloudOriginal: Bool
+
+    public init(url: URL, isStale: Bool, isCloudOriginal: Bool = false) {
+        self.url = url
+        self.isStale = isStale
+        self.isCloudOriginal = isCloudOriginal
+    }
+}
+
+/// Optional fallback provider registered by the sync coordinator to resolve synced original media.
+public protocol CloudOriginalMediaResolver: Sendable {
+    func resolveOriginal(for identity: MediaIdentity) async throws -> URL?
 }
 
 /// Device-local access records associate media with files on this device.
 public actor LocalMediaStore {
     public static let shared = LocalMediaStore()
     private let directory: URL?
+    private var cloudResolver: (any CloudOriginalMediaResolver)?
 
     public init(directory: URL? = nil) { self.directory = directory }
+
+    public func setCloudOriginalResolver(_ resolver: (any CloudOriginalMediaResolver)?) {
+        cloudResolver = resolver
+    }
 
     public func save(mediaID: UUID, identity: MediaIdentity, url: URL) throws {
         try identity.validate()
@@ -25,16 +42,36 @@ public actor LocalMediaStore {
         let bookmark = try url.bookmarkData(options: options,
                                             includingResourceValuesForKeys: nil, relativeTo: nil)
         let record = MediaBookmarkRecord(formatVersion: 1, mediaID: mediaID, identity: identity, bookmark: bookmark)
-        let target = try recordURL(mediaID: mediaID)
+        let target = try scopedRecordURL(mediaID: mediaID, identity: identity)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try JSONEncoder().encode(record).write(to: target, options: .atomic)
     }
 
-    public func resolve(mediaID: UUID, identity: MediaIdentity) throws -> ResolvedMediaBookmark? {
-        let target = try recordURL(mediaID: mediaID)
-        let data: Data
-        do { data = try Data(contentsOf: target) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
+    public func resolve(mediaID: UUID, identity: MediaIdentity) async throws -> ResolvedMediaBookmark? {
+        if let local = try resolveLocal(mediaID: mediaID, identity: identity) {
+            return local
+        }
+        if let cloudURL = try await cloudResolver?.resolveOriginal(for: identity) {
+            return ResolvedMediaBookmark(url: cloudURL, isStale: false, isCloudOriginal: true)
+        }
+        return nil
+    }
+
+    private func resolveLocal(mediaID: UUID, identity: MediaIdentity) throws -> ResolvedMediaBookmark? {
+        let candidates = [
+            try scopedRecordURL(mediaID: mediaID, identity: identity),
+            try legacyRecordURL(mediaID: mediaID)
+        ]
+        var data: Data?
+        for target in candidates {
+            do {
+                data = try Data(contentsOf: target)
+                break
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                continue
+            }
+        }
+        guard let data else { return nil }
         let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: data)
         try record.identity.validate()
         guard record.formatVersion == 1, record.mediaID == mediaID,
@@ -53,19 +90,28 @@ public actor LocalMediaStore {
                           relativeTo: nil, bookmarkDataIsStale: &stale)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             throw MediaAccessError.missingFile(identity.fileName)
+        } catch {
+            throw MediaAccessError.invalidBookmark
         }
-        return ResolvedMediaBookmark(url: url, isStale: stale)
+        return ResolvedMediaBookmark(url: url, isStale: stale, isCloudOriginal: false)
     }
 
-    private func recordURL(mediaID: UUID) throws -> URL {
-        let base: URL
-        if let directory { base = directory }
-        else {
-            base = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                appropriateFor: nil, create: true)
-                .appendingPathComponent("Voxline/MediaAssociations", isDirectory: true)
-        }
-        return base.appendingPathComponent(mediaID.uuidString).appendingPathExtension("json")
+    private func baseDirectory() throws -> URL {
+        if let directory { return directory }
+        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                           appropriateFor: nil, create: true)
+            .appendingPathComponent("Voxline/MediaAssociations", isDirectory: true)
+    }
+
+    private func scopedRecordURL(mediaID: UUID, identity: MediaIdentity) throws -> URL {
+        let prefix = String(identity.fingerprint.prefix(16))
+        return try baseDirectory()
+            .appendingPathComponent("\(mediaID.uuidString)-\(prefix)-\(identity.audioTrackID)")
+            .appendingPathExtension("json")
+    }
+
+    private func legacyRecordURL(mediaID: UUID) throws -> URL {
+        try baseDirectory().appendingPathComponent(mediaID.uuidString).appendingPathExtension("json")
     }
 }
 

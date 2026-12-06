@@ -103,9 +103,9 @@ struct IOSMediaDetailView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $importingMedia, allowedContentTypes: [
-                .mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video"), .mpeg4Audio, .mp3, .wav
-            ]) { result in
+            .fileImporter(isPresented: $importingMedia, allowedContentTypes: item.kind == .video
+                ? [.mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video")]
+                : [.mpeg4Audio, .mp3, .wav]) { result in
                 switch result {
                 case .success(let url): association = .init(url: url, item: item)
                 case .failure(let error): session.errorMessage = error.localizedDescription
@@ -113,7 +113,10 @@ struct IOSMediaDetailView: View {
             }
             .sheet(item: $association) { candidate in
                 IOSMediaAssociationSheet(candidate: candidate) { updated in
-                    try library.storage.updateItem(updated, taskID: taskID, comparedTo: candidate.item)
+                    if updated != candidate.item {
+                        try library.storage.updateItem(updated, taskID: taskID, comparedTo: candidate.item)
+                    }
+                    library.storage.notifyMediaAssociated(taskID: taskID)
                     if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: candidate.item) {
                         localAssociationRevision += 1
                     }
@@ -237,11 +240,20 @@ struct IOSMediaDetailView: View {
                 Text(playback.errorMessage ?? String(localized: "媒体尚未关联", bundle: appLocalizationBundle))
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
-                Button(String(localized: "关联本地媒体", bundle: appLocalizationBundle)) {
-                    importingMedia = true
+                HStack(spacing: 10) {
+                    Button(String(localized: "关联本地媒体", bundle: appLocalizationBundle)) {
+                        importingMedia = true
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    if item.media != nil {
+                        Button(String(localized: "重试", bundle: appLocalizationBundle)) {
+                            localAssociationRevision += 1
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                    }
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.small)
             }
             .padding()
             .frame(maxWidth: .infinity, minHeight: 140)

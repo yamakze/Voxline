@@ -52,3 +52,5 @@
 "不支持此字幕格式。" = "Unsupported subtitle format.";
 
 "内嵌字幕的文本或时间无法读取。" = "Cannot read the embedded subtitle text or timing.";
+
+"“%@”位于云端尚未下载，已请求下载，请稍后重试。" = "“%1$@” is in iCloud and not downloaded yet. A download has been requested; try again shortly.";

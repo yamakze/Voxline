@@ -12,6 +12,7 @@ public struct MediaRelinkSheet: View {
     @State private var showMediaImporter = false
     @State private var isInspecting = false
     @State private var inspection: MediaInspection?
+    @State private var accessStarted = false
     @State private var selectedAudioTrackID: Int32?
     @State private var errorMessage: String?
     @State private var isCommitting = false
@@ -107,31 +108,42 @@ public struct MediaRelinkSheet: View {
             case .failure(let error): errorMessage = error.localizedDescription
             }
         }
+        .onDisappear { releaseScopedAccess() }
+    }
+
+    private func releaseScopedAccess() {
+        if accessStarted, let url = inspection?.url {
+            url.stopAccessingSecurityScopedResource()
+        }
+        accessStarted = false
     }
 
     private func inspectFile(at url: URL) async {
+        releaseScopedAccess()
         isInspecting = true
         errorMessage = nil
         inspection = nil
         defer { isInspecting = false }
-        let accessStarted = url.startAccessingSecurityScopedResource()
-        defer { if accessStarted { url.stopAccessingSecurityScopedResource() } }
+        let started = url.startAccessingSecurityScopedResource()
 
         do {
             let result = try await inspector.inspect(url)
             guard result.kind == item.kind else {
+                if started { url.stopAccessingSecurityScopedResource() }
                 errorMessage = String(localized: "所选文件格式与媒体类型不一致。", bundle: appLocalizationBundle)
                 return
             }
             inspection = result
+            accessStarted = started
             if result.audioTracks.count == 1 {
                 selectedAudioTrackID = result.audioTracks[0].id
-            } else if let prevID = item.media?.audioTrackID, result.audioTracks.contains(where: { $0.id == prevID }) {
+            } else if let prevID = item.media?.audioTrackID, result.audioTracks.contains(where: { $0.id == prevID && $0.isDecodable }) {
                 selectedAudioTrackID = prevID
             } else {
                 selectedAudioTrackID = nil
             }
         } catch {
+            if started { url.stopAccessingSecurityScopedResource() }
             errorMessage = error.localizedDescription
         }
     }
@@ -144,18 +156,25 @@ public struct MediaRelinkSheet: View {
 
         Task {
             defer { isCommitting = false }
-            let accessStarted = inspection.url.startAccessingSecurityScopedResource()
-            defer { if accessStarted { inspection.url.stopAccessingSecurityScopedResource() } }
+            let extraAccess = accessStarted ? false : inspection.url.startAccessingSecurityScopedResource()
+            defer { if extraAccess { inspection.url.stopAccessingSecurityScopedResource() } }
             do {
                 let candidate = try await inspector.confirm(inspection, audioTrackID: trackID)
-
+                let sameContent = original.media.map { candidate.matchesContent(of: $0) } ?? false
+                let needsStatusReset: Bool = if case .failed = original.status { true } else { false }
+                if sameContent && !needsStatusReset {
+                    // Content and track match: update device-local bookmark without mutating the shared task document.
+                    try await LocalMediaStore.shared.save(mediaID: original.id, identity: original.media ?? candidate, url: inspection.url)
+                    try onCommit(original, original)
+                    dismiss()
+                    return
+                }
                 var updated = original
                 try updated.associateMedia(candidate)
-                if case .failed = original.status, original.media == nil {
-                    updated.status = .pending
-                }
-                try await LocalMediaStore.shared.save(mediaID: original.id, identity: candidate, url: inspection.url)
+                if needsStatusReset { updated.status = .pending }
+                // Commit the validated task change before persisting the local bookmark so a rejected save cannot corrupt the existing bookmark.
                 try onCommit(updated, original)
+                try await LocalMediaStore.shared.save(mediaID: original.id, identity: candidate, url: inspection.url)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

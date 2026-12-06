@@ -73,10 +73,20 @@ struct IOSMediaAssociationSheet: View {
                             do {
                                 guard let inspection, let trackID else { throw MediaAccessError.invalidAudioTrack }
                                 let identity = try await MediaInspector.shared.confirm(inspection, audioTrackID: trackID)
-                                var item = candidate.item
+                                let original = candidate.item
+                                let sameContent = original.media.map { identity.matchesContent(of: $0) } ?? false
+                                let needsStatusReset: Bool = if case .failed = original.status { true } else { false }
+                                if sameContent && !needsStatusReset {
+                                    try await LocalMediaStore.shared.save(mediaID: original.id, identity: original.media ?? identity, url: selectedURL)
+                                    try onCommit(original)
+                                    dismiss()
+                                    return
+                                }
+                                var item = original
                                 try item.associateMedia(identity)
-                                try await LocalMediaStore.shared.save(mediaID: item.id, identity: identity, url: selectedURL)
+                                if needsStatusReset { item.status = .pending }
                                 try onCommit(item)
+                                try await LocalMediaStore.shared.save(mediaID: item.id, identity: identity, url: selectedURL)
                                 dismiss()
                             } catch { errorMessage = error.localizedDescription }
                         }
@@ -85,7 +95,9 @@ struct IOSMediaAssociationSheet: View {
                 }
             }
             .fileImporter(isPresented: $isSelectingMedia,
-                          allowedContentTypes: candidate.item.kind == .video ? [.movie] : [.audio]) { result in
+                          allowedContentTypes: candidate.item.kind == .video
+                              ? [.mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video")]
+                              : [.mpeg4Audio, .mp3, .wav]) { result in
                 do {
                     let url = try result.get()
                     if accessStarted { selectedURL.stopAccessingSecurityScopedResource() }

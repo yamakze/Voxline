@@ -38,6 +38,7 @@ public struct MediaInspection: Sendable {
 public actor MediaInspector {
     public static let shared = MediaInspector()
     private var inspectedFiles: [URL: (size: Int, modified: Date, inspection: MediaInspection, accessedAt: UInt64)] = [:]
+    private var inFlight: [URL: Task<MediaInspection, any Error>] = [:]
     private var cacheAccessTick: UInt64 = 0
     public init() {}
 
@@ -53,11 +54,25 @@ public actor MediaInspector {
     public func inspect(_ url: URL) async throws -> MediaInspection {
         let kind = try Self.kind(of: url)
         try Task.checkCancellation()
+        let cacheKey = url.standardizedFileURL
+        if let active = inFlight[cacheKey] {
+            let shared = try await active.value
+            return MediaInspection(url: url, kind: kind, byteCount: shared.byteCount, fingerprint: shared.fingerprint,
+                                   durationMilliseconds: shared.durationMilliseconds,
+                                   videoTracks: shared.videoTracks, audioTracks: shared.audioTracks)
+        }
         let accessStarted = url.startAccessingSecurityScopedResource()
         defer { if accessStarted { url.stopAccessingSecurityScopedResource() } }
         // Unscoped URLs can be directly accessible in tools. Actual reads still throw on denial.
         var freshURL = url
         freshURL.removeAllCachedResourceValues()
+        // Reject evicted iCloud files before touching FileHandle or AVURLAsset to avoid kernel stalls.
+        if let cloudValues = try? freshURL.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
+           cloudValues.isUbiquitousItem == true,
+           cloudValues.ubiquitousItemDownloadingStatus != .current {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            throw MediaAccessError.cloudDownloadRequired(url.lastPathComponent)
+        }
         let size: Int
         let modified: Date
         let handle: FileHandle
@@ -69,11 +84,15 @@ public actor MediaInspector {
             // Always test actual access. Cached metadata must not hide revoked file permission.
             handle = try FileHandle(forReadingFrom: url)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+            let placeholder = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
+            if FileManager.default.fileExists(atPath: placeholder.path) {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: placeholder)
+                throw MediaAccessError.cloudDownloadRequired(url.lastPathComponent)
+            }
             throw MediaAccessError.missingFile(url.lastPathComponent)
         }
-        defer { try? handle.close() }
-        let cacheKey = url.standardizedFileURL
         if var cached = inspectedFiles[cacheKey], cached.size == size, cached.modified == modified {
+            try? handle.close()
             cacheAccessTick &+= 1
             cached.accessedAt = cacheAccessTick
             inspectedFiles[cacheKey] = cached
@@ -83,43 +102,51 @@ public actor MediaInspector {
                                    videoTracks: previous.videoTracks, audioTracks: previous.audioTracks)
         }
         inspectedFiles[cacheKey] = nil
-        let asset = AVURLAsset(url: url)
-        guard try await !asset.load(.hasProtectedContent) else { throw MediaAccessError.protectedMedia }
-        let duration = try await asset.load(.duration)
-        let seconds = duration.seconds
-        guard seconds.isFinite, seconds > 0, seconds * 1000 < Double(Int64.max) else {
-            throw MediaAccessError.invalidDuration
+        let work = Task<MediaInspection, any Error> {
+            defer { try? handle.close() }
+            let asset = AVURLAsset(url: url)
+            let (hasProtectedContent, duration) = try await asset.load(.hasProtectedContent, .duration)
+            guard !hasProtectedContent else { throw MediaAccessError.protectedMedia }
+            let seconds = duration.seconds
+            guard seconds.isFinite, seconds > 0, seconds * 1000 < Double(Int64.max) else {
+                throw MediaAccessError.invalidDuration
+            }
+            let videos = try await asset.loadTracks(withMediaType: .video)
+            let audios = try await asset.loadTracks(withMediaType: .audio)
+            if kind == .video, videos.isEmpty { throw MediaAccessError.noVideo }
+            guard !audios.isEmpty else { throw MediaAccessError.noAudio }
+            let videoTracks = try await Self.trackInformation(videos)
+            let audioTracks = try await Self.trackInformation(audios)
+            guard audioTracks.contains(where: \.isDecodable) else { throw MediaAccessError.undecodableAudio }
+            var hasher = SHA256()
+            // At most 2 MiB, independent of the movie size. Size participates in identity.
+            let sampleSize = 1_048_576
+            let head = try handle.read(upToCount: min(size, sampleSize)) ?? Data()
+            guard head.count == min(size, sampleSize) else { throw MediaAccessError.fileChanged }
+            hasher.update(data: head)
+            if size > sampleSize {
+                let tailOffset = max(sampleSize, size - sampleSize)
+                try handle.seek(toOffset: UInt64(tailOffset))
+                let tail = try handle.read(upToCount: size - tailOffset) ?? Data()
+                guard tail.count == size - tailOffset else { throw MediaAccessError.fileChanged }
+                hasher.update(data: tail)
+            }
+            var refreshedURL = url
+            refreshedURL.removeAllCachedResourceValues()
+            let after = try refreshedURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            guard after.fileSize == size,
+                  after.contentModificationDate == modified else { throw MediaAccessError.fileChanged }
+            try Task.checkCancellation()
+            return MediaInspection(url: url, kind: kind, byteCount: Int64(size),
+                                   fingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined(),
+                                   durationMilliseconds: Int64((seconds * 1000).rounded()),
+                                   videoTracks: videoTracks, audioTracks: audioTracks)
         }
-        let videos = try await asset.loadTracks(withMediaType: .video)
-        let audios = try await asset.loadTracks(withMediaType: .audio)
-        if kind == .video, videos.isEmpty { throw MediaAccessError.noVideo }
-        guard !audios.isEmpty else { throw MediaAccessError.noAudio }
-        let videoTracks = try await trackInformation(videos)
-        let audioTracks = try await trackInformation(audios)
-        guard audioTracks.contains(where: \.isDecodable) else { throw MediaAccessError.undecodableAudio }
-        var hasher = SHA256()
-        // At most 2 MiB, independent of the movie size. Size participates in identity.
-        let sampleSize = 1_048_576
-        let head = try handle.read(upToCount: min(size, sampleSize)) ?? Data()
-        guard head.count == min(size, sampleSize) else { throw MediaAccessError.fileChanged }
-        hasher.update(data: head)
-        if size > sampleSize {
-            let tailOffset = max(sampleSize, size - sampleSize)
-            try handle.seek(toOffset: UInt64(tailOffset))
-            let tail = try handle.read(upToCount: size - tailOffset) ?? Data()
-            guard tail.count == size - tailOffset else { throw MediaAccessError.fileChanged }
-            hasher.update(data: tail)
-        }
-        var refreshedURL = url
-        refreshedURL.removeAllCachedResourceValues()
-        let after = try refreshedURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        guard after.fileSize == size,
-              after.contentModificationDate == modified else { throw MediaAccessError.fileChanged }
-        try Task.checkCancellation()
-        let inspection = MediaInspection(url: url, kind: kind, byteCount: Int64(size),
-                                         fingerprint: hasher.finalize().map { String(format: "%02x", $0) }.joined(),
-                                         durationMilliseconds: Int64((seconds * 1000).rounded()),
-                                         videoTracks: videoTracks, audioTracks: audioTracks)
+        inFlight[cacheKey] = work
+        defer { inFlight[cacheKey] = nil }
+        let inspection = try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: { work.cancel() }
         if inspectedFiles[cacheKey] == nil, inspectedFiles.count >= 256,
            let oldestKey = inspectedFiles.min(by: { $0.value.accessedAt < $1.value.accessedAt })?.key {
             inspectedFiles.removeValue(forKey: oldestKey)
@@ -137,20 +164,21 @@ public actor MediaInspector {
         return current
     }
 
-    private func trackInformation(_ tracks: [AVAssetTrack]) async throws -> [MediaTrack] {
+    private static func trackInformation(_ tracks: [AVAssetTrack]) async throws -> [MediaTrack] {
         var result: [MediaTrack] = []
+        result.reserveCapacity(tracks.count)
         for track in tracks {
             try Task.checkCancellation()
-            let descriptions = try await track.load(.formatDescriptions)
+            let (descriptions, extended, language, isDecodable) = try await track.load(
+                .formatDescriptions, .extendedLanguageTag, .languageCode, .isDecodable
+            )
             let codecs = descriptions.map { description in
                 let code = CMFormatDescriptionGetMediaSubType(description)
                 let bytes = [UInt8((code >> 24) & 255), UInt8((code >> 16) & 255), UInt8((code >> 8) & 255), UInt8(code & 255)]
                 return String(bytes: bytes, encoding: .ascii) ?? String(format: "0x%08x", code)
             }
-            let extended = try await track.load(.extendedLanguageTag)
-            let language = try await track.load(.languageCode)
             result.append(MediaTrack(id: track.trackID, language: extended ?? language, codecs: codecs,
-                                     isDecodable: try await track.load(.isDecodable)))
+                                     isDecodable: isDecodable))
         }
         return result
     }
@@ -160,6 +188,7 @@ public enum MediaAccessError: Error, LocalizedError, Equatable {
     case unsupportedFormat, invalidFile, protectedMedia, invalidDuration, noVideo, noAudio
     case undecodableVideo, undecodableAudio, invalidAudioTrack, fileChanged, invalidBookmark, itemChanged
     case missingFile(String)
+    case cloudDownloadRequired(String)
     public var errorDescription: String? {
         switch self {
         case .unsupportedFormat: String(localized: "请选择本地 MP4／MOV／M4V 视频或 M4A／MP3／WAV 音频。", bundle: voxlineLocalizationBundle)
@@ -175,6 +204,7 @@ public enum MediaAccessError: Error, LocalizedError, Equatable {
         case .invalidBookmark: String(localized: "本地媒体关联记录无效，请重新关联媒体。", bundle: voxlineLocalizationBundle)
         case .itemChanged: String(localized: "确认期间媒体条目已改变，请重新关联。", bundle: voxlineLocalizationBundle)
         case .missingFile(let name): String(localized: "找不到“\(name)”，请重新关联媒体。", bundle: voxlineLocalizationBundle)
+        case .cloudDownloadRequired(let name): String(localized: "“\(name)”位于云端尚未下载，已请求下载，请稍后重试。", bundle: voxlineLocalizationBundle)
         }
     }
 }

@@ -27,7 +27,7 @@ public struct MediaIdentity: Codable, Equatable, Sendable {
 
     public func matchesContent(of other: MediaIdentity) -> Bool {
         byteCount == other.byteCount && fingerprint == other.fingerprint &&
-        durationMilliseconds == other.durationMilliseconds && audioTrackID == other.audioTrackID
+        abs(durationMilliseconds - other.durationMilliseconds) <= 2 && audioTrackID == other.audioTrackID
     }
 }
 

@@ -17,12 +17,17 @@ public struct TaskResourceCleanup: Sendable {
         let retainedIDs = Set(otherTasks.flatMap { $0.items.map(\.id) })
         let removedItems = task.items.filter { !retainedIDs.contains($0.id) }
         var failures: [String] = []
+        let associationFiles = (try? FileManager.default.contentsOfDirectory(at: associations, includingPropertiesForKeys: nil)) ?? []
         for item in removedItems {
-            let targets = [
+            let prefix = "\(item.id.uuidString)-"
+            var targets = [
                 audio.appendingPathComponent(item.id.uuidString, isDirectory: true),
                 transcription.appendingPathComponent(item.id.uuidString, isDirectory: true),
                 associations.appendingPathComponent(item.id.uuidString).appendingPathExtension("json")
             ]
+            targets.append(contentsOf: associationFiles.filter {
+                $0.pathExtension == "json" && $0.lastPathComponent.hasPrefix(prefix)
+            })
             for target in targets {
                 do { try FileManager.default.removeItem(at: target) }
                 catch let error as CocoaError where error.code == .fileNoSuchFile { continue }
