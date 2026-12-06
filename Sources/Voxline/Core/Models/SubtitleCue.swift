@@ -18,8 +18,18 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable {
         try validate()
     }
 
+    @inline(__always)
+    static func hasNonWhitespace(_ text: String) -> Bool {
+        for b in text.utf8 {
+            if b > 0x20 && b < 0x7F { return true }
+            if b >= 0xE4 { return true } // CJK and other non-space BMP/SMP characters
+            if b >= 0x80 { return text.contains(where: { !$0.isWhitespace }) }
+        }
+        return false
+    }
+
     public mutating func replaceSourceText(with text: String) throws {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard Self.hasNonWhitespace(text) else {
             throw DomainValidationError.invalidCue(id)
         }
         guard text != sourceText else { return }
@@ -31,14 +41,14 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable {
 
     public var hasTranslation: Bool {
         if case .succeeded(let text, _) = translation {
-            return !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            return Self.hasNonWhitespace(text)
         }
         return false
     }
 
     public func validate() throws {
         guard startMilliseconds >= 0, endMilliseconds > startMilliseconds, sourceRevision > 0,
-              !sourceText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+              Self.hasNonWhitespace(sourceText) else {
             throw DomainValidationError.invalidCue(id)
         }
         try translation.validate(cueID: id, sourceRevision: sourceRevision)
@@ -46,6 +56,7 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable {
 
     public static func validateTimeline(_ cues: [SubtitleCue], within media: MediaIdentity?) throws {
         var identities = Set<UUID>()
+        identities.reserveCapacity(cues.count)
         var previousStart: Int64 = 0
         for cue in cues {
             try cue.validate()
@@ -67,12 +78,16 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable {
             try validateTimeline(cues, within: nil)
             return cues
         }
+        let duration = media.durationMilliseconds
+        let needsClamping = cues.contains { $0.endMilliseconds > duration && $0.startMilliseconds < duration }
+        guard needsClamping else {
+            try validateTimeline(cues, within: media)
+            return cues
+        }
         var result = cues
         for index in result.indices {
-            let end = result[index].endMilliseconds
-            if end > media.durationMilliseconds,
-               result[index].startMilliseconds < media.durationMilliseconds {
-                result[index].endMilliseconds = media.durationMilliseconds
+            if result[index].endMilliseconds > duration, result[index].startMilliseconds < duration {
+                result[index].endMilliseconds = duration
             }
         }
         try validateTimeline(result, within: media)
@@ -89,12 +104,12 @@ public enum CueTranslation: Codable, Equatable, Sendable {
         switch self {
         case .pending: break
         case .succeeded(let text, let revision):
-            guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+            guard text.contains(where: { !$0.isWhitespace }),
                   revision > 0, revision <= sourceRevision else {
                 throw DomainValidationError.invalidTranslation(cueID)
             }
         case .failed(let reason):
-            guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            guard reason.contains(where: { !$0.isWhitespace }) else {
                 throw DomainValidationError.invalidTranslation(cueID)
             }
         }

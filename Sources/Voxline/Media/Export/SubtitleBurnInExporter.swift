@@ -238,6 +238,7 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
         var indices: [Int] = []
         var size: CGSize = .zero
         var overlay: CIImage?
+        var fonts: [Double: CTFont] = [:]
     }
 
     // One rendering context per composition; retain subtitle overlays, not intermediate video frames.
@@ -246,9 +247,15 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
     private let timeline: SubtitleTimeline
     private let options: BurnInOptions
     private let cache = Mutex(CacheState())
+    private let paragraphStyle: CTParagraphStyle
+    private let textColor = CGColor(gray: 1, alpha: 1)
 
     init(cues: [SubtitleCue], options: BurnInOptions) {
         self.cues = cues; self.options = options; timeline = SubtitleTimeline(cues: cues)
+        var alignment = CTTextAlignment.center
+        paragraphStyle = withUnsafePointer(to: &alignment) {
+            CTParagraphStyleCreate([CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: $0)], 1)
+        }
     }
 
     func frame(source: CIImage, time: Double) throws -> CIImage {
@@ -257,7 +264,7 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
             let size = source.extent.size
             if state.indices != interval.cueIndices || state.size != size {
                 let text = try interval.cueIndices.map { try SubtitleExporter.subtitleText(for: cues[$0], kind: options.kind) }.joined(separator: "\n")
-                let (frame, width, height, padding) = try layout(text: text, size: size)
+                let (frame, width, height, padding) = try layout(text: text, size: size, fonts: &state.fonts)
                 guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                               bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
@@ -282,26 +289,29 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
         return overlay.composited(over: source).cropped(to: source.extent)
     }
 
-    private func layout(text: String, size: CGSize) throws -> (CTFrame, Int, Int, Double) {
+    private func layout(text: String, size: CGSize, fonts: inout [Double: CTFont]) throws -> (CTFrame, Int, Int, Double) {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               size.width < Double(Int.max), size.height < Double(Int.max) else { throw BurnInError.invalidGeometry }
         // Scale configured 1080p-reference font size proportionally to target frame height.
         var fontSize = options.fontSize * size.height / 1080
         let width = Int((size.width * 0.9).rounded(.down))
-        var alignment = CTTextAlignment.center
-        let paragraph = withUnsafePointer(to: &alignment) {
-            CTParagraphStyleCreate([CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: $0)], 1)
-        }
         // Long dialogue uses the same complete, fitted layout in preview and export; shrink by 15% per step until it fits within 80% height.
         while fontSize > 0 {
             let padding = min(max(2, fontSize * 0.35), size.height * 0.05)
             let availableWidth = Double(width) - 2 * padding
             guard availableWidth > 0 else { throw BurnInError.invalidGeometry }
-            let attributed = NSAttributedString(string: text, attributes: [
+            let font: CTFont
+            if let cached = fonts[fontSize] {
+                font = cached
+            } else {
                 // PingFangSC-Regular provides consistent CJK and Latin metrics across macOS and iOS Core Text.
-                NSAttributedString.Key(kCTFontAttributeName as String): CTFontCreateWithName("PingFangSC-Regular" as CFString, fontSize, nil),
-                NSAttributedString.Key(kCTForegroundColorAttributeName as String): CGColor(gray: 1, alpha: 1),
-                NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraph
+                font = CTFontCreateWithName("PingFangSC-Regular" as CFString, fontSize, nil)
+                fonts[fontSize] = font
+            }
+            let attributed = NSAttributedString(string: text, attributes: [
+                NSAttributedString.Key(kCTFontAttributeName as String): font,
+                NSAttributedString.Key(kCTForegroundColorAttributeName as String): textColor,
+                NSAttributedString.Key(kCTParagraphStyleAttributeName as String): paragraphStyle
             ])
             let framesetter = CTFramesetterCreateWithAttributedString(attributed)
             let measured = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(location: 0, length: attributed.length), nil,

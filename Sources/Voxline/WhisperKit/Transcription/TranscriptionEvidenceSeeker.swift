@@ -59,9 +59,10 @@ final class TranscriptionEvidenceSeeker: SegmentSeeking, Sendable {
             state.withLock { $0[$0.count - 1].alignedSegments = [] }
             return []
         }
-        // Restrict DTW input to real audio frames, before alignment, rather than clipping output timestamps.
-        let cropped = try Self.validAudioColumns(alignmentWeights, frameCount: segmentSize)
-        guard let aligned = try WordTimestampAligner.align(segments: segments, alignmentWeights: cropped,
+        // Restrict DTW input to real audio frames directly without allocating a cropped matrix copy.
+        let validColumns = try Self.validAudioColumnCount(alignmentWeights, frameCount: segmentSize)
+        guard let aligned = try WordTimestampAligner.align(segments: segments, alignmentWeights: alignmentWeights,
+            maxColumns: validColumns,
             tokenizer: tokenizer, seek: seek, prependPunctuations: prependPunctuations,
             appendPunctuations: appendPunctuations,
             lastSpeechTimestamp: lastSpeechTimestamp) else {
@@ -158,7 +159,7 @@ final class TranscriptionEvidenceSeeker: SegmentSeeking, Sendable {
             }, averageLogProbability: Double(segment.avgLogprob), noSpeechProbability: Double(segment.noSpeechProb))
     }
 
-    static func validAudioColumns(_ weights: MLMultiArray, frameCount: Int) throws -> MLMultiArray {
+    static func validAudioColumnCount(_ weights: MLMultiArray, frameCount: Int) throws -> Int {
         let shape = weights.shape.map(\.intValue)
         let strides = weights.strides.map(\.intValue)
         let samplesPerColumn = 320 // Pinned Whisper model: one alignment column per 20 ms.
@@ -166,6 +167,18 @@ final class TranscriptionEvidenceSeeker: SegmentSeeking, Sendable {
               shape[0] > 0, shape[1] > 0, frameCount >= samplesPerColumn else {
             throw WhisperTranscriptionError.invalidAlignment(String(localized: "对齐矩阵或实际音频窗口不足一个 20 毫秒帧。", bundle: voxlineLocalizationBundle))
         }
+        switch weights.dataType {
+        case .float16, .float32, .double: break
+        default:
+            throw WhisperTranscriptionError.invalidAlignment(String(localized: "词对齐权重类型不支持。", bundle: voxlineLocalizationBundle))
+        }
+        return min(shape[1], frameCount / samplesPerColumn)
+    }
+
+    static func validAudioColumns(_ weights: MLMultiArray, frameCount: Int) throws -> MLMultiArray {
+        let columns = try validAudioColumnCount(weights, frameCount: frameCount)
+        let shape = weights.shape.map(\.intValue)
+        let strides = weights.strides.map(\.intValue)
         let elementSize: Int
         switch weights.dataType {
         case .float16: elementSize = MemoryLayout<UInt16>.stride // Raw 16-bit storage; Float16 is unavailable on Intel.
@@ -174,7 +187,6 @@ final class TranscriptionEvidenceSeeker: SegmentSeeking, Sendable {
         default:
             throw WhisperTranscriptionError.invalidAlignment(String(localized: "词对齐权重类型不支持。", bundle: voxlineLocalizationBundle))
         }
-        let columns = min(shape[1], frameCount / samplesPerColumn)
         let cropped = try MLMultiArray(shape: [shape[0], columns] as [NSNumber], dataType: weights.dataType)
         let destinationStride = cropped.strides[0].intValue
         for row in 0..<shape[0] {

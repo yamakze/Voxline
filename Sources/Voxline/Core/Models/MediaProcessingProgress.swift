@@ -10,9 +10,7 @@ public extension TaskMediaItem {
         if checkpoint != nil { return .completed }
         switch status {
         case .pending: return .waiting
-        case .running(let stage):
-            return stage == .audioExtraction ? .inProgress : .completed
-        case .completed, .needsTranslation, .translationPaused: return .completed
+        case .running, .completed, .needsTranslation, .translationPaused: return .completed
         case .failed: return .failed
         case .cancelled: return .cancelled
         case .interrupted(let stage):

@@ -65,13 +65,46 @@ public final class ModelManager {
     public func status(for modelID: String) -> ModelStatus { modelStatuses[modelID] ?? .notDownloaded }
 
     public func refreshAll() async {
-        for model in Self.availableModels where operations[model.id] == nil {
-            let preserveStatus: Bool
-            switch modelStatuses[model.id] {
-            case .cancelled, .failed: preserveStatus = true
-            default: preserveStatus = false
+        let targets: [(id: String, preserveStatus: Bool, previousStatus: ModelStatus?)] = Self.availableModels.compactMap { model in
+            guard operations[model.id] == nil else { return nil }
+            let previous = modelStatuses[model.id]
+            let preserveStatus: Bool = switch previous {
+            case .cancelled, .failed: true
+            default: false
             }
-            await refresh(modelID: model.id, preserveStatus: preserveStatus)
+            return (model.id, preserveStatus, previous)
+        }
+        let store = self.store
+        let results = await withTaskGroup(of: (String, Bool, ModelStatus?, Result<WhisperModelInventory, any Error>).self) { group in
+            for target in targets {
+                group.addTask {
+                    let result: Result<WhisperModelInventory, any Error>
+                    do { result = .success(try await store.inventory(modelID: target.id)) }
+                    catch { result = .failure(error) }
+                    return (target.id, target.preserveStatus, target.previousStatus, result)
+                }
+            }
+            var collected: [(String, Bool, ModelStatus?, Result<WhisperModelInventory, any Error>)] = []
+            for await item in group { collected.append(item) }
+            return collected
+        }
+        for (modelID, preserveStatus, previousStatus, result) in results {
+            guard operations[modelID] == nil, modelStatuses[modelID] == previousStatus else { continue }
+            switch result {
+            case .success(let inventory):
+                diskUsage[modelID] = inventory.byteCount
+                modelDirectories[modelID] = inventory.directory
+                storageError = nil
+                if preserveStatus { continue }
+                switch inventory.state {
+                case .missing: modelStatuses[modelID] = .notDownloaded
+                case .installed, .loaded: modelStatuses[modelID] = .ready(path: inventory.directory.path, byteCount: inventory.byteCount)
+                case .incomplete(let reason): modelStatuses[modelID] = .corrupted(reason: reason)
+                }
+            case .failure(let error):
+                storageError = error.localizedDescription
+                if !preserveStatus { modelStatuses[modelID] = .failed(reason: error.localizedDescription) }
+            }
         }
     }
 

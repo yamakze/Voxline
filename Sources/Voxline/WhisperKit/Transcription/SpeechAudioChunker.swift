@@ -36,12 +36,18 @@ public enum SpeechAudioChunker {
         }
         let directory = audio.localURL.deletingLastPathComponent().appendingPathComponent("speech", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let maxSliceFrames = 8 * 16_000
+        guard let reusableSlice = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: AVAudioFrameCount(maxSliceFrames)),
+              let reusableDestination = reusableSlice.floatChannelData?[0] else { throw WhisperTranscriptionError.invalidAudio }
+        let pcm16Settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
+            AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false]
         var result: [TranscriptionAudio] = []
         for range in ranges {
             var start = range.lowerBound
             while start < range.upperBound {
                 try Task.checkCancellation()
-                let end = min(start + 8 * 16_000, range.upperBound)
+                let end = min(start + maxSliceFrames, range.upperBound)
                 let url = directory.appendingPathComponent("\(audio.localURL.deletingPathExtension().lastPathComponent)-\(start)-\(end).wav")
                 if FileManager.default.fileExists(atPath: url.path) {
                     let cached = try AVAudioFile(forReading: url)
@@ -50,19 +56,15 @@ public enum SpeechAudioChunker {
                         throw WhisperTranscriptionError.invalidAudio
                     }
                 } else {
-                    guard let slice = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: AVAudioFrameCount(end - start)),
-                          let destination = slice.floatChannelData?[0] else { throw WhisperTranscriptionError.invalidAudio }
-                    slice.frameLength = slice.frameCapacity
-                    destination.update(from: samples.advanced(by: start), count: end - start)
-                    let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
-                        AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false,
-                        AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false]
+                    let count = end - start
+                    reusableSlice.frameLength = AVAudioFrameCount(count)
+                    reusableDestination.update(from: samples.advanced(by: start), count: count)
                     let temporary = directory.appendingPathComponent("\(UUID()).partial.wav")
                     do {
                         // Close the writer before publication so file length and header are complete.
                         do {
-                            let writer = try AVAudioFile(forWriting: temporary, settings: settings)
-                            try writer.write(from: slice)
+                            let writer = try AVAudioFile(forWriting: temporary, settings: pcm16Settings)
+                            try writer.write(from: reusableSlice)
                         }
                         try Task.checkCancellation()
                         try FileManager.default.moveItem(at: temporary, to: url)

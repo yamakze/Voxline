@@ -90,7 +90,7 @@ final class ProofreadingSession {
     func recordSavedChange(_ updated: TaskMediaItem, comparedTo original: TaskMediaItem) {
         if updated != original { lastEdit = (original, updated) }
         updateSubtitles(updated.cues)
-        selectedCueIDs.formIntersection(updated.cues.map(\.id))
+        if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(updated.cues.map(\.id)) }
         errorMessage = nil
     }
 
@@ -103,7 +103,7 @@ final class ProofreadingSession {
         try onCommit(edit.before, item)
         updateSubtitles(edit.before.cues)
         lastEdit = nil
-        selectedCueIDs.formIntersection(edit.before.cues.map(\.id))
+        if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(edit.before.cues.map(\.id)) }
         errorMessage = nil
     }
 }

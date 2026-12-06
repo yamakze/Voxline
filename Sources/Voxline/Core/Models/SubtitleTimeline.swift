@@ -15,21 +15,73 @@ public struct SubtitleTimeline: Sendable {
     }
 
     public init(ranges: [(start: Int64, end: Int64)]) {
-        var changes: [Int64: (starting: [Int], ending: [Int])] = [:]
-        // Empty or reversed ranges have no display interval. Domain validation owns their errors.
-        for (index, range) in ranges.enumerated() where range.end > range.start {
-            changes[range.start, default: ([], [])].starting.append(index)
-            changes[range.end, default: ([], [])].ending.append(index)
+        guard !ranges.isEmpty else { intervals = []; return }
+        // Fast path for non-overlapping sorted timelines (the common ASR case): O(n) without sorting.
+        var lastEnd = Int64.min
+        var nonOverlapping = true
+        for range in ranges where range.end > range.start {
+            if range.start < lastEnd { nonOverlapping = false; break }
+            lastEnd = range.end
         }
-        let events = changes.sorted { $0.key < $1.key }
-        var active = Set<Int>()
+        if nonOverlapping {
+            var direct: [SubtitleDisplayInterval] = []
+            direct.reserveCapacity(ranges.count)
+            for (index, range) in ranges.enumerated() where range.end > range.start {
+                direct.append(.init(startMilliseconds: range.start, endMilliseconds: range.end, cueIndices: [index]))
+            }
+            intervals = direct
+            return
+        }
+        var endpoints: [(time: Int64, tagged: Int)] = []
+        endpoints.reserveCapacity(ranges.count * 2)
+        // Negative tagged index (~index) represents an end event; non-negative represents a start event.
+        for (index, range) in ranges.enumerated() where range.end > range.start {
+            endpoints.append((range.start, index))
+            endpoints.append((range.end, ~index))
+        }
+        guard !endpoints.isEmpty else { intervals = []; return }
+        endpoints.sort { $0.time != $1.time ? $0.time < $1.time : $0.tagged < $1.tagged }
+
+        var active: [Int] = []
+        active.reserveCapacity(4)
         var result: [SubtitleDisplayInterval] = []
-        for (index, event) in events.enumerated() {
-            let (time, change) = event
-            active.subtract(change.ending)
-            active.formUnion(change.starting)
-            if index + 1 < events.count, !active.isEmpty {
-                result.append(.init(startMilliseconds: time, endMilliseconds: events[index + 1].key, cueIndices: active.sorted()))
+        result.reserveCapacity(ranges.count)
+
+        var cursor = 0
+        let count = endpoints.count
+        while cursor < count {
+            let time = endpoints[cursor].time
+            repeat {
+                let tagged = endpoints[cursor].tagged
+                if tagged < 0 {
+                    let target = ~tagged
+                    if active.count == 1 && active[0] == target {
+                        active.removeLast()
+                    } else {
+                        var lo = 0, hi = active.count
+                        while lo < hi {
+                            let mid = (lo + hi) >> 1
+                            if active[mid] < target { lo = mid + 1 } else { hi = mid }
+                        }
+                        if lo < active.count && active[lo] == target { active.remove(at: lo) }
+                    }
+                } else {
+                    if active.isEmpty || active[active.count - 1] < tagged {
+                        active.append(tagged)
+                    } else {
+                        var lo = 0, hi = active.count
+                        while lo < hi {
+                            let mid = (lo + hi) >> 1
+                            if active[mid] < tagged { lo = mid + 1 } else { hi = mid }
+                        }
+                        if lo == active.count || active[lo] != tagged { active.insert(tagged, at: lo) }
+                    }
+                }
+                cursor += 1
+            } while cursor < count && endpoints[cursor].time == time
+
+            if cursor < count, !active.isEmpty {
+                result.append(.init(startMilliseconds: time, endMilliseconds: endpoints[cursor].time, cueIndices: active))
             }
         }
         intervals = result
@@ -38,7 +90,7 @@ public struct SubtitleTimeline: Sendable {
     public func interval(atMilliseconds time: Int64) -> SubtitleDisplayInterval? {
         var lower = 0, upper = intervals.count
         while lower < upper {
-            let middle = (lower + upper) / 2
+            let middle = (lower + upper) >> 1
             if intervals[middle].startMilliseconds <= time { lower = middle + 1 } else { upper = middle }
         }
         guard lower > 0, time < intervals[lower - 1].endMilliseconds else { return nil }
@@ -48,8 +100,13 @@ public struct SubtitleTimeline: Sendable {
     public func cueIndices(overlappingStart start: Int64, end: Int64) -> [Int] {
         var lower = 0, upper = intervals.count
         while lower < upper {
-            let middle = (lower + upper) / 2
+            let middle = (lower + upper) >> 1
             if intervals[middle].endMilliseconds <= start { lower = middle + 1 } else { upper = middle }
+        }
+        guard lower < intervals.count, intervals[lower].startMilliseconds < end else { return [] }
+        let next = lower + 1
+        if next == intervals.count || intervals[next].startMilliseconds >= end {
+            return intervals[lower].cueIndices
         }
         var indices = Set<Int>()
         while lower < intervals.count, intervals[lower].startMilliseconds < end {

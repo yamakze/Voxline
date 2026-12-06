@@ -20,41 +20,126 @@ public enum SubtitleExportError: LocalizedError, Equatable {
 
 public enum SubtitleExporter {
     public static func formatSRTTimestamp(milliseconds: Int64) -> String {
-        let totalSeconds = milliseconds / 1000
-        return String(format: "%02lld:%02lld:%02lld,%03lld", totalSeconds / 3600,
-                      (totalSeconds % 3600) / 60, totalSeconds % 60, milliseconds % 1000)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(12)
+        appendSRTTimestamp(milliseconds, to: &bytes)
+        return String(decoding: bytes, as: UTF8.self)
     }
+
+    @inline(__always)
+    private static func appendUnsigned(_ value: Int64, to bytes: inout [UInt8]) {
+        if value < 10 {
+            bytes.append(0x30 &+ UInt8(value))
+            return
+        }
+        var digits: [UInt8] = []
+        digits.reserveCapacity(20)
+        var v = value
+        while v > 0 {
+            digits.append(0x30 &+ UInt8(v % 10))
+            v /= 10
+        }
+        for b in digits.reversed() { bytes.append(b) }
+    }
+
+    @inline(__always)
+    private static func appendTwoDigits(_ value: Int64, to bytes: inout [UInt8]) {
+        bytes.append(0x30 &+ UInt8(value / 10))
+        bytes.append(0x30 &+ UInt8(value % 10))
+    }
+
+    @inline(__always)
+    private static func appendSRTTimestamp(_ milliseconds: Int64, to bytes: inout [UInt8]) {
+        let totalSeconds = milliseconds / 1000
+        let hours = totalSeconds / 3600
+        let minutes = (totalSeconds % 3600) / 60
+        let seconds = totalSeconds % 60
+        let millis = milliseconds % 1000
+        if hours < 100 {
+            appendTwoDigits(hours, to: &bytes)
+        } else {
+            appendUnsigned(hours, to: &bytes)
+        }
+        bytes.append(0x3A) // :
+        appendTwoDigits(minutes, to: &bytes)
+        bytes.append(0x3A) // :
+        appendTwoDigits(seconds, to: &bytes)
+        bytes.append(0x2C) // ,
+        bytes.append(0x30 &+ UInt8(millis / 100))
+        bytes.append(0x30 &+ UInt8((millis / 10) % 10))
+        bytes.append(0x30 &+ UInt8(millis % 10))
+    }
+
+    private static let arrowBytes: [UInt8] = [0x20, 0x2D, 0x2D, 0x3E, 0x20] // " --> "
 
     public static func generateSRT(cues: [SubtitleCue], kind: SRTOutputKind, media: MediaIdentity? = nil) throws -> String {
         try Task.checkCancellation()
         guard !cues.isEmpty else { throw SubtitleExportError.emptyCues }
         let cues = try SubtitleCue.clampedToMedia(cues, media: media)
         if kind != .source {
-            let missingCount = cues.filter { !$0.hasTranslation }.count
+            var missingCount = 0
+            for cue in cues where !cue.hasTranslation { missingCount += 1 }
             guard missingCount == 0 else { throw SubtitleExportError.incompleteTranslations(missingCount) }
         }
 
-        let records = try cues.enumerated().map { index, cue in
-            try Task.checkCancellation()
-            let text = try subtitleText(for: cue, kind: kind)
-            return "\(index + 1)\n\(formatSRTTimestamp(milliseconds: cue.startMilliseconds)) --> \(formatSRTTimestamp(milliseconds: cue.endMilliseconds))\n\(text)\n"
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(cues.count * 96)
+        for (index, cue) in cues.enumerated() {
+            if index & 63 == 0 { try Task.checkCancellation() }
+            if index > 0 { bytes.append(0x0A) }
+            appendUnsigned(Int64(index + 1), to: &bytes)
+            bytes.append(0x0A)
+            appendSRTTimestamp(cue.startMilliseconds, to: &bytes)
+            bytes.append(contentsOf: arrowBytes)
+            appendSRTTimestamp(cue.endMilliseconds, to: &bytes)
+            bytes.append(0x0A)
+            try appendSubtitleText(for: cue, kind: kind, to: &bytes)
+            bytes.append(0x0A)
         }
-        return records.joined(separator: "\n")
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// One text projection serves standalone SRT and embedded subtitle samples.
     public static func subtitleText(for cue: SubtitleCue, kind: SRTOutputKind) throws -> String {
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(cue.sourceText.utf8.count * 2 + 8)
+        try appendSubtitleText(for: cue, kind: kind, to: &bytes)
+        return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private static func appendSubtitleText(for cue: SubtitleCue, kind: SRTOutputKind, to bytes: inout [UInt8]) throws {
         if kind != .source, !cue.hasTranslation { throw SubtitleExportError.incompleteTranslations(1) }
-        func bodyLines(_ text: String) -> String {
-            text.components(separatedBy: .newlines)
-                .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: "\n")
-        }
-        var text = kind == .translation ? "" : bodyLines(cue.sourceText)
+        if kind != .translation { appendBodyLines(cue.sourceText, to: &bytes) }
         if kind != .source, case .succeeded(let translation, _) = cue.translation {
-            if kind == .bilingual { text += "\n" }
-            text += bodyLines(translation)
+            if kind == .bilingual { bytes.append(0x0A) }
+            appendBodyLines(translation, to: &bytes)
         }
-        return text
+    }
+
+    private static func appendBodyLines(_ text: String, to bytes: inout [UInt8]) {
+        let utf8 = text.utf8
+        // In UTF-8, Unicode newlines are 0x0A..0x0D, U+0085 (C2 85), and U+2028/U+2029 (E2 80 A8/A9).
+        var hasNewline = false
+        var prev: UInt8 = 0
+        var prev2: UInt8 = 0
+        for b in utf8 {
+            if b <= 0x0D && b >= 0x0A { hasNewline = true; break }
+            if prev == 0xC2 && b == 0x85 { hasNewline = true; break }
+            if prev2 == 0xE2 && prev == 0x80 && (b == 0xA8 || b == 0xA9) { hasNewline = true; break }
+            prev2 = prev
+            prev = b
+        }
+        if !hasNewline {
+            bytes.append(contentsOf: utf8)
+            return
+        }
+        var wroteAny = false
+        for line in text.split(omittingEmptySubsequences: true, whereSeparator: \.isNewline) {
+            guard line.contains(where: { !$0.isWhitespace }) else { continue }
+            if wroteAny { bytes.append(0x0A) }
+            bytes.append(contentsOf: line.utf8)
+            wroteAny = true
+        }
     }
 
     public static func suggestedFileName(mediaTitle: String, kind: SRTOutputKind) -> String {

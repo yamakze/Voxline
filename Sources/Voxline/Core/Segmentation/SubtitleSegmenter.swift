@@ -80,8 +80,8 @@ public enum SubtitleSegmenter {
         var excluded: [Int] = []
 
         for (segmentIndex, raw) in evidence.segments.enumerated() {
-            if raw.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                guard raw.words?.allSatisfy({ $0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) != false else {
+            if !hasVisibleText(raw.text) {
+                guard raw.words?.allSatisfy({ !hasVisibleText($0.text) }) != false else {
                     throw SubtitleSegmentationError.textMismatch(segmentIndex)
                 }
                 excluded.append(segmentIndex)
@@ -117,6 +117,8 @@ public enum SubtitleSegmenter {
                 previousSpeechEnd = min(upper, max(previousSpeechEnd, word.endSeconds))
             }
 
+            let wordWidths = words.map { visualWidth($0.text) }
+            let wordHasText = words.map { hasVisibleText($0.text) }
             var start = 0
             while start < words.count {
                 var end = start
@@ -124,7 +126,7 @@ public enum SubtitleSegmenter {
                 var hasText = false
                 var preferredEnd: Int?
                 while end < words.count {
-                    let candidateWidth = width + visualWidth(words[end].text)
+                    let candidateWidth = width + wordWidths[end]
                     let duration = (words[end].endSeconds - words[start].startSeconds) * 1000
                     let boundaryBefore = end > start && isWordBoundary(after: words[end - 1].text, before: words[end].text)
                     if boundaryBefore, hasText,
@@ -134,7 +136,7 @@ public enum SubtitleSegmenter {
                         break
                     }
                     width = candidateWidth
-                    hasText = hasText || !words[end].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    hasText = hasText || wordHasText[end]
                     end += 1
                     let positiveDuration = words[end - 1].endSeconds > words[start].startSeconds
                     let boundaryAfter = end == words.count || isWordBoundary(after: words[end - 1].text, before: words[end].text)
@@ -153,7 +155,7 @@ public enum SubtitleSegmenter {
                 // Spaces and trailing zero-duration words belong to adjacent speech.
                 // Splitting must not leave them as an empty or unrenderable cue.
                 while end < words.count,
-                      words[end].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
+                      !wordHasText[end] ||
                       (words[end].startSeconds == words[end].endSeconds &&
                        words[end - 1].endSeconds > words[start].startSeconds &&
                        words[end].startSeconds - words[end - 1].endSeconds <= 0.05) {
@@ -217,18 +219,37 @@ public enum SubtitleSegmenter {
                              bytes[8], bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
         let startMilliseconds = Int64((start * 1000).rounded())
         let endMilliseconds = Int64((end * 1000).rounded())
-        guard endMilliseconds > startMilliseconds, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        let trimmed = trimmedText(text)
+        guard endMilliseconds > startMilliseconds, !trimmed.isEmpty else {
             throw SubtitleSegmentationError.invalidCueTiming(segmentIndex)
         }
         return try SubtitleCue(id: id, startMilliseconds: max(0, startMilliseconds), endMilliseconds: endMilliseconds,
-                               sourceText: text.trimmingCharacters(in: .whitespacesAndNewlines))
+                               sourceText: String(trimmed))
+    }
+
+    @inline(__always)
+    private static func hasVisibleText(_ text: String) -> Bool {
+        text.contains(where: { !$0.isWhitespace })
+    }
+
+    @inline(__always)
+    private static func trimmedText(_ text: String) -> Substring {
+        var start = text.startIndex
+        let endIdx = text.endIndex
+        while start < endIdx && text[start].isWhitespace { start = text.index(after: start) }
+        var end = endIdx
+        while end > start {
+            let prev = text.index(before: end)
+            if !text[prev].isWhitespace { break }
+            end = prev
+        }
+        return text[start..<end]
     }
 
     private static func textContent(_ text: String) -> String {
         text.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
     }
 
-    private static let enclosingPunctuation = CharacterSet(charactersIn: "\"'”’）)]}")
     private static let abbreviations: Set<String> = ["mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.", "e.g.", "i.e."]
 
     private static func isDoubleWidth(_ character: Character) -> Bool {
@@ -249,20 +270,22 @@ public enum SubtitleSegmenter {
 
     private static func isWordBoundary(after current: String, before next: String) -> Bool {
         guard let first = next.first else { return false }
-        let trimmed = next.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = trimmedText(next)
         if trimmed.allSatisfy({ $0.isPunctuation }) { return false }
         if first.isWhitespace { return true }
         return isDoubleWidth(first) || current.last.map(isDoubleWidth) == true
     }
 
     private enum Punctuation { case sentence, pause, none }
+    private static let enclosingCharacters: Set<Character> = ["\"", "'", "”", "’", "）", ")", "]", "}"]
     private static func finalPunctuation(_ text: String) -> Punctuation {
-        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            .trimmingCharacters(in: enclosingPunctuation)
-        guard let last = value.last else { return .none }
+        var slice = trimmedText(text)
+        while let first = slice.first, enclosingCharacters.contains(first) { slice = slice.dropFirst() }
+        while let last = slice.last, enclosingCharacters.contains(last) { slice = slice.dropLast() }
+        guard let last = slice.last else { return .none }
         if "。！？!?…".contains(last) { return .sentence }
-        if last == ".", !abbreviations.contains(value.lowercased()),
-           value.filter({ $0 == "." }).count == 1 { return .sentence }
+        if last == ".", !abbreviations.contains(slice.lowercased()),
+           slice.filter({ $0 == "." }).count == 1 { return .sentence }
         return "，,；;：:、".contains(last) ? .pause : .none
     }
 }
