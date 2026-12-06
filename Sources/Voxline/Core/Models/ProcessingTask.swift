@@ -136,10 +136,10 @@ public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
                 guard checkpoint.parameters == parameters else { throw CheckpointError.incompatibleContext }
             }
             switch item.status {
-            case .running, .interrupted, .completed, .translationPaused:
+            case .running, .interrupted, .completed, .translationPaused, .needsTranslation:
                 guard startedAt != nil else { throw TaskValidationError.workBeforeStart(item.id) }
                 guard item.media != nil else { throw TaskValidationError.unassociatedMedia(item.id) }
-            case .pending, .needsTranslation, .failed, .cancelled: break
+            case .pending, .failed, .cancelled: break
             }
         }
     }
@@ -196,6 +196,17 @@ public struct TaskMediaItem: Codable, Equatable, Identifiable, Sendable {
         var updated = self
         updated.media = candidate
         updated.source = .localFile(fileName: candidate.fileName)
+        if let existing = updated.checkpoint,
+           !existing.media.matchesContent(of: candidate),
+           updated.importedSubtitleOrigin == nil,
+           !updated.hasCompletedTranscription {
+            // Re-linking a different source or audio track before transcription completes resets the obsolete checkpoint.
+            updated.checkpoint = nil
+            switch updated.status {
+            case .failed, .interrupted, .cancelled: updated.status = .pending
+            default: break
+            }
+        }
         try updated.validate()
         self = updated
     }

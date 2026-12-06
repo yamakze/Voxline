@@ -16,6 +16,7 @@ public struct MainWindowView: View {
     @State private var newTaskDraft: ProcessingTask?
     @State private var errorMessage: String?
     @State private var proofreadingSession = ProofreadingSession(previewKind: .source)
+    @State private var openedScopedURLs: [URL] = []
 
     public init() {}
 
@@ -81,6 +82,10 @@ public struct MainWindowView: View {
         )) {
             Button(String(localized: "好", bundle: appLocalizationBundle), role: .cancel) { errorMessage = nil }
         } message: { Text(errorMessage ?? "") }
+        .onDisappear {
+            for url in openedScopedURLs { url.stopAccessingSecurityScopedResource() }
+            openedScopedURLs.removeAll()
+        }
     }
 
     // MARK: - Sidebar
@@ -257,16 +262,17 @@ public struct MainWindowView: View {
 
     private func openTaskFile(at url: URL) {
         let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
 
         do {
             var task = try TaskDocumentCodec.decode(Data(contentsOf: url))
             task.interruptRunningItems()
             try commitProofreadingDraft()
             library.register(task, at: url)
+            if access { openedScopedURLs.append(url) }
             selectedMediaID = nil
             selectedTab = .task(task.id)
         } catch {
+            if access { url.stopAccessingSecurityScopedResource() }
             errorMessage = error.localizedDescription
         }
     }

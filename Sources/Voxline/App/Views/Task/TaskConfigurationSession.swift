@@ -37,6 +37,7 @@ final class TaskConfigurationSession {
     let cloudStore: CloudTranscriptionServiceStore
     private let prepareLanguages: (String, String) async throws -> Void
     @ObservationIgnored private var importTask: Task<Void, Never>?
+    @ObservationIgnored private var scopedURLs: [URL] = []
 
     init(task value: ProcessingTask, inspector: MediaInspector = .shared,
          mediaStore: LocalMediaStore = .shared, serviceStore: TranslationServiceStore = .shared,
@@ -85,6 +86,11 @@ final class TaskConfigurationSession {
     }
 
     func cancelImport() { importTask?.cancel() }
+
+    func releaseScopedResources() {
+        for url in scopedURLs { url.stopAccessingSecurityScopedResource() }
+        scopedURLs.removeAll()
+    }
 
     var requiresSpeechRecognition: Bool {
         if existingItems.isEmpty && candidates.isEmpty { return true }
@@ -221,7 +227,8 @@ final class TaskConfigurationSession {
 
         for (item, inspection, trackID) in addedBookmarkPairs {
             do {
-                let access = inspection.url.startAccessingSecurityScopedResource()
+                let alreadyScoped = scopedURLs.contains(inspection.url)
+                let access = alreadyScoped ? false : inspection.url.startAccessingSecurityScopedResource()
                 defer { if access { inspection.url.stopAccessingSecurityScopedResource() } }
 
                 let identity = try await inspector.confirm(inspection, audioTrackID: trackID)
@@ -265,7 +272,7 @@ final class TaskConfigurationSession {
             for url in additions {
                 if Task.isCancelled { return }
                 let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                if access { scopedURLs.append(url) }
 
                 let kind: TaskMediaKind
                 do { kind = try MediaInspector.kind(of: url) }
@@ -277,11 +284,18 @@ final class TaskConfigurationSession {
                 candidates.append(candidate)
                 do {
                     let inspection = try await inspector.inspect(url)
-                    let subtitle: SubtitleImportSelection?
+                    var subtitle: SubtitleImportSelection?
                     if kind == .video {
-                        subtitle = try await SubtitleImportReader.shared.automaticSelection(in: url,
-                            preferredLanguage: languageMode == .specified ? languageCode : inspection.audioTracks.first?.language)
-                    } else { subtitle = nil }
+                        // A malformed or empty embedded subtitle track must not block media import; fall back to ASR.
+                        do {
+                            subtitle = try await SubtitleImportReader.shared.automaticSelection(in: url,
+                                preferredLanguage: languageMode == .specified ? languageCode : inspection.audioTracks.first?.language)
+                        } catch is CancellationError {
+                            throw CancellationError()
+                        } catch {
+                            subtitle = nil
+                        }
+                    }
                     try Task.checkCancellation()
                     if let idx = candidates.firstIndex(where: { $0.id == candidate.id }) {
                         candidates[idx].inspection = inspection

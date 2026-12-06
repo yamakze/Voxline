@@ -144,11 +144,13 @@ public actor AudioExtractor {
         onProgress(.extracting(fraction: 0))
         let clock = ContinuousClock()
         var nextProgressUpdate = clock.now + .milliseconds(200)
+        // Maximum minor edit-list / codec priming overlap tolerated by skipping already-emitted frames (50 ms at 16 kHz).
+        let maximumOverlapFrames: Int64 = 800
         while let sample = output.copyNextSampleBuffer() {
             try Task.checkCancellation()
             let frames = CMSampleBufferGetNumSamples(sample)
             let time = CMSampleBufferGetPresentationTimeStamp(sample)
-            guard frames > 0, time.isNumeric, time.seconds >= 0,
+            guard frames > 0, time.isNumeric,
                   let description = CMSampleBufferGetFormatDescription(sample),
                   let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(description),
                   asbd.pointee.mFormatID == kAudioFormatLinearPCM, asbd.pointee.mSampleRate == 16_000,
@@ -158,26 +160,52 @@ public actor AudioExtractor {
                   CMBlockBufferGetDataLength(block) == frames * MemoryLayout<Float>.size else {
                 throw AudioExtractionError.invalidPCM
             }
-            let presentation = CMTimeConvertScale(time, timescale: Self.sampleRate, method: .roundHalfAwayFromZero).value
+            var presentation = CMTimeConvertScale(time, timescale: Self.sampleRate, method: .roundHalfAwayFromZero).value
+            var leadingSkip = 0
+            // AAC priming packets can start slightly before t = 0; drop only pre-zero frames.
+            if presentation < 0 {
+                let skip = min(Int64(frames), -presentation)
+                leadingSkip = Int(skip)
+                presentation += skip
+                if leadingSkip >= frames { continue }
+            }
             if let expectedFrame {
-                guard presentation >= expectedFrame - 1 else { throw AudioExtractionError.backwardTimeline }
+                if presentation < expectedFrame - 1 {
+                    let overlap = expectedFrame - presentation
+                    guard overlap <= maximumOverlapFrames else { throw AudioExtractionError.backwardTimeline }
+                    let skip = min(Int64(frames - leadingSkip), overlap)
+                    leadingSkip += Int(skip)
+                    presentation += skip
+                    if leadingSkip >= frames { continue }
+                }
                 // A source gap starts another chunk; it is never removed from absolute time.
                 if presentation > expectedFrame + 1 { finishChunk() }
             }
             let packetStart: Int64
             if let expectedFrame, abs(presentation - expectedFrame) <= 1 { packetStart = expectedFrame }
             else { packetStart = presentation }
-            let playableFrames = min(frames, Int(max(0, sourceEndFrame - packetStart)))
+            let availableFrames = frames - leadingSkip
+            let playableFrames = min(availableFrames, Int(max(0, sourceEndFrame - packetStart)))
+            guard playableFrames > 0 else { continue }
             var offset = 0
             while offset < playableFrames {
                 try Task.checkCancellation()
                 if writer == nil {
-                    chunkStart = packetStart + Int64(offset)
+                    let rawStart = packetStart + Int64(offset)
+                    // Align new chunk starts to whole-millisecond boundaries (multiples of 16 frames) so ms slicing stays sample-accurate.
+                    let subMillisecondLead = Int(rawStart % 16)
+                    chunkStart = rawStart - Int64(subMillisecondLead)
                     writer = try AVAudioFile(forWriting: Self.chunkURL(in: root, index: records.count),
                                              settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+                    if subMillisecondLead > 0 {
+                        destination.initialize(repeating: 0, count: subMillisecondLead)
+                        buffer.frameLength = AVAudioFrameCount(subMillisecondLead)
+                        try writer?.write(from: buffer)
+                        chunkFrames += Int64(subMillisecondLead)
+                    }
                 }
                 let count = min(playableFrames - offset, Int(Self.maximumChunkFrames - chunkFrames), Int(buffer.frameCapacity))
-                guard CMBlockBufferCopyDataBytes(block, atOffset: offset * MemoryLayout<Float>.size,
+                guard CMBlockBufferCopyDataBytes(block, atOffset: (leadingSkip + offset) * MemoryLayout<Float>.size,
                     dataLength: count * MemoryLayout<Float>.size, destination: destination) == kCMBlockBufferNoErr else {
                     throw AudioExtractionError.invalidPCM
                 }

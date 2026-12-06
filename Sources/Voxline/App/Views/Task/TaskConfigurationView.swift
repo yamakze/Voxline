@@ -129,6 +129,7 @@ public struct TaskConfigurationView: View {
         .onDisappear {
             dropTask?.cancel()
             session.cancelImport()
+            session.releaseScopedResources()
             saveTask?.cancel()
         }
         .onAppear {
@@ -346,8 +347,16 @@ public struct TaskConfigurationView: View {
                     }
 
                     // Newly selected session.candidates
-                    ForEach(Array(session.candidates.enumerated()), id: \.element.id) { index, _ in
-                        candidateCard(index: index, candidate: $session.candidates[index])
+                    ForEach(session.candidates) { cand in
+                        let index = session.candidates.firstIndex(where: { $0.id == cand.id }) ?? 0
+                        candidateCard(index: index, candidate: Binding(
+                            get: { session.candidates.first(where: { $0.id == cand.id }) ?? cand },
+                            set: { updated in
+                                if let i = session.candidates.firstIndex(where: { $0.id == cand.id }) {
+                                    session.candidates[i] = updated
+                                }
+                            }
+                        ))
                     }
 
                     if session.isInspecting {

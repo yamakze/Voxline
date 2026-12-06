@@ -11,8 +11,9 @@ public struct TranscriptionChunkRange: Codable, Hashable, Sendable {
 
     func validate(within media: MediaIdentity) throws {
         let (end, overflow) = sourceStartMilliseconds.addingReportingOverflow(durationMilliseconds)
+        // Allow +1 ms for the final fractional-millisecond PCM frame produced by AudioExtractor.
         guard !overflow, sourceStartMilliseconds >= 0, durationMilliseconds > 0,
-              durationMilliseconds <= 120_000, end <= media.durationMilliseconds else { throw CheckpointError.invalidRange }
+              durationMilliseconds <= 120_000, end <= media.durationMilliseconds + 1 else { throw CheckpointError.invalidRange }
     }
 }
 

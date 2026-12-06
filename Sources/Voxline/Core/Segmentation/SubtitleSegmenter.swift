@@ -71,7 +71,7 @@ public enum SubtitleSegmenter {
         }
         let (rangeEnd, overflow) = evidence.sourceStartMilliseconds.addingReportingOverflow(evidence.durationMilliseconds)
         guard !overflow, evidence.sourceStartMilliseconds >= 0, evidence.durationMilliseconds > 0,
-              rangeEnd <= mediaDurationMilliseconds else { throw SubtitleSegmentationError.invalidRange }
+              rangeEnd <= mediaDurationMilliseconds + 1 else { throw SubtitleSegmentationError.invalidRange }
         let lower = Double(evidence.sourceStartMilliseconds) / 1000
         let upper = Double(rangeEnd) / 1000
         var previousSegmentEnd = lower
@@ -154,7 +154,9 @@ public enum SubtitleSegmenter {
                 // Splitting must not leave them as an empty or unrenderable cue.
                 while end < words.count,
                       words[end].text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                      (words[end].startSeconds == words[end].endSeconds && words[end].startSeconds == words[end - 1].endSeconds) {
+                      (words[end].startSeconds == words[end].endSeconds &&
+                       words[end - 1].endSeconds > words[start].startSeconds &&
+                       words[end].startSeconds - words[end - 1].endSeconds <= 0.05) {
                     end += 1
                 }
                 let cue = try timedCue(sourceID: sourceID, segmentIndex: segmentIndex, wordIndex: start,
@@ -174,14 +176,20 @@ public enum SubtitleSegmenter {
                                         index > 0 ? entries[index - 1].cue.endMilliseconds : evidence.sourceStartMilliseconds)
             cue.endMilliseconds = min(rangeEnd, cue.endMilliseconds)
             let nextStart = index + 1 < entries.count ? max(cue.startMilliseconds, entries[index + 1].cue.startMilliseconds) : rangeEnd
-            // Clamp minor Whisper timestamp rounding overlaps (<= 50 ms) to the next cue boundary; larger overlaps fail validation.
-            if cue.endMilliseconds > nextStart, cue.endMilliseconds - nextStart <= 50 {
-                cue.endMilliseconds = nextStart
+            // Clamp minor Whisper timestamp rounding overlaps (<= 51 ms to cover 50 ms float-to-ms rounding); larger overlaps fail validation.
+            if cue.endMilliseconds > nextStart, cue.endMilliseconds - nextStart <= 51 {
+                let minimumEnd = cue.startMilliseconds + 1
+                if nextStart >= minimumEnd {
+                    cue.endMilliseconds = nextStart
+                } else if index + 1 < entries.count, entries[index + 1].cue.endMilliseconds > minimumEnd {
+                    cue.endMilliseconds = minimumEnd
+                }
             }
-            guard cue.endMilliseconds > cue.startMilliseconds, cue.endMilliseconds <= nextStart else { throw SubtitleSegmentationError.invalidCueTiming(original.segmentIndex) }
+            let effectiveNextStart = index + 1 < entries.count ? max(nextStart, cue.endMilliseconds <= cue.startMilliseconds + 1 ? cue.endMilliseconds : nextStart) : rangeEnd
+            guard cue.endMilliseconds > cue.startMilliseconds, cue.endMilliseconds <= effectiveNextStart else { throw SubtitleSegmentationError.invalidCueTiming(original.segmentIndex) }
             let duration = cue.endMilliseconds - cue.startMilliseconds
-            if duration < policy.minimumDurationMilliseconds {
-                cue.endMilliseconds += min(policy.minimumDurationMilliseconds - duration, nextStart - cue.endMilliseconds)
+            if duration < policy.minimumDurationMilliseconds, effectiveNextStart > cue.endMilliseconds {
+                cue.endMilliseconds += min(policy.minimumDurationMilliseconds - duration, effectiveNextStart - cue.endMilliseconds)
             }
             var reasons = original.reviewReasons
             if visualWidth(cue.sourceText) > policy.maximumWidth { reasons.append(.exceedsWidth) }

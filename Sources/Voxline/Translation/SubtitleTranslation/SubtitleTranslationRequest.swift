@@ -21,16 +21,21 @@ public struct SubtitleTranslationRequest: Sendable {
 
     /// The executor can reuse its operation-local index while checking the current subtitle snapshot.
     public init(inputs: [TranslationBatchInput], cues: [SubtitleCue], cuePosition: (UUID) -> Int?) throws {
-        guard !inputs.isEmpty, Set(inputs.map(\.cueID)).count == inputs.count,
-              inputs.allSatisfy({ input in
-                  cuePosition(input.cueID).map { cues.indices.contains($0) && input.matches(cues[$0]) } == true
-              }),
-              let first = cuePosition(inputs[0].cueID), let last = cuePosition(inputs[inputs.count - 1].cueID), first <= last else {
+        guard !inputs.isEmpty, Set(inputs.map(\.cueID)).count == inputs.count else {
             throw SubtitleTranslationError.invalidRequest
         }
+        var minPos = Int.max
+        var maxPos = Int.min
+        for input in inputs {
+            guard let pos = cuePosition(input.cueID), cues.indices.contains(pos), input.matches(cues[pos]) else {
+                throw SubtitleTranslationError.invalidRequest
+            }
+            if pos < minPos { minPos = pos }
+            if pos > maxPos { maxPos = pos }
+        }
         self.inputs = inputs
-        contextBefore = cues[max(0, first - 2)..<first].map(TranslationContextCue.init)
-        contextAfter = cues[(last + 1)..<min(cues.count, last + 3)].map(TranslationContextCue.init)
+        contextBefore = cues[max(0, minPos - 2)..<minPos].map(TranslationContextCue.init)
+        contextAfter = cues[(maxPos + 1)..<min(cues.count, maxPos + 3)].map(TranslationContextCue.init)
     }
 
     fileprivate struct Payload: Encodable {
@@ -41,8 +46,20 @@ public struct SubtitleTranslationRequest: Sendable {
     }
 
     func payload(targetLanguage: String) throws -> Data {
-        return try JSONEncoder().encode(Payload(targetLanguage: targetLanguage, contextBefore: contextBefore,
-            subtitles: inputs.map(TranslationContextCue.init), contextAfter: contextAfter))
+        let subtitles = inputs.map(TranslationContextCue.init)
+        var before = contextBefore
+        var after = contextAfter
+        let encoder = JSONEncoder()
+        var data = try encoder.encode(Payload(targetLanguage: targetLanguage, contextBefore: before,
+            subtitles: subtitles, contextAfter: after))
+        // If a split child gains neighboring context that crosses the payload ceiling, shed outer context first.
+        while data.count > SubtitleTranslationBatchPlanner.maximumPayloadBytes && (!before.isEmpty || !after.isEmpty) {
+            if after.count >= before.count, !after.isEmpty { after.removeLast() }
+            else if !before.isEmpty { before.removeFirst() }
+            data = try encoder.encode(Payload(targetLanguage: targetLanguage, contextBefore: before,
+                subtitles: subtitles, contextAfter: after))
+        }
+        return data
     }
 }
 
