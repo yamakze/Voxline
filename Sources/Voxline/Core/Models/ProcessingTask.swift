@@ -200,7 +200,10 @@ public struct TaskMediaItem: Codable, Equatable, Identifiable, Sendable {
            !existing.media.matchesContent(of: candidate),
            updated.importedSubtitleOrigin == nil,
            !updated.hasCompletedTranscription {
-            // Re-linking a different source or audio track before transcription completes resets the obsolete checkpoint.
+            guard updated.cues.isEmpty, !existing.chunks.contains(where: \.isCompleted) else {
+                throw CheckpointError.existingResults
+            }
+            // Re-linking a different source or audio track before any chunk completes resets the empty checkpoint.
             updated.checkpoint = nil
             switch updated.status {
             case .failed, .interrupted, .cancelled: updated.status = .pending

@@ -233,9 +233,9 @@ public struct MediaRelinkSheet: View {
                 var updated = original
                 try updated.associateMedia(candidate)
                 if needsStatusReset { updated.status = .pending }
-                // Commit the validated task change before persisting the local bookmark so a rejected save cannot corrupt the existing bookmark.
-                try onCommit(updated, original)
+                // Persist the identity-scoped bookmark before committing the task so bookmark failures never leave stale snapshots.
                 try await LocalMediaStore.shared.save(mediaID: original.id, identity: candidate, url: inspection.url)
+                try onCommit(updated, original)
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

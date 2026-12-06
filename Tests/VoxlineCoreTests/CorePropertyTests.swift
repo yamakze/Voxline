@@ -284,14 +284,47 @@ struct CorePropertyTests {
             try TranscriptionChunkRange(sourceStartMilliseconds: 0, durationMilliseconds: 5_002).validate(within: media)
         }
 
-        // Invariant: associateMedia resets incomplete transcription checkpoint & failed status, but preserves completed ASR evidence.
+        // Invariant: associateMedia resets zero-progress checkpoint & failed status, preserves partial progress on foreign relink,
+        // and allows same-content relink during partial transcription.
         let media2 = try MediaIdentity(fileName: "clip2.mp4", byteCount: 200, fingerprint: String(repeating: "b", count: 64), durationMilliseconds: 8_000, audioTrackID: 2)
-        var incompleteItem = TaskMediaItem(title: "clip", kind: .video, source: .localFile(fileName: media.fileName), media: media)
-        try incompleteItem.initializeCheckpoint(parameters: .baseline, ranges: [.init(sourceStartMilliseconds: 0, durationMilliseconds: 5_000)])
-        incompleteItem.status = .failed(reason: "network error")
-        try incompleteItem.associateMedia(media2)
-        #expect(incompleteItem.checkpoint == nil)
-        #expect(incompleteItem.status == .pending)
-        #expect(incompleteItem.media == media2)
+        var zeroProgressItem = TaskMediaItem(title: "clip", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        try zeroProgressItem.initializeCheckpoint(parameters: .baseline, ranges: [.init(sourceStartMilliseconds: 0, durationMilliseconds: 5_000)])
+        zeroProgressItem.status = .failed(reason: "network error")
+        try zeroProgressItem.associateMedia(media2)
+        #expect(zeroProgressItem.checkpoint == nil)
+        #expect(zeroProgressItem.status == .pending)
+        #expect(zeroProgressItem.media == media2)
+        #expect(zeroProgressItem.canResumeProcessing)
+
+        // Partial transcription: chunk 0 completed with cue, chunk 1 still pending.
+        var partialItem = TaskMediaItem(title: "partial", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        try partialItem.initializeCheckpoint(parameters: .baseline, ranges: [
+            .init(sourceStartMilliseconds: 0, durationMilliseconds: 2_500),
+            .init(sourceStartMilliseconds: 2_500, durationMilliseconds: 2_500)
+        ])
+        let chunk0ID = try #require(partialItem.checkpoint?.chunks.first?.id)
+        let sourceID = try partialItem.beginTranscriptionChunk(chunk0ID)
+        let audio = try TranscriptionAudio(localURL: URL(fileURLWithPath: "/tmp/chunk0.wav"), sourceStartMilliseconds: 0, durationMilliseconds: 2_500)
+        var ev = TranscriptionEvidence(settings: .whisperKitBaseline, audio: audio)
+        ev.segments = [RawTranscriptionSegment(startSeconds: 0.1, endSeconds: 1.0, text: "hello", words: nil)]
+        ev.outcome = .completed
+        let seg = try SubtitleSegmenter.segment(ev, sourceID: sourceID, mediaDurationMilliseconds: 5_000)
+        try partialItem.commitTranscriptionChunk(chunk0ID, result: seg)
+        partialItem.status = .interrupted(stage: .transcription)
+        let partialSnapshot = partialItem
+
+        // Switching to a different file or audio track mid-transcription MUST throw and keep partial progress intact.
+        #expect(throws: CheckpointError.existingResults) {
+            try partialItem.associateMedia(media2)
+        }
+        #expect(partialItem == partialSnapshot)
+        #expect(partialItem.canResumeProcessing)
+
+        // Relinking the same content (e.g. moved path / ±1 ms duration) preserves checkpoint and remains resumable.
+        let relocated = try MediaIdentity(fileName: "relocated.mp4", byteCount: media.byteCount, fingerprint: media.fingerprint,
+                                          durationMilliseconds: media.durationMilliseconds + 1, audioTrackID: media.audioTrackID)
+        try partialItem.associateMedia(relocated)
+        #expect(partialItem.checkpoint != nil)
+        #expect(partialItem.canResumeProcessing)
     }
 }

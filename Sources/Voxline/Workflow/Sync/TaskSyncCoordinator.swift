@@ -61,6 +61,7 @@ public final class TaskSyncCoordinator {
     @ObservationIgnored private var needsDirectoryScan = false
     @ObservationIgnored private var refreshGeneration = UUID()
     private var didRestore = false
+    private var pendingOriginalUploads: [ProcessingTask] = []
     private var originalMediaWork: (id: UUID, task: Task<Void, Never>)?
 
     public init(library: TaskLibrary, storageURL: URL? = nil, mediaStore: LocalMediaStore = .shared, inspector: MediaInspector = .shared) {
@@ -179,8 +180,11 @@ public final class TaskSyncCoordinator {
     }
 
     public func disableAsync() async throws {
-        cancelOriginalMediaUpload()
         guard library.protectedTaskID == nil else { throw SharedDocumentError.busy }
+        let wasChanging = isChanging
+        isChanging = true
+        defer { isChanging = wasChanging }
+        await cancelAndAwaitOriginalMediaUpload()
         try await library.publishSharedCheckpointsAsync()
         let sharedEntries = library.entries.filter { $0.url.map { library.sharedDocuments?.contains($0) == true } == true }
         for entry in sharedEntries {
@@ -257,11 +261,11 @@ public final class TaskSyncCoordinator {
 
     public func setOriginalMediaSync(_ enabled: Bool) async throws {
         guard !isChanging, library.protectedTaskID == nil else { throw SharedDocumentError.busy }
-        if !enabled { cancelOriginalMediaUpload() }
-        else if originalMediaWork != nil { throw SharedDocumentError.busy }
         guard let folderURL, isEnabled else { throw SharedDocumentError.missingFolder }
+        if enabled && originalMediaWork != nil { throw SharedDocumentError.busy }
         isChanging = true
         defer { isChanging = false }
+        if !enabled { await cancelAndAwaitOriginalMediaUpload() }
         do {
             if enabled {
                 let tasks = try library.entries.map { entry in
@@ -277,8 +281,17 @@ public final class TaskSyncCoordinator {
     }
 
     public func cancelOriginalMediaUpload() {
+        pendingOriginalUploads.removeAll()
         originalMediaWork?.task.cancel()
-        originalMediaWork = nil
+        if originalMediaWork == nil { isCopyingOriginalMedia = false }
+    }
+
+    private func cancelAndAwaitOriginalMediaUpload() async {
+        pendingOriginalUploads.removeAll()
+        while let active = originalMediaWork {
+            active.task.cancel()
+            await active.task.value
+        }
         isCopyingOriginalMedia = false
     }
 
@@ -598,24 +611,32 @@ public final class TaskSyncCoordinator {
 
     private func scheduleOriginalUpload(_ task: ProcessingTask) {
         guard isEnabled, syncOriginalMedia, !isChanging, let folderURL else { return }
+        pendingOriginalUploads.append(task)
+        if let active = originalMediaWork, !active.task.isCancelled { return }
         let preceding = originalMediaWork?.task
         let id = UUID()
         let work = Task { [weak self] in
             await preceding?.value
-            guard !Task.isCancelled, let self else { return }
-            self.isCopyingOriginalMedia = true
+            guard let self else { return }
             defer {
                 if self.originalMediaWork?.id == id {
                     self.originalMediaWork = nil
                     self.isCopyingOriginalMedia = false
                 }
             }
-            do {
-                try await self.uploadOriginals([task], folder: folderURL,
-                    skipUnassociatedForeignItems: true, continueOnFailure: true)
-                self.refresh()
-            } catch is CancellationError { return }
-            catch { self.errorMessage = String(localized: "原媒体同步失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle) }
+            while !Task.isCancelled, !self.pendingOriginalUploads.isEmpty {
+                let next = self.pendingOriginalUploads.removeFirst()
+                self.isCopyingOriginalMedia = true
+                do {
+                    try await self.uploadOriginals([next], folder: folderURL,
+                        skipUnassociatedForeignItems: true, continueOnFailure: true)
+                    self.refresh()
+                } catch is CancellationError {
+                    return
+                } catch {
+                    self.errorMessage = String(localized: "原媒体同步失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle)
+                }
+            }
         }
         originalMediaWork = (id, work)
     }
@@ -633,15 +654,17 @@ public final class TaskSyncCoordinator {
             try Task.checkCancellation()
             guard let identity = item.media else { continue }
             let target = originalURL(identity, folder: folder)
-            guard copied.insert(target).inserted else { continue }
+            guard !copied.contains(target) else { continue }
             do {
                 switch UbiquitousPath.presence(of: target) {
                 case .placeholder:
                     // Already stored in iCloud as an evicted placeholder; do not force download or duplicate.
+                    copied.insert(target)
                     continue
                 case .downloaded:
                     let actual = try await inspector.inspect(target).identity(audioTrackID: identity.audioTrackID)
                     guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
+                    copied.insert(target)
                     continue
                 case .missing:
                     break
@@ -655,6 +678,7 @@ public final class TaskSyncCoordinator {
                 let actual = try await inspector.inspect(source.url).identity(audioTrackID: identity.audioTrackID)
                 guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
                 try await copyOriginal(source.url, identity: identity, to: target)
+                copied.insert(target)
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
@@ -690,7 +714,7 @@ public final class TaskSyncCoordinator {
                 try Self.coordinate(presenter: activePresenter) { coordinator, err in
                     var result: Result<Void, any Error>?
                     coordinator.coordinate(writingItemAt: target, options: [], error: &err) { destination in
-                        result = Result { try FileManager.default.moveItem(at: temporary, to: destination) }
+                        result = Result { try Task.checkCancellation(); try FileManager.default.moveItem(at: temporary, to: destination) }
                     }
                     return result
                 }

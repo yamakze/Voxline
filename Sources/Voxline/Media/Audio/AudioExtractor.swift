@@ -178,8 +178,7 @@ public actor AudioExtractor {
                     presentation += skip
                     if leadingSkip >= frames { continue }
                 }
-                // A source gap starts another chunk; it is never removed from absolute time.
-                if presentation > expectedFrame + 1 { finishChunk() }
+                // A source gap either bridges a sub-millisecond hole or starts a fresh chunk below once playability is confirmed.
             }
             let packetStart: Int64
             if let expectedFrame, abs(presentation - expectedFrame) <= 1 { packetStart = expectedFrame }
@@ -187,6 +186,17 @@ public actor AudioExtractor {
             let availableFrames = frames - leadingSkip
             let playableFrames = min(availableFrames, Int(max(0, sourceEndFrame - packetStart)))
             guard playableFrames > 0 else { continue }
+            if let expectedFrame, packetStart > expectedFrame + 1 {
+                switch Self.resolveGap(expectedFrame: expectedFrame, packetStart: packetStart, hasOpenChunk: writer != nil) {
+                case .bridgeSilence(let gap):
+                    destination.initialize(repeating: 0, count: gap)
+                    buffer.frameLength = AVAudioFrameCount(gap)
+                    try writer?.write(from: buffer)
+                    chunkFrames += Int64(gap)
+                case .splitChunk:
+                    finishChunk()
+                }
+            }
             var offset = 0
             while offset < playableFrames {
                 try Task.checkCancellation()
@@ -246,6 +256,20 @@ public actor AudioExtractor {
 
     fileprivate static func chunkURL(in directory: URL, index: Int) -> URL {
         directory.appendingPathComponent(String(format: "%06d.wav", index))
+    }
+
+    internal enum GapAction: Equatable {
+        case bridgeSilence(Int)
+        case splitChunk
+    }
+
+    /// Ensures whole-millisecond alignment (16-frame buckets at 16 kHz) never moves a new chunk start before `expectedFrame`.
+    internal nonisolated static func resolveGap(expectedFrame: Int64, packetStart: Int64, hasOpenChunk: Bool) -> GapAction {
+        let alignedStart = packetStart - (packetStart % 16)
+        if hasOpenChunk, alignedStart < expectedFrame {
+            return .bridgeSilence(Int(packetStart - expectedFrame))
+        }
+        return .splitChunk
     }
 }
 

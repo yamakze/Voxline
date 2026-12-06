@@ -58,24 +58,28 @@ public actor LocalMediaStore {
     }
 
     private func resolveLocal(mediaID: UUID, identity: MediaIdentity) throws -> ResolvedMediaBookmark? {
-        let candidates = [
-            try scopedRecordURL(mediaID: mediaID, identity: identity),
-            try legacyRecordURL(mediaID: mediaID)
-        ]
-        var data: Data?
-        for target in candidates {
+        let scopedURL = try scopedRecordURL(mediaID: mediaID, identity: identity)
+        let legacyURL = try legacyRecordURL(mediaID: mediaID)
+        let loaded: (data: Data, isLegacy: Bool)?
+        do {
+            loaded = (try Data(contentsOf: scopedURL), false)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
             do {
-                data = try Data(contentsOf: target)
-                break
+                loaded = (try Data(contentsOf: legacyURL), true)
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                continue
+                loaded = nil
             }
         }
-        guard let data else { return nil }
+        guard let (data, isLegacy) = loaded else { return nil }
         let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: data)
         try record.identity.validate()
-        guard record.formatVersion == 1, record.mediaID == mediaID,
-              record.identity.matchesContent(of: identity), !record.bookmark.isEmpty else {
+        guard record.formatVersion == 1, record.mediaID == mediaID, !record.bookmark.isEmpty else {
+            throw MediaAccessError.invalidBookmark
+        }
+        guard record.identity.matchesContent(of: identity) else {
+            // Legacy bookmarks are keyed only by mediaID; when the synced item switches to a different
+            // file or audio track, treat the stale legacy record as a miss so cloud fallback can run.
+            if isLegacy { return nil }
             throw MediaAccessError.invalidBookmark
         }
         var stale = false

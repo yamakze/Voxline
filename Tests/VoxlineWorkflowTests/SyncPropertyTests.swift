@@ -126,4 +126,77 @@ struct SyncPropertyTests {
         #expect(library.task(for: localTask.id) == nil)
         #expect(library.errorMessage == nil)
     }
+
+    @Test @MainActor func batchOriginalUploadDoesNotSkipAvailableDuplicateAfterUnassociatedForeignItem() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxline-dedup-prop-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov")
+        let inspector = MediaInspector()
+        let inspection = try await inspector.inspect(fixture)
+        let trackID = try #require(inspection.audioTracks.first?.id)
+        let identity = try inspection.identity(audioTrackID: trackID)
+
+        let foreignItem = TaskMediaItem(title: "Foreign First", kind: .video, source: .localFile(fileName: identity.fileName), media: identity)
+        let localItem = TaskMediaItem(title: "Local Second", kind: .video, source: .localFile(fileName: identity.fileName), media: identity)
+        let task = ProcessingTask(title: "Shared Source", items: [foreignItem, localItem])
+
+        let store = LocalMediaStore(directory: root.appendingPathComponent("bookmarks", isDirectory: true))
+        // Only the second item has a local bookmark on this device.
+        try await store.save(mediaID: localItem.id, identity: identity, url: fixture)
+
+        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local", isDirectory: true))
+        try library.save(task)
+        let coordinator = TaskSyncCoordinator(library: library, storageURL: root.appendingPathComponent("sync.json"),
+                                              mediaStore: store, inspector: inspector)
+        try await coordinator.enable(folder: root.appendingPathComponent("cloud", isDirectory: true), originals: false)
+        try await coordinator.setOriginalMediaSync(true)
+
+        let uploaded = try coordinator.originalMediaURL(for: identity)
+        #expect(FileManager.default.fileExists(atPath: uploaded.path))
+        #expect(try Data(contentsOf: uploaded) == Data(contentsOf: fixture))
+        try await coordinator.disableAsync()
+    }
+
+    @Test @MainActor func cancellingOriginalUploadAndDisablingSyncStopsQueuedAndActiveUploads() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxline-cancel-upload-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov")
+        let copyA = root.appendingPathComponent("a.mov")
+        let copyB = root.appendingPathComponent("b.mov")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: fixture, to: copyA)
+        try FileManager.default.copyItem(at: fixture, to: copyB)
+
+        let inspector = MediaInspector()
+        let inspA = try await inspector.inspect(copyA)
+        let idA = try inspA.identity(audioTrackID: #require(inspA.audioTracks.first?.id))
+        let inspB = try await inspector.inspect(copyB)
+        let idB = try inspB.identity(audioTrackID: #require(inspB.audioTracks.last?.id))
+
+        let store = LocalMediaStore(directory: root.appendingPathComponent("bookmarks", isDirectory: true))
+        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local", isDirectory: true), asyncPublication: true)
+        let coordinator = TaskSyncCoordinator(library: library, storageURL: root.appendingPathComponent("sync.json"),
+                                              mediaStore: store, inspector: inspector)
+        try await coordinator.enable(folder: root.appendingPathComponent("cloud", isDirectory: true), originals: true)
+
+        let itemA = TaskMediaItem(title: "A", kind: .video, source: .localFile(fileName: idA.fileName), media: idA)
+        let itemB = TaskMediaItem(title: "B", kind: .video, source: .localFile(fileName: idB.fileName), media: idB)
+        try await store.save(mediaID: itemA.id, identity: idA, url: copyA)
+        try await store.save(mediaID: itemB.id, identity: idB, url: copyB)
+
+        // Rapidly enqueue upload A then upload B, then cancel and disable sync immediately.
+        let taskA = ProcessingTask(title: "Task A", items: [itemA])
+        let taskB = ProcessingTask(title: "Task B", items: [itemB])
+        try library.save(taskA)
+        try library.save(taskB)
+        coordinator.cancelOriginalMediaUpload()
+        try await library.publishSharedCheckpointsAsync()
+        try await coordinator.disableAsync()
+
+        #expect(coordinator.isEnabled == false)
+        #expect(coordinator.isCopyingOriginalMedia == false)
+        #expect(coordinator.errorMessage == nil)
+    }
 }
