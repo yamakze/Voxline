@@ -59,19 +59,7 @@ enum ServiceConfigurationStorage {
         from storageURL: URL,
         vault: any TranslationCredentialVault
     ) async throws {
-        let previousKey = try await vault.read(serviceID: id)
-        try await vault.write(nil, serviceID: id)
-        do {
-            try await persist(remaining, to: storageURL)
-        } catch {
-            let writeError = error
-            do {
-                try await vault.write(previousKey, serviceID: id)
-            } catch {
-                throw TranslationServiceError.rollbackFailed(error.localizedDescription)
-            }
-            throw writeError
-        }
+        _ = try await save(remaining, serviceID: id, apiKey: "", to: storageURL, vault: vault)
     }
 
     private static func persist<Config: Codable & Sendable>(_ services: [Config], to storageURL: URL) async throws {

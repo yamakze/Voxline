@@ -65,14 +65,7 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
                 do { try FileManager.default.removeItem(at: uploadURL) }
                 catch let cleanupError { reason += String(localized: " 上传临时文件清理失败：\(cleanupError.localizedDescription)", bundle: voxlineLocalizationBundle) }
             }
-            evidence.outcome = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled ? .cancelled : .failed
-            evidence.failureReason = reason
-            let evidenceURL: URL
-            do { evidenceURL = try CloudTranscriptionEvidence.write(evidence, to: evidenceDirectory) }
-            catch let storageError {
-                throw TranscriptionFailure(cause: error, evidence: evidence, evidenceURL: nil, storageError: storageError.localizedDescription)
-            }
-            throw TranscriptionFailure(cause: error, evidence: evidence, evidenceURL: evidenceURL)
+            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory, reason: reason)
         }
     }
 

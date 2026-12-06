@@ -12,69 +12,42 @@ private struct AppIconView: View {
     var body: some View {
         #if os(macOS)
         if let icon = NSApp?.applicationIconImage {
-            Image(nsImage: icon)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
+            Image(nsImage: icon).resizable().aspectRatio(contentMode: .fit)
                 .frame(width: size, height: size)
                 .clipShape(RoundedRectangle(cornerRadius: size * 0.22, style: .continuous))
-                .shadow(color: Color.black.opacity(0.12), radius: 3, y: 1.5)
-        } else {
-            fallbackIcon
-        }
+                .shadow(color: .black.opacity(0.12), radius: 3, y: 1.5)
+        } else { fallbackIcon }
         #elseif os(iOS)
         if let uiImage = Self.cachedIOSAppIcon {
-            Image(uiImage: uiImage)
-                .resizable()
-                .aspectRatio(contentMode: .fit)
-                .frame(width: size, height: size)
-                .clipShape(RoundedRectangle(cornerRadius: size * 0.22))
-        } else {
-            fallbackIcon
-        }
+            Image(uiImage: uiImage).resizable().aspectRatio(contentMode: .fit)
+                .frame(width: size, height: size).clipShape(RoundedRectangle(cornerRadius: size * 0.22))
+        } else { fallbackIcon }
         #else
         fallbackIcon
         #endif
     }
 
     #if os(iOS)
-    private static let cachedIOSAppIcon = loadIOSAppIcon()
-
-    private static func loadIOSAppIcon() -> UIImage? {
-        if let icons = Bundle.main.infoDictionary?["CFBundleIcons"] as? [String: Any],
-           let primaryIcon = icons["CFBundlePrimaryIcon"] as? [String: Any],
-           let iconFiles = primaryIcon["CFBundleIconFiles"] as? [String],
-           let lastIcon = iconFiles.last,
-           let image = UIImage(named: lastIcon) {
-            return image
-        }
-        if let icons = Bundle.main.infoDictionary?["CFBundleIcons~ipad"] as? [String: Any],
-           let primaryIcon = icons["CFBundlePrimaryIcon"] as? [String: Any],
-           let iconFiles = primaryIcon["CFBundleIconFiles"] as? [String],
-           let lastIcon = iconFiles.last,
-           let image = UIImage(named: lastIcon) {
-            return image
+    private static let cachedIOSAppIcon: UIImage? = {
+        for key in ["CFBundleIcons", "CFBundleIcons~ipad"] {
+            if let icons = Bundle.main.infoDictionary?[key] as? [String: Any],
+               let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+               let files = primary["CFBundleIconFiles"] as? [String],
+               let last = files.last, let image = UIImage(named: last) { return image }
         }
         for name in ["AppIcon60x60", "AppIcon76x76", "AppIcon"] {
-            if let image = UIImage(named: name) {
-                return image
-            }
+            if let image = UIImage(named: name) { return image }
         }
-        if let path = Bundle.main.path(forResource: "AppIcon60x60@2x", ofType: "png") ??
-                      Bundle.main.path(forResource: "AppIcon76x76@2x~ipad", ofType: "png"),
-           let image = UIImage(contentsOfFile: path) {
-            return image
-        }
-        return nil
-    }
+        return (Bundle.main.path(forResource: "AppIcon60x60@2x", ofType: "png")
+                ?? Bundle.main.path(forResource: "AppIcon76x76@2x~ipad", ofType: "png"))
+            .flatMap(UIImage.init(contentsOfFile:))
+    }()
     #endif
 
     private var fallbackIcon: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: size * 0.22)
-                .fill(Color.voxlineAccent.gradient)
-            Image(systemName: "arrow.clockwise")
-                .font(.system(size: size * 0.46, weight: .semibold))
-                .foregroundStyle(.white)
+            RoundedRectangle(cornerRadius: size * 0.22).fill(Color.voxlineAccent.gradient)
+            Image(systemName: "arrow.clockwise").font(.system(size: size * 0.46, weight: .semibold)).foregroundStyle(.white)
         }
         .frame(width: size, height: size)
     }
@@ -83,22 +56,16 @@ private struct AppIconView: View {
 #if os(macOS)
 public struct MacCheckForUpdatesButton: View {
     private var updater = MacUpdater.shared
-
     public init() {}
-
     public var body: some View {
-        Button(String(localized: "检查更新…", bundle: appLocalizationBundle)) {
-            updater.checkForUpdates()
-        }
-        .disabled(!updater.canCheckForUpdates)
-        .accessibilityLabel(String(localized: "检查更新", bundle: appLocalizationBundle))
+        Button(L("检查更新…")) { updater.checkForUpdates() }
+            .disabled(!updater.canCheckForUpdates).accessibilityLabel(L("检查更新"))
     }
 }
 #endif
 
 public struct AppUpdatesSettingsView: View {
     public init() {}
-
     public var body: some View {
         #if os(macOS)
         MacAppUpdatesSettingsView()
@@ -114,130 +81,48 @@ public struct AppUpdatesSettingsView: View {
 private struct MacAppUpdatesSettingsView: View {
     private var updater = MacUpdater.shared
 
-    private var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
-    }
-
-    private var currentBuild: String? {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-    }
-
     private var versionText: String {
-        if let build = currentBuild {
-            String(format: String(localized: "版本 %@ (%@)", bundle: appLocalizationBundle), currentVersion, build)
-        } else {
-            String(format: String(localized: "版本 %@", bundle: appLocalizationBundle), currentVersion)
+        let ver = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+            return String(format: L("版本 %@ (%@)"), ver, build)
         }
+        return String(format: L("版本 %@"), ver)
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                versionCard
+                HStack(alignment: .center, spacing: 14) {
+                    AppIconView(size: 42)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Voxline").font(.headline)
+                        Text(versionText).font(.subheadline).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button { updater.checkForUpdates() } label: { Label(L("检查更新…"), systemImage: "arrow.clockwise") }
+                        .buttonStyle(.bordered).disabled(!updater.canCheckForUpdates).accessibilityLabel(L("检查更新"))
+                }
+                .padding(16).nativeControlSurface(cornerRadius: 14)
 
-                optionsCard
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(L("更新选项")).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    Toggle(L("自动检查更新"), isOn: Binding(get: { updater.automaticallyChecksForUpdates }, set: { updater.setAutomaticChecking($0) }))
+                        .disabled(!updater.isConfigured).accessibilityLabel(L("自动检查更新"))
+                    Divider()
+                    Toggle(L("自动下载更新"), isOn: Binding(get: { updater.automaticallyDownloadsUpdates }, set: { updater.setAutomaticDownloads($0) }))
+                        .disabled(!updater.isConfigured || !updater.automaticallyChecksForUpdates).accessibilityLabel(L("自动下载更新"))
+                    if !updater.isConfigured {
+                        Label(L("此版本未配置自动更新通道"), systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .padding(16).nativeControlSurface(cornerRadius: 14)
 
                 if let error = updater.errorMessage {
-                    errorBanner(error)
+                    InlineBanner("\(L("更新检查失败"))：\(error)", tone: .warning)
                 }
             }
-            .frame(maxWidth: 540)
-            .padding(24)
-            .frame(maxWidth: .infinity, alignment: .top)
+            .frame(maxWidth: 540).padding(24).frame(maxWidth: .infinity, alignment: .top)
         }
-    }
-
-    private var versionCard: some View {
-        HStack(alignment: .center, spacing: 14) {
-            AppIconView(size: 42)
-
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Voxline")
-                    .font(.headline)
-
-                Text(versionText)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            }
-
-            Spacer()
-
-            Button {
-                updater.checkForUpdates()
-            } label: {
-                Label(String(localized: "检查更新…", bundle: appLocalizationBundle), systemImage: "arrow.clockwise")
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.regular)
-            .disabled(!updater.canCheckForUpdates)
-            .accessibilityLabel(String(localized: "检查更新", bundle: appLocalizationBundle))
-        }
-        .padding(16)
-        .nativeControlSurface(cornerRadius: 14)
-    }
-
-    private var optionsCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(String(localized: "更新选项", bundle: appLocalizationBundle))
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
-
-            Toggle(String(localized: "自动检查更新", bundle: appLocalizationBundle), isOn: Binding(
-                get: { updater.automaticallyChecksForUpdates },
-                set: { updater.setAutomaticChecking($0) }
-            ))
-            .disabled(!updater.isConfigured)
-            .accessibilityLabel(String(localized: "自动检查更新", bundle: appLocalizationBundle))
-
-            #if os(macOS)
-            Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1)
-            #else
-            Divider()
-            #endif
-
-            Toggle(String(localized: "自动下载更新", bundle: appLocalizationBundle), isOn: Binding(
-                get: { updater.automaticallyDownloadsUpdates },
-                set: { updater.setAutomaticDownloads($0) }
-            ))
-            .disabled(!updater.isConfigured || !updater.automaticallyChecksForUpdates)
-            .accessibilityLabel(String(localized: "自动下载更新", bundle: appLocalizationBundle))
-
-            if !updater.isConfigured {
-                HStack(spacing: 6) {
-                    Image(systemName: "info.circle")
-                    Text(String(localized: "此版本未配置自动更新通道", bundle: appLocalizationBundle))
-                }
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.top, 2)
-            }
-        }
-        .padding(16)
-        .nativeControlSurface(cornerRadius: 14)
-    }
-
-    private func errorBanner(_ message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-                .font(.subheadline)
-                .accessibilityHidden(true)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "更新检查失败", bundle: appLocalizationBundle))
-                    .font(.subheadline.weight(.medium))
-
-                Text(message)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-
-            Spacer()
-        }
-        .padding(14)
-        .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 12))
-        .accessibilityElement(children: .combine)
     }
 }
 #endif
@@ -250,175 +135,74 @@ private struct IOSAppUpdatesSettingsView: View {
     var body: some View {
         ScrollView {
             VStack(spacing: 16) {
-                versionHeaderCard
+                HStack(alignment: .center, spacing: 12) {
+                    AppIconView(size: 40)
+                    Text("Voxline").font(.headline)
+                    Spacer()
+                    Text(String(format: L("版本 %@"), session.currentVersion ?? "—")).font(.subheadline).foregroundStyle(.secondary)
+                }
+                .padding(16).nativeControlSurface(cornerRadius: 14)
 
                 statusCard
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 20)
+            .padding(.horizontal, 16).padding(.vertical, 20)
         }
-        .task {
-            await session.check()
-        }
-        .navigationTitle(String(localized: "检查更新", bundle: appLocalizationBundle))
+        .task { await session.check() }
+        .navigationTitle(L("检查更新"))
         .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private var versionHeaderCard: some View {
-        HStack(alignment: .center, spacing: 12) {
-            AppIconView(size: 40)
-
-            Text("Voxline")
-                .font(.headline)
-
-            Spacer()
-
-            Text(String(format: String(localized: "版本 %@", bundle: appLocalizationBundle), session.currentVersion ?? "—"))
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-        }
-        .padding(16)
-        .nativeControlSurface(cornerRadius: 14)
     }
 
     @ViewBuilder
     private var statusCard: some View {
         switch session.state {
-        case .idle:
-            EmptyView()
-
+        case .idle: EmptyView()
         case .checking:
-            HStack(spacing: 12) {
-                ProgressView()
-                    .controlSize(.small)
-                Text(String(localized: "正在检查更新…", bundle: appLocalizationBundle))
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(16)
-            .nativeControlSurface(cornerRadius: 14)
-
+            HStack(spacing: 12) { ProgressView().controlSize(.small); Text(L("正在检查更新…")).font(.subheadline).foregroundStyle(.secondary); Spacer() }
+                .padding(16).nativeControlSurface(cornerRadius: 14)
         case .upToDate:
-            HStack(spacing: 12) {
-                Image(systemName: "checkmark.circle.fill")
-                    .foregroundStyle(.green)
-                    .font(.title3)
-                    .accessibilityHidden(true)
-                Text(String(localized: "当前已是最新版本", bundle: appLocalizationBundle))
-                    .font(.subheadline.weight(.medium))
-                Spacer()
-            }
-            .padding(16)
-            .nativeControlSurface(cornerRadius: 14)
-
+            HStack(spacing: 12) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3); Text(L("当前已是最新版本")).font(.subheadline.weight(.medium)); Spacer() }
+                .padding(16).nativeControlSurface(cornerRadius: 14)
         case .noRelease:
             VStack(alignment: .leading, spacing: 12) {
-                HStack(spacing: 10) {
-                    Image(systemName: "info.circle.fill")
-                        .foregroundStyle(.secondary)
-                        .font(.title3)
-                        .accessibilityHidden(true)
-                    Text(String(localized: "暂无可用更新", bundle: appLocalizationBundle))
-                        .font(.subheadline.weight(.medium))
-                }
+                Label(L("暂无可用更新"), systemImage: "info.circle.fill").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                 HStack {
                     Spacer()
-                    Button {
-                        openURL(session.releasesURL)
-                    } label: {
-                        Label(String(localized: "前往 GitHub", bundle: appLocalizationBundle), systemImage: "arrow.up.right.square")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Button { openURL(session.releasesURL) } label: { Label(L("前往 GitHub"), systemImage: "arrow.up.right.square") }
+                        .buttonStyle(.bordered).controlSize(.small)
                 }
             }
-            .padding(16)
-            .nativeControlSurface(cornerRadius: 14)
-
+            .padding(16).nativeControlSurface(cornerRadius: 14)
         case .failed(let error):
-            VStack(alignment: .leading, spacing: 12) {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
-                        .font(.subheadline)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(String(localized: "更新检查失败", bundle: appLocalizationBundle))
-                            .font(.subheadline.weight(.medium))
-                        Text(error)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                    }
-                    Spacer()
-                }
+            VStack(alignment: .leading, spacing: 10) {
+                InlineBanner("\(L("更新检查失败"))：\(error)", tone: .warning)
                 HStack {
                     Spacer()
-                    Button {
-                        Task { await session.check() }
-                    } label: {
-                        Label(String(localized: "重试", bundle: appLocalizationBundle), systemImage: "arrow.clockwise")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Button { Task { await session.check() } } label: { Label(L("重试"), systemImage: "arrow.clockwise") }
+                        .buttonStyle(.bordered).controlSize(.small)
                 }
             }
-            .padding(14)
-            .background(Color.orange.opacity(0.08), in: .rect(cornerRadius: 12))
-
         case .available(let release):
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
-                    Image(systemName: "sparkles")
-                        .foregroundStyle(Color.voxlineAccent)
-                        .font(.title3)
-                        .accessibilityHidden(true)
-                    Text(String(format: String(localized: "发现新版本：%@", bundle: appLocalizationBundle), release.version))
-                        .font(.headline)
+                    Image(systemName: "sparkles").foregroundStyle(Color.voxlineAccent).font(.title3)
+                    Text(String(format: L("发现新版本：%@"), release.version)).font(.headline)
                     Spacer()
                 }
-
                 if let body = release.body, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text(String(localized: "更新内容", bundle: appLocalizationBundle))
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.secondary)
-
-                        ScrollView {
-                            Text(.init(body))
-                                .font(.callout)
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                        .frame(maxHeight: 220)
-                        .padding(10)
-                        .background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 10))
-                    }
+                    Text(L("更新内容")).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+                    ScrollView { Text(.init(body)).font(.callout).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading) }
+                        .frame(maxHeight: 220).padding(10).background(Color.primary.opacity(0.04), in: .rect(cornerRadius: 10))
                 }
-
                 HStack(spacing: 12) {
                     if let ipaURL = release.ipaURL {
-                        Button {
-                            openURL(ipaURL)
-                        } label: {
-                            Label(String(localized: "下载 IPA", bundle: appLocalizationBundle), systemImage: "arrow.down.circle")
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                        Button { openURL(ipaURL) } label: { Label(L("下载 IPA"), systemImage: "arrow.down.circle") }
+                            .buttonStyle(.borderedProminent).controlSize(.small)
                     }
-
-                    Button {
-                        openURL(release.htmlURL)
-                    } label: {
-                        Label(String(localized: "版本详情", bundle: appLocalizationBundle), systemImage: "safari")
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
+                    Button { openURL(release.htmlURL) } label: { Label(L("版本详情"), systemImage: "safari") }
+                        .buttonStyle(.bordered).controlSize(.small)
                 }
             }
-            .padding(16)
-            .nativeControlSurface(cornerRadius: 14)
+            .padding(16).nativeControlSurface(cornerRadius: 14)
         }
     }
 }

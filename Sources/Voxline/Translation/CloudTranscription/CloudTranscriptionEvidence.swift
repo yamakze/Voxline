@@ -24,4 +24,14 @@ enum CloudTranscriptionEvidence {
         try TranscriptionEvidenceCodec.encode(evidence).write(to: url, options: .atomic)
         return url
     }
+
+    static func fail(error: Error, evidence: inout TranscriptionEvidence, directory: URL, reason: String? = nil) -> TranscriptionFailure {
+        evidence.outcome = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled ? .cancelled : .failed
+        evidence.failureReason = reason ?? error.localizedDescription
+        do {
+            return TranscriptionFailure(cause: error, evidence: evidence, evidenceURL: try write(evidence, to: directory))
+        } catch let storageError {
+            return TranscriptionFailure(cause: error, evidence: evidence, evidenceURL: nil, storageError: storageError.localizedDescription)
+        }
+    }
 }

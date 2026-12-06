@@ -29,286 +29,123 @@ public struct TaskConflictResolutionSheet: View {
         #endif
     }
 
-    private var isTaskBusy: Bool {
-        library.protectedTaskID == taskID
-    }
+    private var isTaskBusy: Bool { library.protectedTaskID == taskID }
 
     public var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.orange.opacity(0.14))
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.orange)
-                }
-                .frame(width: 26, height: 26)
+        ModalSheetScaffold(
+            title: L("解决版本冲突"),
+            subtitle: L("未选版本另存副本。"),
+            icon: "exclamationmark.triangle.fill",
+            width: 560,
+            minHeight: 480
+        ) {
+            VStack(spacing: 0) {
+                if let error = errorMessage { InlineBanner(error, tone: .error).padding(.horizontal, 16).padding(.top, 8) }
+                if let notice = noticeMessage { InlineBanner(notice, tone: .accent, icon: "checkmark.circle.fill").padding(.horizontal, 16).padding(.top, 8) }
+                if isTaskBusy { InlineBanner(L("任务正在处理中，暂时无法替换版本。"), tone: .warning, icon: "lock.fill").padding(.horizontal, 16).padding(.top, 8) }
 
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(String(localized: "解决版本冲突", bundle: appLocalizationBundle))
-                        .font(.system(size: 14, weight: .semibold))
-                    Text(String(localized: "未选版本另存副本。", bundle: appLocalizationBundle))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if versions.isEmpty && errorMessage == nil {
+                            ProgressView(L("正在读取冲突版本…")).frame(maxWidth: .infinity).padding(.vertical, 40)
+                        } else {
+                            ForEach(versions) { versionCard($0) }
+                        }
+                    }
+                    .padding(20)
                 }
-                Spacer()
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
-            #if os(macOS)
-            .background {
-                Color(nsColor: .windowBackgroundColor).opacity(0.7)
-                    .background(.regularMaterial)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1)
-            }
+        } footerLeading: {
+            #if os(iOS)
+            Button(L("关闭")) { dismiss() }.disabled(isResolving)
             #else
-            .background(.regularMaterial)
+            if let draft = draftTask {
+                Button(L("草稿另存为副本")) { saveRecoveryCopy(draft) }.buttonStyle(.bordered).disabled(isResolving)
+            }
             #endif
-
-            if let error = errorMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .background(Color.red.opacity(0.08))
-            }
-
-            if let notice = noticeMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "checkmark.circle.fill")
-                        .foregroundStyle(.green)
-                    Text(notice)
-                        .font(.caption)
-                        .foregroundStyle(.green)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .background(Color.green.opacity(0.08))
-            }
-
-            if isTaskBusy {
-                HStack(spacing: 8) {
-                    Image(systemName: "lock.fill")
-                        .foregroundStyle(.orange)
-                    Text(String(localized: "任务正在处理中，暂时无法替换版本。", bundle: appLocalizationBundle))
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                    Spacer()
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 8)
-                .background(Color.orange.opacity(0.08))
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if versions.isEmpty && errorMessage == nil {
-                        ProgressView(String(localized: "正在读取冲突版本…", bundle: appLocalizationBundle))
-                            .frame(maxWidth: .infinity, alignment: .center)
-                            .padding(.vertical, 40)
-                    } else {
-                        ForEach(versions) { version in
-                            versionCard(version)
-                        }
-                    }
-                }
-                .padding(20)
-            }
-
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 12) {
-                    if let draft = draftTask {
-                        Button(String(localized: "草稿另存为副本", bundle: appLocalizationBundle)) {
-                            saveRecoveryCopy(draft)
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.regular)
-                        .disabled(isResolving)
-                    }
-
-                    Spacer()
-
-                    Button(String(localized: "关闭", bundle: appLocalizationBundle)) { dismiss() }
-                        .keyboardShortcut(.cancelAction)
-                        .disabled(isResolving)
-
-                    Button(String(localized: "保留选定版本", bundle: appLocalizationBundle)) {
-                        keepSelectedVersion()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(isResolving || isTaskBusy || selectedVersionID == nil)
-                }
-
-                VStack(spacing: 8) {
-                    Button(String(localized: "保留选定版本", bundle: appLocalizationBundle)) {
-                        keepSelectedVersion()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .keyboardShortcut(.defaultAction)
-                    .frame(maxWidth: .infinity)
-                    .disabled(isResolving || isTaskBusy || selectedVersionID == nil)
-
-                    HStack(spacing: 12) {
-                        if let draft = draftTask {
-                            Button(String(localized: "草稿另存为副本", bundle: appLocalizationBundle)) {
-                                saveRecoveryCopy(draft)
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.regular)
-                            .disabled(isResolving)
-                        }
-
-                        Spacer()
-
-                        Button(String(localized: "关闭", bundle: appLocalizationBundle)) { dismiss() }
-                            .keyboardShortcut(.cancelAction)
-                            .disabled(isResolving)
-                    }
-                }
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 12)
+        } footerTrailing: {
             #if os(macOS)
-            .background {
-                Color(nsColor: .windowBackgroundColor).opacity(0.7)
-                    .background(.regularMaterial)
-            }
-            .overlay(alignment: .top) {
-                Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1)
-            }
+            Button(L("关闭")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(isResolving)
             #else
-            .background(.regularMaterial)
+            if let draft = draftTask {
+                Button(L("存副本")) { saveRecoveryCopy(draft) }.disabled(isResolving)
+            }
             #endif
+            Button(L("保留选定版本"), action: keepSelectedVersion)
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                .disabled(isResolving || isTaskBusy || selectedVersionID == nil)
         }
-        #if os(macOS)
-        .frame(minWidth: 540, minHeight: 480)
-        #endif
-        .task {
-            await loadVersions()
-        }
+        .task { await loadVersions() }
     }
 
     private func versionCard(_ version: SharedTaskDocuments.Version) -> some View {
         let isSelected = selectedVersionID == version.id
         let isExpanded = expandedVersionID == version.id
+        let titleText: String = switch version.origin {
+        case .localRecovery: L("本地未上传版本")
+        case .shared: L("云端当前版本")
+        case .conflict: L("云端冲突版本")
+        }
+        let badgeText: String = switch version.origin {
+        case .localRecovery: L("本地")
+        case .shared: L("云端")
+        case .conflict: L("冲突副本")
+        }
+        let badgeColor: Color = version.origin == .conflict ? .orange : .blue
+        let cuesCount = version.task.items.reduce(0) { $0 + $1.cues.count }
 
-        return VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                Button {
-                    selectedVersionID = version.id
-                } label: {
-                    Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                        .font(.title3)
-                        .foregroundStyle(isSelected ? Color.voxlineAccent : Color.secondary)
+        return HStack(alignment: .top, spacing: 12) {
+            Button { selectedVersionID = version.id } label: {
+                Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
+                    .font(.title3).foregroundStyle(isSelected ? Color.voxlineAccent : Color.secondary)
+            }
+            .buttonStyle(.plain).padding(.top, 2)
+
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 8) {
+                    Text(titleText).font(.headline)
+                    Text(badgeText)
+                        .font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(badgeColor.opacity(0.12), in: .capsule).foregroundStyle(badgeColor)
+                    Spacer()
+                    if let modified = version.modifiedAt {
+                        Text(modified.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)
+                    }
                 }
-                .buttonStyle(.plain)
-                .padding(.top, 2)
+                if let device = version.deviceName {
+                    Text(L("保存设备：\(device)")).font(.caption).foregroundStyle(.secondary)
+                }
+                Text(L("标题：\(version.task.title)") + " • " + L("\(version.task.items.count) 个媒体") + " • " + L("\(cuesCount) 句字幕"))
+                    .font(.caption2).foregroundStyle(.secondary)
 
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(version.origin == .localRecovery ? String(localized: "本地未上传版本", bundle: appLocalizationBundle) :
-                            version.origin == .shared ? String(localized: "云端当前版本", bundle: appLocalizationBundle) : String(localized: "云端冲突版本", bundle: appLocalizationBundle))
-                            .font(.headline)
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { expandedVersionID = isExpanded ? nil : version.id }
+                } label: {
+                    Label(isExpanded ? L("收起媒体详情") : L("预览包含的媒体与字幕"), systemImage: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption).foregroundStyle(Color.voxlineAccent)
+                }
+                .buttonStyle(.plain).padding(.top, 2)
 
-                        if version.origin != .conflict {
-                            Text(version.origin == .localRecovery ? String(localized: "本地", bundle: appLocalizationBundle) : String(localized: "云端", bundle: appLocalizationBundle))
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.blue.opacity(0.12), in: .capsule)
-                                .foregroundStyle(.blue)
-                        } else {
-                            Text(String(localized: "冲突副本", bundle: appLocalizationBundle))
-                                .font(.caption2.bold())
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Color.orange.opacity(0.12), in: .capsule)
-                                .foregroundStyle(.orange)
-                        }
-
-                        Spacer()
-
-                        if let modified = version.modifiedAt {
-                            Text(modified.formatted(date: .abbreviated, time: .standard))
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-
-                    if let device = version.deviceName {
-                        Text(String(localized: "保存设备：\(device)", bundle: appLocalizationBundle))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    HStack(spacing: 12) {
-                        Text(String(localized: "标题：\(version.task.title)", bundle: appLocalizationBundle))
-                        Text("•")
-                        Text(String(localized: "\(version.task.items.count) 个媒体", bundle: appLocalizationBundle))
-                        Text("•")
-                        let cuesCount = version.task.items.reduce(0) { $0 + $1.cues.count }
-                        Text(String(localized: "\(cuesCount) 句字幕", bundle: appLocalizationBundle))
-                    }
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                    Button {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            expandedVersionID = isExpanded ? nil : version.id
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                                .font(.caption2.bold())
-                            Text(isExpanded ? String(localized: "收起媒体详情", bundle: appLocalizationBundle) : String(localized: "预览包含的媒体与字幕", bundle: appLocalizationBundle))
-                                .font(.caption)
-                        }
-                        .foregroundStyle(Color.voxlineAccent)
-                    }
-                    .buttonStyle(.plain)
-                    .padding(.top, 2)
-
-                    if isExpanded {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(version.task.items) { item in
-                                HStack {
-                                    Image(systemName: item.kind == .video ? "film" : "waveform")
-                                        .font(.caption2)
-                                    Text(item.title)
-                                        .font(.caption)
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text(String(localized: "\(item.cues.count) 句", bundle: appLocalizationBundle))
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 6))
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 6) {
+                        ForEach(version.task.items) { item in
+                            HStack {
+                                Image(systemName: item.kind == .video ? "film" : "waveform").font(.caption2)
+                                Text(item.title).font(.caption).lineLimit(1)
+                                Spacer()
+                                Text(L("\(item.cues.count) 句")).font(.caption2).foregroundStyle(.secondary)
                             }
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 6))
                         }
-                        .padding(.top, 4)
                     }
+                    .padding(.top, 4)
                 }
             }
         }
         .padding(14)
         .nativeControlSurface()
-        .overlay(
-            RoundedRectangle(cornerRadius: 12)
-                .stroke(isSelected ? Color.voxlineAccent : Color.clear, lineWidth: 2)
-        )
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(isSelected ? Color.voxlineAccent : .clear, lineWidth: 2))
     }
 
     private func loadVersions() async {
@@ -320,17 +157,12 @@ public struct TaskConflictResolutionSheet: View {
             if selectedVersionID == nil {
                 selectedVersionID = versions.first(where: { $0.origin == .localRecovery })?.id ?? versions.first?.id
             }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
+        } catch { errorMessage = error.localizedDescription }
     }
 
     private func keepSelectedVersion() {
         guard let versionID = selectedVersionID else { return }
-        guard !isTaskBusy else {
-            errorMessage = String(localized: "任务正在执行，无法替换版本。", bundle: appLocalizationBundle)
-            return
-        }
+        guard !isTaskBusy else { errorMessage = L("任务正在执行，无法替换版本。"); return }
         isResolving = true
         errorMessage = nil
         Task {
@@ -339,18 +171,16 @@ public struct TaskConflictResolutionSheet: View {
                 try await library.keepConflictVersionAsync(versionID, taskID: taskID)
                 onResolved?()
                 dismiss()
-            } catch {
-                errorMessage = error.localizedDescription
-            }
+            } catch { errorMessage = error.localizedDescription }
         }
     }
 
     private func saveRecoveryCopy(_ draft: ProcessingTask) {
         do {
             let copy = try library.saveRecoveryCopy(draft)
-            noticeMessage = String(localized: "已将草稿另存为独立副本：“\(copy.title)”", bundle: appLocalizationBundle)
+            noticeMessage = L("已将草稿另存为独立副本：“\(copy.title)”")
         } catch {
-            errorMessage = String(localized: "另存副本失败：\(error.localizedDescription)", bundle: appLocalizationBundle)
+            errorMessage = L("另存副本失败：\(error.localizedDescription)")
         }
     }
 }

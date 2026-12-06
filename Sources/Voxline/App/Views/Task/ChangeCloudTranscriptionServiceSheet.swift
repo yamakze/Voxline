@@ -18,128 +18,78 @@ public struct ChangeCloudTranscriptionServiceSheet: View {
         self.onCommit = onCommit
     }
 
-    private var currentTranscription: TranscriptionSettings {
-        task.parameters.transcription
-    }
-
-    private var currentCloud: CloudTranscriptionConfiguration? {
-        currentTranscription.cloud
-    }
-
-    private var isTaskRunning: Bool {
-        task.items.contains(where: { if case .running = $0.status { true } else { false } })
-    }
-
-    private var selectedService: CloudTranscriptionServiceConfig? {
-        selectedServiceID.flatMap { id in store.services.first(where: { $0.id == id }) }
-    }
+    private var currentTranscription: TranscriptionSettings { task.parameters.transcription }
+    private var currentCloud: CloudTranscriptionConfiguration? { currentTranscription.cloud }
+    private var isTaskRunning: Bool { task.items.contains { if case .running = $0.status { true } else { false } } }
+    private var selectedService: CloudTranscriptionServiceConfig? { selectedServiceID.flatMap { id in store.services.first { $0.id == id } } }
 
     public var body: some View {
         NavigationStack {
             Form {
                 if isTaskRunning {
                     Section {
-                        Text(String(localized: "任务正在处理中，不可更换转写服务。请先等待当前操作结束或取消处理。", bundle: appLocalizationBundle))
-                            .font(.callout)
-                            .foregroundStyle(.orange)
+                        Text(L("任务正在处理中，不可更换转写服务。请先等待当前操作结束或取消处理。")).font(.callout).foregroundStyle(.orange)
                     }
                 }
-
-                Section(String(localized: "当前转写配置", bundle: appLocalizationBundle)) {
+                Section(L("当前转写配置")) {
                     if let currentCloud {
-                        let currentServiceName = store.services.first(where: { $0.id == currentCloud.serviceID })?.name ?? String(localized: "未在本机配置的服务", bundle: appLocalizationBundle)
-                        LabeledContent(String(localized: "当前服务", bundle: appLocalizationBundle), value: currentServiceName)
-                        LabeledContent(String(localized: "转写模型", bundle: appLocalizationBundle), value: currentTranscription.modelID)
-                        LabeledContent(String(localized: "API 地址", bundle: appLocalizationBundle), value: currentCloud.baseURL.absoluteString)
+                        let name = store.services.first { $0.id == currentCloud.serviceID }?.name ?? L("未在本机配置的服务")
+                        LabeledContent(L("当前服务"), value: name)
+                        LabeledContent(L("转写模型"), value: currentTranscription.modelID)
+                        LabeledContent(L("API 地址"), value: currentCloud.baseURL.absoluteString)
                     } else {
-                        LabeledContent(String(localized: "当前转写", bundle: appLocalizationBundle), value: String(localized: "本地 WhisperKit", bundle: appLocalizationBundle))
+                        LabeledContent(L("当前转写"), value: L("本地 WhisperKit"))
                     }
-                    LabeledContent(String(localized: "语言识别", bundle: appLocalizationBundle), value: currentTranscription.languageMode == .specified ? (currentTranscription.languageCode ?? String(localized: "未指定", bundle: appLocalizationBundle)) : String(localized: "自动识别", bundle: appLocalizationBundle))
+                    LabeledContent(L("语言识别"), value: currentTranscription.languageMode == .specified ? (currentTranscription.languageCode ?? L("未指定")) : L("自动识别"))
                 }
-
-                Section(String(localized: "目标转写服务", bundle: appLocalizationBundle)) {
+                Section(L("目标转写服务")) {
                     if store.services.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text(String(localized: "本机尚未配置任何云端转写服务。", bundle: appLocalizationBundle))
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            Button(String(localized: "配置转写服务…", bundle: appLocalizationBundle)) {
-                                showManageServices = true
-                            }
-                            .buttonStyle(.bordered)
+                            Text(L("本机尚未配置任何云端转写服务。")).font(.callout).foregroundStyle(.secondary)
+                            Button(L("配置转写服务…")) { showManageServices = true }.buttonStyle(.bordered)
                         }
                     } else {
-                        Picker(String(localized: "选择新服务", bundle: appLocalizationBundle), selection: $selectedServiceID) {
-                            Text(String(localized: "请选择服务", bundle: appLocalizationBundle)).tag(nil as UUID?)
-                            ForEach(store.services) { service in
-                                Text(service.name).tag(Optional(service.id))
-                            }
+                        Picker(L("选择新服务"), selection: $selectedServiceID) {
+                            Text(L("请选择服务")).tag(nil as UUID?)
+                            ForEach(store.services) { Text($0.name).tag(Optional($0.id)) }
                         }
-
                         if let service = selectedService {
-                            LabeledContent(String(localized: "模型", bundle: appLocalizationBundle), value: service.modelID)
-                            LabeledContent(String(localized: "API 地址", bundle: appLocalizationBundle), value: service.baseURL.absoluteString)
-
-                            if service.id == currentCloud?.serviceID {
-                                Text(String(localized: "所选服务与当前已绑定的服务相同。", bundle: appLocalizationBundle))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Text(String(localized: "更换后将保留已有转写成果与人工校对，后续未转写的音频将使用新配置。", bundle: appLocalizationBundle))
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                            LabeledContent(L("模型"), value: service.modelID)
+                            LabeledContent(L("API 地址"), value: service.baseURL.absoluteString)
+                            Text(service.id == currentCloud?.serviceID
+                                 ? L("所选服务与当前已绑定的服务相同。")
+                                 : L("更换后将保留已有转写成果与人工校对，后续未转写的音频将使用新配置。"))
+                                .font(.caption).foregroundStyle(.secondary)
                         }
-
-                        Button(String(localized: "管理转写服务…", bundle: appLocalizationBundle)) {
-                            showManageServices = true
-                        }
-                        .font(.caption)
+                        Button(L("管理转写服务…")) { showManageServices = true }.font(.caption)
                     }
                 }
-
-                if let errorMessage {
-                    Section {
-                        Text(errorMessage)
-                            .font(.callout)
-                            .foregroundStyle(.red)
-                    }
-                }
+                if let errorMessage { Section { Text(errorMessage).font(.callout).foregroundStyle(.red) } }
             }
             .formStyle(.grouped)
-            .navigationTitle(String(localized: "更换转写服务", bundle: appLocalizationBundle))
+            .navigationTitle(L("更换转写服务"))
             #if os(macOS)
             .frame(minWidth: 460, minHeight: 380)
             #endif
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "取消", bundle: appLocalizationBundle)) { dismiss() }
-                        .disabled(isSaving)
-                }
+                ToolbarItem(placement: .cancellationAction) { Button(L("取消")) { dismiss() }.disabled(isSaving) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(String(localized: "确认更换", bundle: appLocalizationBundle)) {
-                        applyChange()
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(isSaving || isTaskRunning || selectedServiceID == nil)
+                    Button(L("确认更换"), action: applyChange)
+                        .buttonStyle(.borderedProminent).disabled(isSaving || isTaskRunning || selectedServiceID == nil)
                 }
             }
-            .sheet(isPresented: $showManageServices) {
-                CloudTranscriptionServicesSettingsView(referencedSettings: currentTranscription)
-            }
+            .sheet(isPresented: $showManageServices) { CloudTranscriptionServicesSettingsView(referencedSettings: currentTranscription) }
         }
     }
 
     private func applyChange() {
         guard let service = selectedService else { return }
-        isSaving = true
-        errorMessage = nil
+        isSaving = true; errorMessage = nil
         do {
             var updated = task
             let languageCode = currentTranscription.languageMode == .specified ? currentTranscription.languageCode : nil
-            let newSettings = try service.settings(languageCode: languageCode)
             var parameters = updated.parameters
-            parameters.transcription = newSettings
+            parameters.transcription = try service.settings(languageCode: languageCode)
             try updated.updateParameters(parameters)
             try onCommit(updated)
             isSaving = false

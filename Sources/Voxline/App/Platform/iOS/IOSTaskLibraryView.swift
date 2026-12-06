@@ -20,64 +20,33 @@ struct IOSTaskLibraryView: View {
     var body: some View {
         NavigationStack(path: $navigationPath) {
             Group {
-                if library.storage.entries.isEmpty {
-                    emptyStateView
-                } else {
-                    taskList
-                }
+                if library.storage.entries.isEmpty { emptyStateView } else { taskList }
             }
-            .navigationTitle(String(localized: "任务", bundle: appLocalizationBundle))
+            .navigationTitle(L("任务"))
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: UUID.self) { taskID in
-                IOSTaskDetailView(library: library, taskID: taskID)
-            }
+            .navigationDestination(for: UUID.self) { IOSTaskDetailView(library: library, taskID: $0) }
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Menu {
-                        Button {
-                            newTaskDraft = ProcessingTask()
-                        } label: {
-                            Label(String(localized: "新建任务", bundle: appLocalizationBundle), systemImage: "plus")
-                        }
-
-                        Button {
-                            importing = true
-                        } label: {
-                            Label(String(localized: "导入任务文件…", bundle: appLocalizationBundle), systemImage: "square.and.arrow.down")
-                        }
+                        Button { newTaskDraft = ProcessingTask() } label: { Label(L("新建任务"), systemImage: "plus") }
+                        Button { importing = true } label: { Label(L("导入任务文件…"), systemImage: "square.and.arrow.down") }
                     } label: {
-                        Image(systemName: "plus.circle.fill")
-                            .font(.title3)
-                            .foregroundStyle(Color.voxlineAccent)
+                        Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Color.voxlineAccent)
                     }
                     .menuIndicator(.hidden)
                 }
             }
             .sheet(item: $newTaskDraft) { draft in
-                TaskConfigurationView(
-                    task: Binding(
-                        get: { newTaskDraft ?? draft },
-                        set: { newTaskDraft = $0 }
-                    ),
-                    onCommit: { prepared in
-                        try library.save(prepared)
-                        let newID = prepared.id
-                        newTaskDraft = nil
-                        navigationPath.append(newID)
-                    }
-                )
+                TaskConfigurationView(task: Binding(get: { newTaskDraft ?? draft }, set: { newTaskDraft = $0 })) { prepared in
+                    try library.save(prepared)
+                    newTaskDraft = nil
+                    navigationPath.append(prepared.id)
+                }
             }
-            .sheet(item: $sharingFile) { file in
-                ShareActivitySheet(activityItems: [file.url], retainedFile: file)
-            }
-            .sheet(isPresented: Binding(
-                get: { conflictResolutionTaskID != nil },
-                set: { if !$0 { conflictResolutionTaskID = nil } }
-            )) {
+            .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
+            .sheet(isPresented: Binding(get: { conflictResolutionTaskID != nil }, set: { if !$0 { conflictResolutionTaskID = nil } })) {
                 if let taskID = conflictResolutionTaskID {
-                    TaskConflictResolutionSheet(taskID: taskID) {
-                        syncSettings.refresh()
-                    }
+                    TaskConflictResolutionSheet(taskID: taskID) { syncSettings.refresh() }
                 }
             }
             .fileImporter(isPresented: $importing, allowedContentTypes: [.voxlineTask, .json]) { result in
@@ -86,21 +55,13 @@ struct IOSTaskLibraryView: View {
                 case .failure(let error): library.errorMessage = error.localizedDescription
                 }
             }
-            .alert(String(localized: "读取失败", bundle: appLocalizationBundle), isPresented: Binding(
-                get: { library.errorMessage != nil }, set: { if !$0 { library.errorMessage = nil } })) {
-                Button(String(localized: "好", bundle: appLocalizationBundle)) { library.errorMessage = nil }
-            } message: {
-                Text(library.errorMessage ?? "")
-            }
+            .errorAlert(L("读取失败"), message: Binding(get: { library.errorMessage }, set: { library.errorMessage = $0 }))
             .task { await library.load() }
             .onDisappear { fileOperation?.cancel() }
-            .onChange(of: scenePhase) { _, phase in
-                library.handleScenePhaseChange(to: phase)
-            }
+            .onChange(of: scenePhase) { _, phase in library.handleScenePhaseChange(to: phase) }
             .onOpenURL { importTask($0) }
-            .confirmationDialog(String(localized: "删除任务？", bundle: appLocalizationBundle), isPresented: Binding(
-                get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } }), titleVisibility: .visible) {
-                Button(String(localized: "删除", bundle: appLocalizationBundle), role: .destructive) {
+            .confirmationDialog(L("删除任务？"), isPresented: Binding(get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } }), titleVisibility: .visible) {
+                Button(L("删除"), role: .destructive) {
                     guard let task = deletingTask else { return }
                     deletingTask = nil
                     Task {
@@ -110,47 +71,26 @@ struct IOSTaskLibraryView: View {
                         } catch { library.errorMessage = error.localizedDescription }
                     }
                 }
-                Button(String(localized: "取消", bundle: appLocalizationBundle), role: .cancel) { deletingTask = nil }
-            } message: {
-                Text(String(localized: "将删除设备上的任务及其字幕，源媒体文件不受影响。", bundle: appLocalizationBundle))
-            }
-            .alert(String(localized: "覆盖同名任务？", bundle: appLocalizationBundle), isPresented: Binding(
-                get: { replacement != nil }, set: { if !$0 { replacement = nil } })) {
-                Button(String(localized: "取消", bundle: appLocalizationBundle), role: .cancel) { replacement = nil }
-                Button(String(localized: "覆盖", bundle: appLocalizationBundle), role: .destructive) {
-                    do {
-                        if let replacement { try library.save(replacement) }
-                        replacement = nil
-                    } catch { library.errorMessage = error.localizedDescription }
+                Button(L("取消"), role: .cancel) { deletingTask = nil }
+            } message: { Text(L("将删除设备上的任务及其字幕，源媒体文件不受影响。")) }
+            .alert(L("覆盖同名任务？"), isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } })) {
+                Button(L("取消"), role: .cancel) { replacement = nil }
+                Button(L("覆盖"), role: .destructive) {
+                    do { if let replacement { try library.save(replacement) }; replacement = nil }
+                    catch { library.errorMessage = error.localizedDescription }
                 }
-            } message: {
-                Text(String(localized: "已存在同 ID 任务，覆盖将替换已有校对成果。", bundle: appLocalizationBundle))
-            }
+            } message: { Text(L("已存在同 ID 任务，覆盖将替换已有校对成果。")) }
         }
     }
 
     private var emptyStateView: some View {
         ContentUnavailableView {
-            Label(String(localized: "暂无任务", bundle: appLocalizationBundle), systemImage: "waveform.badge.magnifyingglass")
+            Label(L("暂无任务"), systemImage: "waveform.badge.magnifyingglass")
         } actions: {
             HStack(spacing: 14) {
-                Button {
-                    newTaskDraft = ProcessingTask()
-                } label: {
-                    Label(String(localized: "新建任务", bundle: appLocalizationBundle), systemImage: "plus")
-                        .font(.headline)
-                        .padding(.horizontal, 6)
-                }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
-
-                Button {
-                    importing = true
-                } label: {
-                    Label(String(localized: "导入任务", bundle: appLocalizationBundle), systemImage: "square.and.arrow.down")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
+                Button { newTaskDraft = ProcessingTask() } label: { Label(L("新建任务"), systemImage: "plus").font(.headline).padding(.horizontal, 6) }
+                    .buttonStyle(.borderedProminent)
+                Button { importing = true } label: { Label(L("导入任务"), systemImage: "square.and.arrow.down") }.buttonStyle(.bordered)
             }
             .padding(.top, 4)
         }
@@ -162,89 +102,42 @@ struct IOSTaskLibraryView: View {
             ForEach(library.storage.entries) { entry in
                 let fileState = entry.url.flatMap { fileStates[$0.standardizedFileURL] }
                 let isPlaceholder = entry.task == nil || fileState == .notDownloaded
-
                 if let task = entry.task, !isPlaceholder {
-                    Button { navigationPath.append(task.id) } label: {
-                        taskRow(task, fileState: fileState)
-                    }
-                    .buttonStyle(.plain)
-                    .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
-                    .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                        Button(role: .destructive) {
-                            deletingTask = task
-                        } label: {
-                            Label(String(localized: "删除", bundle: appLocalizationBundle), systemImage: "trash")
-                        }
-                        .disabled(library.queue.taskID == task.id)
-
-                        Button {
-                            shareTask(task)
-                        } label: {
-                            Label(String(localized: "分享", bundle: appLocalizationBundle), systemImage: "square.and.arrow.up")
-                        }
-                        .tint(.blue)
-
-                        if fileState == .conflict {
-                            Button {
-                                conflictResolutionTaskID = task.id
-                            } label: {
-                                Label(String(localized: "解决冲突", bundle: appLocalizationBundle), systemImage: "exclamationmark.triangle")
+                    Button { navigationPath.append(task.id) } label: { taskRow(task, fileState: fileState) }
+                        .buttonStyle(.plain)
+                        .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(L("删除"), systemImage: "trash", role: .destructive) { deletingTask = task }.disabled(library.queue.taskID == task.id)
+                            Button(L("分享"), systemImage: "square.and.arrow.up") { shareTask(task) }.tint(.blue)
+                            if fileState == .conflict {
+                                Button(L("解决冲突"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = task.id }.tint(.orange)
                             }
-                            .tint(.orange)
                         }
-                    }
-                    .contextMenu {
-                        if fileState == .conflict {
-                            Button {
-                                conflictResolutionTaskID = task.id
-                            } label: {
-                                Label(String(localized: "解决版本冲突…", bundle: appLocalizationBundle), systemImage: "exclamationmark.triangle")
+                        .contextMenu {
+                            if fileState == .conflict {
+                                Button(L("解决版本冲突…"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = task.id }
+                                Divider()
                             }
+                            Button(L("分享任务文件 (.voxline)"), systemImage: "square.and.arrow.up") { shareTask(task) }
                             Divider()
+                            Button(L("删除任务"), systemImage: "trash", role: .destructive) { deletingTask = task }.disabled(library.queue.taskID == task.id)
                         }
-
-                        Button {
-                            shareTask(task)
-                        } label: {
-                            Label(String(localized: "分享任务文件 (.voxline)", bundle: appLocalizationBundle), systemImage: "square.and.arrow.up")
-                        }
-
-                        Divider()
-
-                        Button(role: .destructive) {
-                            deletingTask = task
-                        } label: {
-                            Label(String(localized: "删除任务", bundle: appLocalizationBundle), systemImage: "trash")
-                        }
-                        .disabled(library.queue.taskID == task.id)
-                    }
                 } else {
                     placeholderEntryRow(entry: entry, fileState: fileState)
                         .contextMenu {
                             if fileState == .conflict {
-                                Button {
-                                    conflictResolutionTaskID = entry.taskID
-                                } label: {
-                                    Label(String(localized: "解决版本冲突…", bundle: appLocalizationBundle), systemImage: "exclamationmark.triangle")
-                                }
+                                Button(L("解决版本冲突…"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = entry.taskID }
                                 Divider()
                             }
                             if let url = entry.url {
-                                Button {
-                                    downloadPlaceholder(url: url)
-                                } label: {
-                                    Label(String(localized: "从云端下载", bundle: appLocalizationBundle), systemImage: "arrow.down.circle")
-                                }
+                                Button(L("从云端下载"), systemImage: "arrow.down.circle") { downloadPlaceholder(url: url) }
                             }
                         }
                 }
             }
             .onMove { source, destination in
-                do {
-                    try library.moveTasks(fromOffsets: source, toOffset: destination)
-                } catch {
-                    library.errorMessage = error.localizedDescription
-                }
+                do { try library.moveTasks(fromOffsets: source, toOffset: destination) }
+                catch { library.errorMessage = error.localizedDescription }
             }
         }
         .listStyle(.insetGrouped)
@@ -253,86 +146,47 @@ struct IOSTaskLibraryView: View {
 
     private func placeholderEntryRow(entry: TaskLibrary.Entry, fileState: TaskSyncCoordinator.FileState?) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "icloud.and.arrow.down")
-                .font(.title3)
-                .foregroundStyle(.secondary)
-                .frame(width: 32, height: 32)
-                .background(Color.secondary.opacity(0.12), in: Circle())
-
+            Image(systemName: "icloud.and.arrow.down").font(.title3).foregroundStyle(.secondary)
+                .frame(width: 32, height: 32).background(Color.secondary.opacity(0.12), in: Circle())
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(entry.title)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(1)
-                    if let fileState {
-                        SyncFileStatusBadge(state: fileState)
-                    }
+                    Text(entry.title).font(.headline).lineLimit(1)
+                    if let fileState { SyncFileStatusBadge(state: fileState) }
                 }
-
-                Text(String(localized: "云端任务尚未下载完整内容与字幕。", bundle: appLocalizationBundle))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-
-                if let problem = entry.error {
-                    Text(problem)
-                        .font(.caption2)
-                        .foregroundStyle(.red)
-                }
+                Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary)
+                if let problem = entry.error { Text(problem).font(.caption2).foregroundStyle(.red) }
             }
-
             Spacer()
-
             if fileState == .conflict {
-                Button(String(localized: "解决冲突", bundle: appLocalizationBundle)) {
-                    conflictResolutionTaskID = entry.taskID
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                Button(L("解决冲突")) { conflictResolutionTaskID = entry.taskID }.buttonStyle(.bordered).controlSize(.small)
             } else if let url = entry.url {
-                Button(String(localized: "下载", bundle: appLocalizationBundle), systemImage: "arrow.down.circle") {
-                    downloadPlaceholder(url: url)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
+                Button(L("下载"), systemImage: "arrow.down.circle") { downloadPlaceholder(url: url) }.buttonStyle(.bordered).controlSize(.small)
             }
         }
         .padding(.vertical, 4)
     }
 
-    private func downloadPlaceholder(url: URL) {
-        do {
-            try syncSettings.requestDownload(url)
-        } catch {
-            library.errorMessage = String(localized: "请求下载失败：\(error.localizedDescription)", bundle: appLocalizationBundle)
-        }
-    }
-
     private func taskRow(_ task: ProcessingTask, fileState: TaskSyncCoordinator.FileState?) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
-                Text(task.title)
-                    .font(.body.weight(.semibold))
-                    .lineLimit(2)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text(task.title).font(.body.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
-                    Text(String(localized: "\(task.items.count) 媒体", bundle: appLocalizationBundle))
-                    if case .running = task.status {
-                        Text("·")
-                        Text(String(localized: "\(task.completedCount) 完成", bundle: appLocalizationBundle))
-                    } else if let started = task.startedAt {
-                        Text("·")
-                        Text(started.formatted(.dateTime.month(.abbreviated).day()))
-                    }
+                    Text(L("\(task.items.count) 媒体"))
+                    if case .running = task.status { Text("·"); Text(L("\(task.completedCount) 完成")) }
+                    else if let started = task.startedAt { Text("·"); Text(started.formatted(.dateTime.month(.abbreviated).day())) }
                 }
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let fileState { SyncFileStatusBadge(state: fileState) }
-            TaskStatusBadge(status: task.status)
+            StatusSignal(taskStatus: task.status)
         }
         .contentShape(Rectangle())
+    }
+
+    private func downloadPlaceholder(url: URL) {
+        do { try syncSettings.requestDownload(url) }
+        catch { library.errorMessage = L("请求下载失败：\(error.localizedDescription)") }
     }
 
     private func importTask(_ url: URL) {
@@ -341,8 +195,7 @@ struct IOSTaskLibraryView: View {
             do {
                 let task = try await library.readImportedTask(from: url)
                 try Task.checkCancellation()
-                if library.task(task.id) != nil { replacement = task }
-                else { try library.save(task) }
+                if library.task(task.id) != nil { replacement = task } else { try library.save(task) }
             } catch is CancellationError { return }
             catch { library.errorMessage = error.localizedDescription }
         }
@@ -383,166 +236,95 @@ private struct IOSTaskDetailView: View {
                 if fileState == .conflict {
                     Section {
                         HStack(spacing: 12) {
-                            Label(String(localized: "此任务存在云端冲突版本", bundle: appLocalizationBundle), systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                            Label(L("此任务存在云端冲突版本"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                             Spacer()
-                            Button(String(localized: "解决冲突…", bundle: appLocalizationBundle)) {
-                                showConflictSheet = true
-                            }
-                            .buttonStyle(.borderless)
-                            .disabled(library.queue.taskID == taskID)
+                            Button(L("解决冲突…")) { showConflictSheet = true }.buttonStyle(.borderless).disabled(library.queue.taskID == taskID)
                         }
                         .font(.subheadline)
                     }
                 }
-
-                if let error = library.queue.errorMessage(for: taskID) {
-                    Section { TaskFailureDisclosure(message: error, tint: .red) }
-                }
+                if let error = library.queue.errorMessage(for: taskID) { Section { TaskFailureDisclosure(message: error, tint: .red) } }
 
                 Section {
                     if task.items.isEmpty {
-                        ContentUnavailableView(String(localized: "暂无媒体", bundle: appLocalizationBundle), systemImage: "film.stack")
+                        ContentUnavailableView(L("暂无媒体"), systemImage: "film.stack")
                     } else {
                         ForEach(task.items) { item in
                             IOSTaskMediaRow(library: library, taskID: taskID, item: item,
-                                hasTranslation: task.parameters.translation != nil,
-                                provider: task.parameters.transcription.provider,
-                                onOpen: { selectedMediaID = item.id },
-                                onError: { errorMessage = $0 })
-                            .contextMenu {
-                                if item.status.isRetryable && item.canResumeProcessing {
-                                    Button(item.status.isTranslationPaused ? String(localized: "继续翻译", bundle: appLocalizationBundle) : String(localized: "重试", bundle: appLocalizationBundle), systemImage: "arrow.clockwise") {
-                                        handleRetryItem(item: item, in: task)
+                                            hasTranslation: task.parameters.translation != nil,
+                                            provider: task.parameters.transcription.provider,
+                                            onOpen: { selectedMediaID = item.id }, onError: { errorMessage = $0 })
+                                .contextMenu {
+                                    if item.status.isRetryable && item.canResumeProcessing {
+                                        Button(item.status.isTranslationPaused ? L("继续翻译") : L("重试"), systemImage: "arrow.clockwise") {
+                                            do { try library.queue.start(taskID: task.id, mediaID: item.id) }
+                                            catch { errorMessage = error.localizedDescription }
+                                        }
+                                        .disabled(library.queue.taskID != nil)
                                     }
-                                    .disabled(library.queue.taskID != nil)
-                                }
-                                if library.queue.taskID == task.id, library.queue.isScheduled(mediaID: item.id) {
-                                    Button(String(localized: "取消此媒体", bundle: appLocalizationBundle), systemImage: "stop.circle") {
-                                        do { try library.queue.cancel(mediaID: item.id) }
-                                        catch { errorMessage = error.localizedDescription }
+                                    if library.queue.taskID == task.id, library.queue.isScheduled(mediaID: item.id) {
+                                        Button(L("取消此媒体"), systemImage: "stop.circle") {
+                                            do { try library.queue.cancel(mediaID: item.id) }
+                                            catch { errorMessage = error.localizedDescription }
+                                        }
+                                        .disabled(library.queue.isCancelling && library.queue.mediaID == item.id)
                                     }
-                                    .disabled(library.queue.isCancelling && library.queue.mediaID == item.id)
                                 }
-                            }
                         }
                     }
                 } header: {
                     HStack(spacing: 8) {
-                        Text(String(localized: "\(task.items.count) 媒体", bundle: appLocalizationBundle))
-                        if case .running = task.status {
-                            Text("·")
-                            Text(String(localized: "\(task.completedCount) 完成", bundle: appLocalizationBundle))
-                        }
+                        Text(L("\(task.items.count) 媒体"))
+                        if case .running = task.status { Text("·"); Text(L("\(task.completedCount) 完成")) }
                         Spacer()
                         if let state = fileState { SyncFileStatusBadge(state: state) }
                     }
                     .textCase(nil)
                 }
             }
-            .listStyle(.insetGrouped)
-            .contentMargins(.top, 12, for: .scrollContent)
-            .navigationTitle(task.title)
-            .navigationBarTitleDisplayMode(.inline)
+            .listStyle(.insetGrouped).contentMargins(.top, 12, for: .scrollContent)
+            .navigationTitle(task.title).navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if library.queue.taskID == taskID {
-                        Button(String(localized: "取消处理", bundle: appLocalizationBundle), systemImage: "stop.fill") {
-                            do { try library.queue.cancel() }
-                            catch { errorMessage = error.localizedDescription }
+                        Button(L("取消处理"), systemImage: "stop.fill") {
+                            do { try library.queue.cancel() } catch { errorMessage = error.localizedDescription }
                         }
                         .disabled(library.queue.isCancelling)
                     } else if task.items.contains(where: \.canResumeProcessing) {
-                        Button(task.startedAt == nil ? String(localized: "开始处理任务", bundle: appLocalizationBundle) : String(localized: "继续未完成处理", bundle: appLocalizationBundle), systemImage: "play.fill") {
-                            handleStartTask(task: task)
+                        Button(task.startedAt == nil ? L("开始处理任务") : L("继续未完成处理"), systemImage: "play.fill") {
+                            do { try library.queue.start(taskID: taskID) } catch { errorMessage = error.localizedDescription }
                         }
                         .disabled(library.queue.taskID != nil)
                     }
-
                     Menu {
-                        Button {
-                            shareTask(task)
-                        } label: {
-                            Label(String(localized: "分享任务文件 (.voxline)", bundle: appLocalizationBundle), systemImage: "square.and.arrow.up")
-                        }
-
+                        Button(L("分享任务文件 (.voxline)"), systemImage: "square.and.arrow.up") { shareTask(task) }
                         Divider()
-
                         if task.startedAt == nil {
-                            Button {
-                                configuringTask = true
-                            } label: {
-                                Label(String(localized: "媒体管理与准备…", bundle: appLocalizationBundle), systemImage: "film")
-                            }
-                            .disabled(library.queue.taskID == taskID)
+                            Button(L("媒体管理与准备…"), systemImage: "film") { configuringTask = true }.disabled(library.queue.taskID == taskID)
                         }
-
-                        Button {
-                            configuringTask = true
-                        } label: {
-                            Label(String(localized: "调整参数…", bundle: appLocalizationBundle), systemImage: "slider.horizontal.3")
-                        }
-                        .disabled(library.queue.taskID == taskID)
-
+                        Button(L("调整参数…"), systemImage: "slider.horizontal.3") { configuringTask = true }.disabled(library.queue.taskID == taskID)
                         if task.parameters.transcription.provider == .openAICompatible {
-                            Button {
-                                changingCloudService = true
-                            } label: {
-                                Label(String(localized: "更换转写服务…", bundle: appLocalizationBundle), systemImage: "arrow.triangle.2.circlepath")
-                            }
-                            .disabled(library.queue.taskID == taskID)
+                            Button(L("更换转写服务…"), systemImage: "arrow.triangle.2.circlepath") { changingCloudService = true }.disabled(library.queue.taskID == taskID)
                         }
-                    } label: {
-                        Image(systemName: "ellipsis.circle")
-                    }
-                    .menuIndicator(.hidden)
+                    } label: { Image(systemName: "ellipsis.circle") }
+                        .menuIndicator(.hidden)
                 }
             }
-            .navigationDestination(item: $selectedMediaID) { mediaID in
-                IOSMediaDetailView(library: library, taskID: taskID, mediaID: mediaID)
-            }
-            .sheet(item: $sharingFile) { file in
-                ShareActivitySheet(activityItems: [file.url], retainedFile: file)
-            }
-            .sheet(isPresented: $changingCloudService) {
-                ChangeCloudTranscriptionServiceSheet(task: task) { updated in
-                    try library.save(updated)
-                }
-            }
+            .navigationDestination(item: $selectedMediaID) { IOSMediaDetailView(library: library, taskID: taskID, mediaID: $0) }
+            .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
+            .sheet(isPresented: $changingCloudService) { ChangeCloudTranscriptionServiceSheet(task: task) { try library.save($0) } }
             .sheet(isPresented: $configuringTask) {
-                TaskConfigurationView(
-                    task: Binding(
-                        get: { library.task(taskID) ?? task },
-                        set: { _ in }
-                    ),
-                    onCommit: { updated in
-                        try library.save(updated)
-                    }
-                )
+                TaskConfigurationView(task: Binding(get: { library.task(taskID) ?? task }, set: { _ in })) { try library.save($0) }
             }
             .sheet(isPresented: $showConflictSheet) {
-                TaskConflictResolutionSheet(taskID: taskID, draftTask: task) {
-                    syncSettings.refresh()
-                }
+                TaskConflictResolutionSheet(taskID: taskID, draftTask: task) { syncSettings.refresh() }
             }
-            .alert(String(localized: "操作异常", bundle: appLocalizationBundle), isPresented: Binding(
-                get: { errorMessage != nil }, set: { if !$0 { errorMessage = nil } })) {
-                Button(String(localized: "好", bundle: appLocalizationBundle)) { errorMessage = nil }
-            } message: { Text(errorMessage ?? "") }
+            .errorAlert(L("操作异常"), message: $errorMessage)
             .onDisappear { fileOperation?.cancel() }
         } else {
-            ContentUnavailableView(String(localized: "任务不存在", bundle: appLocalizationBundle), systemImage: "tray")
+            ContentUnavailableView(L("任务不存在"), systemImage: "tray")
         }
-    }
-
-    private func handleStartTask(task: ProcessingTask) {
-        do { try library.queue.start(taskID: taskID) }
-        catch { errorMessage = error.localizedDescription }
-    }
-
-    private func handleRetryItem(item: TaskMediaItem, in task: ProcessingTask) {
-        do { try library.queue.start(taskID: task.id, mediaID: item.id) }
-        catch { errorMessage = error.localizedDescription }
     }
 
     private func shareTask(_ task: ProcessingTask) {
@@ -573,84 +355,41 @@ private struct IOSTaskMediaRow: View {
             HStack(spacing: 8) {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
-                        Image(systemName: item.kind == .video ? "film" : "waveform")
-                            .font(.body)
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
+                        Image(systemName: item.kind == .video ? "film" : "waveform").font(.body).foregroundStyle(.secondary).frame(width: 20)
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(item.title)
-                                .font(.body.weight(.semibold))
-                                .lineLimit(2)
-                                .fixedSize(horizontal: false, vertical: true)
+                            Text(item.title).font(.body.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                             if let media = item.media {
-                                Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             } else {
-                                Text(String(localized: "未关联媒体", bundle: appLocalizationBundle))
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
+                                Text(L("未关联媒体")).font(.caption).foregroundStyle(.red)
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         StatusSignal(mediaStatus: item.status)
                     }
-                    .contentShape(Rectangle())
-                    .frame(minHeight: 44)
+                    .contentShape(Rectangle()).frame(minHeight: 44)
                 }
-                .buttonStyle(.plain)
-                .accessibilityHint(String(localized: "进入校对", bundle: appLocalizationBundle))
+                .buttonStyle(.plain).accessibilityHint(L("进入校对"))
 
                 if item.status.isRetryable && item.canResumeProcessing {
-                    Button {
-                        do { try library.queue.start(taskID: taskID, mediaID: item.id) }
-                        catch { onError(error.localizedDescription) }
-                    } label: {
-                        Label(item.status.isTranslationPaused ? String(localized: "继续翻译", bundle: appLocalizationBundle) : String(localized: "重试", bundle: appLocalizationBundle), systemImage: "arrow.clockwise")
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                    iconAction(label: item.status.isTranslationPaused ? L("继续翻译") : L("重试"), systemImage: "arrow.clockwise",
+                               disabled: library.queue.taskID != nil) {
+                        do { try library.queue.start(taskID: taskID, mediaID: item.id) } catch { onError(error.localizedDescription) }
                     }
-                    .buttonStyle(.borderless)
-                    .disabled(library.queue.taskID != nil)
                 }
                 if library.queue.taskID == taskID, library.queue.isScheduled(mediaID: item.id) {
-                    Button {
-                        do { try library.queue.cancel(mediaID: item.id) }
-                        catch { onError(error.localizedDescription) }
-                    } label: {
-                        Label(String(localized: "取消此媒体", bundle: appLocalizationBundle), systemImage: "xmark")
-                            .labelStyle(.iconOnly)
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                    iconAction(label: L("取消此媒体"), systemImage: "xmark",
+                               disabled: library.queue.isCancelling && library.queue.mediaID == item.id) {
+                        do { try library.queue.cancel(mediaID: item.id) } catch { onError(error.localizedDescription) }
                     }
-                    .buttonStyle(.borderless)
-                    .disabled(library.queue.isCancelling && library.queue.mediaID == item.id)
                 }
-
-                Button {
-                    showingDetails = true
-                } label: {
-                    Label(String(localized: "媒体详情", bundle: appLocalizationBundle), systemImage: "ellipsis")
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
+                iconAction(label: L("媒体详情"), systemImage: "ellipsis", disabled: false) { showingDetails = true }
             }
 
             if library.queue.taskID == taskID, library.queue.mediaID == item.id {
-                TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: library.queue)
-                    .padding(.leading, 32)
+                TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: library.queue).padding(.leading, 32)
             }
-
-            switch item.status {
-            case .translationPaused(let reason):
-                TaskFailureDisclosure(message: String(localized: "翻译暂停：\(reason)", bundle: appLocalizationBundle), tint: .orange)
-            case .failed(let reason):
-                TaskFailureDisclosure(message: reason, tint: .red)
-            default: EmptyView()
-            }
+            MediaFailureDisclosure(status: item.status)
         }
         .padding(.vertical, 4)
         .sheet(isPresented: $showingDetails) {
@@ -659,43 +398,27 @@ private struct IOSTaskMediaRow: View {
                     Section {
                         Text(item.title).textSelection(.enabled)
                         if let media = item.media {
-                            LabeledContent(String(localized: "时长", bundle: appLocalizationBundle), value: TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
-                            LabeledContent(String(localized: "音轨", bundle: appLocalizationBundle), value: String(media.audioTrackID))
+                            LabeledContent(L("时长"), value: TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
+                            LabeledContent(L("音轨"), value: String(media.audioTrackID))
                         }
-                        LabeledContent(String(localized: "字幕", bundle: appLocalizationBundle), value: item.cues.count.formatted())
+                        LabeledContent(L("字幕"), value: item.cues.count.formatted())
                     }
-                    Section(String(localized: "处理阶段", bundle: appLocalizationBundle)) {
-                        if item.importedSubtitleOrigin != nil {
-                            LabeledContent(String(localized: "导入原文", bundle: appLocalizationBundle)) {
-                                StatusSignal(kind: StatusSignalKind(stepState: .completed))
-                            }
-                        } else {
-                            LabeledContent(String(localized: "提取音频", bundle: appLocalizationBundle)) {
-                                StatusSignal(kind: StatusSignalKind(stepState: item.extractionState))
-                            }
-                            LabeledContent(provider == .whisperKit ? String(localized: "本地转写", bundle: appLocalizationBundle) : String(localized: "云端转写", bundle: appLocalizationBundle)) {
-                                StatusSignal(kind: StatusSignalKind(stepState: item.transcriptionState))
-                            }
-                        }
-                        if hasTranslation {
-                            LabeledContent(String(localized: "字幕翻译", bundle: appLocalizationBundle)) {
-                                StatusSignal(kind: StatusSignalKind(stepState: item.translationState))
-                            }
-                        }
+                    Section(L("处理阶段")) {
+                        MediaProcessingStagesRows(item: item, hasTranslation: hasTranslation, provider: provider)
                     }
                 }
-                .navigationTitle(String(localized: "媒体详情", bundle: appLocalizationBundle))
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button(String(localized: "完成", bundle: appLocalizationBundle)) { showingDetails = false }
-                    }
-                }
+                .navigationTitle(L("媒体详情")).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成")) { showingDetails = false } } }
             }
-            .presentationDetents([.large])
-            .presentationDragIndicator(.visible)
+            .presentationDetents([.large]).presentationDragIndicator(.visible)
         }
     }
-}
 
+    private func iconAction(label: String, systemImage: String, disabled: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(label, systemImage: systemImage).labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless).disabled(disabled)
+    }
+}
 #endif

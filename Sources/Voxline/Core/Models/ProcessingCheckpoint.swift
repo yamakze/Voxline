@@ -261,11 +261,20 @@ public extension TaskMediaItem {
         self = updated
     }
 
-    mutating func beginTranscriptionChunk(_ chunkID: UUID, at position: Int? = nil) throws -> UUID {
-        var record = try requiredCheckpoint()
+    private func validatedChunkIndex(_ chunkID: UUID, in record: MediaProcessingCheckpoint, at position: Int?) throws -> Int {
         guard let media, record.media.matchesContent(of: media) else { throw CheckpointError.incompatibleContext }
         guard let index = position ?? record.chunks.firstIndex(where: { $0.id == chunkID }),
               record.chunks.indices.contains(index), record.chunks[index].id == chunkID else { throw CheckpointError.unknownWork }
+        return index
+    }
+
+    private func inputsMatchCurrentCues(_ inputs: [TranslationBatchInput], using workIndex: TranslationCheckpointIndex) -> Bool {
+        inputs.allSatisfy { input in workIndex.cuePosition(input.cueID, in: cues).map { input.matches(cues[$0]) } == true }
+    }
+
+    mutating func beginTranscriptionChunk(_ chunkID: UUID, at position: Int? = nil) throws -> UUID {
+        var record = try requiredCheckpoint()
+        let index = try validatedChunkIndex(chunkID, in: record, at: position)
         guard !record.chunks[index].isCompleted else { throw CheckpointError.alreadyCommitted }
         guard !record.chunks.contains(where: { if case .running = $0.state { true } else { false } }) else { throw CheckpointError.workRunning }
         let sourceID = UUID()
@@ -277,9 +286,7 @@ public extension TaskMediaItem {
 
     mutating func commitTranscriptionChunk(_ chunkID: UUID, result: SubtitleSegmentationResult, at position: Int? = nil) throws {
         var record = try requiredCheckpoint()
-        guard let media, record.media.matchesContent(of: media) else { throw CheckpointError.incompatibleContext }
-        guard let index = position ?? record.chunks.firstIndex(where: { $0.id == chunkID }),
-              record.chunks.indices.contains(index), record.chunks[index].id == chunkID else { throw CheckpointError.unknownWork }
+        let index = try validatedChunkIndex(chunkID, in: record, at: position)
         if case .completed(let committed) = record.chunks[index].state {
             guard committed.sourceID == result.sourceID else { throw CheckpointError.alreadyCommitted }
             return
@@ -309,9 +316,7 @@ public extension TaskMediaItem {
     mutating func recordTranscriptionFailure(_ chunkID: UUID, sourceID: UUID, reason: String,
                                             evidence: TranscriptionEvidence?, at position: Int? = nil) throws {
         var record = try requiredCheckpoint()
-        guard let media, record.media.matchesContent(of: media) else { throw CheckpointError.incompatibleContext }
-        guard let index = position ?? record.chunks.firstIndex(where: { $0.id == chunkID }),
-              record.chunks.indices.contains(index), record.chunks[index].id == chunkID else { throw CheckpointError.unknownWork }
+        let index = try validatedChunkIndex(chunkID, in: record, at: position)
         guard record.chunks[index].state == .running(sourceID: sourceID) else { throw CheckpointError.staleResult }
         guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CheckpointError.invalidRecord }
         if let evidence { try record.validateEvidence(evidence, range: record.chunks[index].range) }
@@ -325,9 +330,7 @@ public extension TaskMediaItem {
     mutating func recordTranscriptionCancellation(_ chunkID: UUID, sourceID: UUID,
                                                  evidence: TranscriptionEvidence? = nil, at position: Int? = nil) throws {
         var record = try requiredCheckpoint()
-        guard let media, record.media.matchesContent(of: media) else { throw CheckpointError.incompatibleContext }
-        guard let index = position ?? record.chunks.firstIndex(where: { $0.id == chunkID }),
-              record.chunks.indices.contains(index), record.chunks[index].id == chunkID else { throw CheckpointError.unknownWork }
+        let index = try validatedChunkIndex(chunkID, in: record, at: position)
         guard record.chunks[index].state == .running(sourceID: sourceID) else { throw CheckpointError.staleResult }
         if let evidence {
             try record.validateEvidence(evidence, range: record.chunks[index].range)
@@ -382,9 +385,7 @@ public extension TaskMediaItem {
         let batch = record.translationBatches[index]
         guard batch.state == .running else { throw CheckpointError.staleResult }
         guard batch.inputs.count > 1 else { throw CheckpointError.invalidTranslationResult }
-        guard batch.inputs.allSatisfy({ input in
-            workIndex.cuePosition(input.cueID, in: cues).map { input.matches(cues[$0]) } == true
-        }) else { throw CheckpointError.editedCue }
+        guard inputsMatchCurrentCues(batch.inputs, using: workIndex) else { throw CheckpointError.editedCue }
         let middle = batch.inputs.count / 2
         let children = [
             TranslationBatchCheckpoint(id: UUID(), inputs: Array(batch.inputs[..<middle]), state: .pending),
@@ -402,9 +403,7 @@ public extension TaskMediaItem {
         guard let index = workIndex.batchPosition(batchID, in: record.translationBatches) else { throw CheckpointError.unknownWork }
         guard !record.translationBatches[index].isCompleted else { throw CheckpointError.alreadyCommitted }
         guard !record.translationBatches.contains(where: { $0.state == .running }) else { throw CheckpointError.workRunning }
-        guard record.translationBatches[index].inputs.allSatisfy({ input in
-            workIndex.cuePosition(input.cueID, in: cues).map { input.matches(cues[$0]) } == true
-        }) else { throw CheckpointError.editedCue }
+        guard inputsMatchCurrentCues(record.translationBatches[index].inputs, using: workIndex) else { throw CheckpointError.editedCue }
         record.translationBatches[index].state = .running
         checkpoint = record
         status = .running(stage: .translation)
@@ -421,9 +420,7 @@ public extension TaskMediaItem {
         if batch.isCompleted { return }
         guard batch.state == .running else { throw CheckpointError.staleResult }
         try record.validateOutputs(outputs, inputs: batch.inputs)
-        guard batch.inputs.allSatisfy({ input in
-            workIndex.cuePosition(input.cueID, in: cues).map { input.matches(cues[$0]) } == true
-        }) else { throw CheckpointError.editedCue }
+        guard inputsMatchCurrentCues(batch.inputs, using: workIndex) else { throw CheckpointError.editedCue }
         var updated = self
         for output in outputs {
             guard let cueIndex = workIndex.cuePosition(output.cueID, in: cues) else { throw CheckpointError.unknownWork }
@@ -471,9 +468,7 @@ public extension TaskMediaItem {
             switch batch.state {
             case .pending, .running: pending = true
             case .failed, .cancelled, .interrupted:
-                guard batch.inputs.allSatisfy({ input in
-                    workIndex.cuePosition(input.cueID, in: cues).map { input.matches(cues[$0]) } == true
-                }) else { continue }
+                guard inputsMatchCurrentCues(batch.inputs, using: workIndex) else { continue }
                 switch batch.state {
                 case .failed(let reason): if failure == nil { failure = reason }
                 case .cancelled: cancelled = true

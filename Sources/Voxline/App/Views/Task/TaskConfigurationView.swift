@@ -1,9 +1,9 @@
-import VoxlineTranslation
-import VoxlineWhisperKit
 import SwiftUI
 import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
+import VoxlineTranslation
+import VoxlineWhisperKit
 
 public struct TaskConfigurationView: View {
     @Binding var task: ProcessingTask
@@ -12,7 +12,6 @@ public struct TaskConfigurationView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showAdvancedTranslationOptions = false
-
     @State private var dropTask: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
     @State private var showMediaImporter = false
@@ -37,72 +36,87 @@ public struct TaskConfigurationView: View {
         _session = State(initialValue: TaskConfigurationSession(task: task.wrappedValue))
     }
 
+    private var sheetTitle: String { session.originalTask.items.isEmpty ? L("新建任务") : L("任务准备") }
+    private var saveDisabled: Bool { session.isInspecting || session.isSaving || session.preflightBlockReason != nil }
+    private var validMediaCount: Int { session.existingItems.count + session.candidates.filter { $0.error == nil }.count }
+
     public var body: some View {
-        Group {
+        ModalSheetScaffold(title: sheetTitle, icon: "film.stack", width: 900, minHeight: 600, maxHeight: 720) {
+            VStack(spacing: 0) {
+                if let errorMessage = session.errorMessage {
+                    InlineBanner(errorMessage, tone: .error, icon: "exclamationmark.circle")
+                        .padding(.horizontal, 16).padding(.vertical, 6)
+                }
+                #if os(macOS)
+                HSplitView {
+                    fcpMediaImportPane.frame(minWidth: 420, idealWidth: 460)
+                    pagesParametersPane.frame(minWidth: 380, idealWidth: 420)
+                }
+                #else
+                if horizontalSizeClass == .regular {
+                    HStack(spacing: 0) {
+                        fcpMediaImportPane.frame(minWidth: 320, maxWidth: .infinity)
+                        Divider()
+                        pagesParametersPane.frame(minWidth: 360, maxWidth: .infinity)
+                    }
+                } else {
+                    let totalCount = session.existingItems.count + session.candidates.count
+                    Picker("", selection: $iosActiveTab) {
+                        Text(L("媒体 (\(totalCount))")).tag(0)
+                        Text(L("参数")).tag(1)
+                    }
+                    .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
+                    Divider()
+                    if iosActiveTab == 0 { fcpMediaImportPane } else { pagesParametersPane }
+                }
+                #endif
+            }
+        } footerLeading: {
             #if os(macOS)
-            macosBody
+            if let blockReason = session.preflightBlockReason {
+                Label(blockReason, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+            } else {
+                Text(L("共 \(validMediaCount) 个媒体文件")).font(.caption).foregroundStyle(.secondary)
+            }
             #else
-            iosBody
+            Button(L("取消")) { cancelAndDismiss() }.disabled(session.isSaving)
+            #endif
+        } footerTrailing: {
+            #if os(macOS)
+            Button(L("取消")) { cancelAndDismiss() }.keyboardShortcut(.cancelAction).disabled(session.isSaving)
+            Button(session.originalTask.startedAt == nil ? L("保存草稿") : L("保存参数")) { saveTask = Task { await commitTask() } }
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(saveDisabled)
+            #else
+            Button(session.originalTask.startedAt == nil ? L("保存任务") : L("保存参数")) { saveTask = Task { await commitTask() } }
+                .bold().disabled(saveDisabled)
             #endif
         }
         .sheet(isPresented: $showModelManager) {
-            NavigationStack {
-                ModelManagementView()
-                    .navigationTitle(String(localized: "模型管理", bundle: appLocalizationBundle))
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(String(localized: "完成", bundle: appLocalizationBundle)) { showModelManager = false }
-                        }
-                    }
-            }
+            settingsSheet(title: L("模型管理"), onDone: { showModelManager = false }) { ModelManagementView() }
         }
         .sheet(isPresented: $showTranslationSettings) {
-            NavigationStack {
-                TranslationServicesSettingsView()
-                    .navigationTitle(String(localized: "翻译服务", bundle: appLocalizationBundle))
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(String(localized: "完成", bundle: appLocalizationBundle)) {
-                                showTranslationSettings = false
-                                if session.selectedServiceID == nil, let first = serviceStore.services.first {
-                                    session.selectedServiceID = first.id
-                                }
-                            }
-                        }
-                    }
-            }
+            settingsSheet(title: L("翻译服务")) {
+                showTranslationSettings = false
+                if session.selectedServiceID == nil { session.selectedServiceID = serviceStore.services.first?.id }
+            } content: { TranslationServicesSettingsView() }
         }
         .sheet(isPresented: $showCloudTranscriptionSettings) {
-            NavigationStack {
-                CloudTranscriptionServicesSettingsView(referencedSettings: session.originalTask.parameters.transcription)
-                    .navigationTitle(String(localized: "云端转写服务", bundle: appLocalizationBundle))
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(String(localized: "完成", bundle: appLocalizationBundle)) {
-                                showCloudTranscriptionSettings = false
-                                if session.selectedCloudServiceID == nil, let first = cloudStore.services.first {
-                                    session.selectedCloudServiceID = first.id
-                                }
-                            }
-                        }
-                    }
-            }
+            settingsSheet(title: L("云端转写服务")) {
+                showCloudTranscriptionSettings = false
+                if session.selectedCloudServiceID == nil { session.selectedCloudServiceID = cloudStore.services.first?.id }
+            } content: { CloudTranscriptionServicesSettingsView(referencedSettings: session.originalTask.parameters.transcription) }
         }
-
         .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: [
-            .mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video"),
-            .mpeg4Audio, .mp3, .wav
+            .mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video"), .mpeg4Audio, .mp3, .wav
         ], allowsMultipleSelection: true) { result in
             switch result {
             case .failure(let error): session.errorMessage = error.localizedDescription
-            case .success(let urls):
-                session.importMediaURLs(urls)
+            case .success(let urls): session.importMediaURLs(urls)
             }
         }
         .onChange(of: session.translates) { _, enabled in
             if enabled, session.selectedServiceID == nil, let first = serviceStore.services.first {
-                session.selectedServiceID = first.id
-                session.translationModel = first.modelID
+                session.selectedServiceID = first.id; session.translationModel = first.modelID
             }
         }
         .onChange(of: session.selectedServiceID) { _, id in
@@ -118,251 +132,85 @@ public struct TaskConfigurationView: View {
                 session.translationSystemPrompt = service.systemPrompt
             }
         }
-        .confirmationDialog(String(localized: "更换目标语言？", bundle: appLocalizationBundle), isPresented: $confirmTranslationReplacement, titleVisibility: .visible) {
-            Button(String(localized: "清除现有译文并保存", bundle: appLocalizationBundle), role: .destructive) {
-                saveTask = Task { await commitTask(discardingTranslations: true) }
+        .onChange(of: session.transcriptionProvider) { _, newProvider in
+            if newProvider == .openAICompatible, session.selectedCloudServiceID == nil {
+                session.selectedCloudServiceID = cloudStore.services.first?.id
             }
-            Button(String(localized: "取消", bundle: appLocalizationBundle), role: .cancel) {}
-        } message: {
-            Text(String(localized: "现有译文将清除。", bundle: appLocalizationBundle))
         }
-        .onDisappear {
-            dropTask?.cancel()
-            session.cancelImport()
-            session.releaseScopedResources()
-            saveTask?.cancel()
-        }
+        .confirmationDialog(L("更换目标语言？"), isPresented: $confirmTranslationReplacement, titleVisibility: .visible) {
+            Button(L("清除现有译文并保存"), role: .destructive) { saveTask = Task { await commitTask(discardingTranslations: true) } }
+            Button(L("取消"), role: .cancel) {}
+        } message: { Text(L("现有译文将清除。")) }
+        .onDisappear { dropTask?.cancel(); session.cancelImport(); session.releaseScopedResources(); saveTask?.cancel() }
         .onAppear {
-            if session.translates && session.selectedServiceID == nil {
-                session.selectedServiceID = serviceStore.services.first?.id
-            }
+            if session.translates && session.selectedServiceID == nil { session.selectedServiceID = serviceStore.services.first?.id }
             if session.transcriptionProvider == .openAICompatible && session.selectedCloudServiceID == nil {
                 session.selectedCloudServiceID = cloudStore.services.first?.id
             }
         }
-        .onChange(of: session.transcriptionProvider) { _, newProvider in
-            if newProvider == .openAICompatible {
-                if session.selectedCloudServiceID == nil {
-                    session.selectedCloudServiceID = cloudStore.services.first?.id
-                }
-            }
-        }
     }
 
-    #if os(macOS)
-    private var macosBody: some View {
-        VStack(spacing: 0) {
-            sheetHeaderBar
-            Divider()
-
-            if let errorMessage = session.errorMessage {
-                Text(errorMessage).font(.callout).foregroundStyle(.red)
-                    .textSelection(.enabled).padding(.horizontal, 20).padding(.vertical, 8)
-            }
-
-            HSplitView {
-                fcpMediaImportPane
-                    .frame(minWidth: 420, idealWidth: 460)
-
-                pagesParametersPane
-                    .frame(minWidth: 380, idealWidth: 420)
-            }
-
-            Divider()
-
-            bottomActionBar
-        }
-        .frame(minWidth: 840, idealWidth: 900, minHeight: 600, idealHeight: 650)
+    private func cancelAndDismiss() {
+        session.cancelImport(); saveTask?.cancel(); dismiss()
     }
-    #endif
 
-    #if os(iOS)
-    private var iosBody: some View {
+    private func settingsSheet<Content: View>(title: String, onDone: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if let errorMessage = session.errorMessage {
-                    HStack(spacing: 6) {
-                        Image(systemName: "exclamationmark.circle")
-                            .foregroundStyle(.red)
-                        Text(errorMessage)
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(Color.red.opacity(0.08))
-                }
-
-                if horizontalSizeClass == .regular {
-                    HStack(spacing: 0) {
-                        fcpMediaImportPane
-                            .frame(minWidth: 320, maxWidth: .infinity)
-                        Divider()
-                        pagesParametersPane
-                            .frame(minWidth: 360, maxWidth: .infinity)
-                    }
-                } else {
-                    VStack(spacing: 0) {
-                        let totalCount = session.existingItems.count + session.candidates.count
-                        Picker("", selection: $iosActiveTab) {
-                            Text(String(localized: "媒体 (\(totalCount))", bundle: appLocalizationBundle)).tag(0)
-                            Text(String(localized: "参数", bundle: appLocalizationBundle)).tag(1)
-                        }
-                        .pickerStyle(.segmented)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-
-                        Divider()
-
-                        if iosActiveTab == 0 {
-                            fcpMediaImportPane
-                        } else {
-                            pagesParametersPane
-                        }
-                    }
-                }
-            }
-            .navigationTitle(session.originalTask.items.isEmpty ? String(localized: "新建任务", bundle: appLocalizationBundle) : String(localized: "任务准备", bundle: appLocalizationBundle))
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button(String(localized: "取消", bundle: appLocalizationBundle)) {
-                        session.cancelImport()
-                        saveTask?.cancel()
-                        dismiss()
-                    }
-                    .disabled(session.isSaving)
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(session.originalTask.startedAt == nil ? String(localized: "保存任务", bundle: appLocalizationBundle) : String(localized: "保存参数", bundle: appLocalizationBundle)) {
-                        saveTask = Task { await commitTask() }
-                    }
-                    .bold()
-                    .disabled(session.isInspecting || session.isSaving || session.preflightBlockReason != nil)
-                }
-            }
-        }
-    }
-    #endif
-
-    // MARK: - Sheet Header Bar
-    #if os(macOS)
-    private var sheetHeaderBar: some View {
-        HStack(alignment: .center, spacing: 10) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.accentColor.opacity(0.12))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .strokeBorder(Color.accentColor.opacity(0.24), lineWidth: 0.8)
-                    )
-                Image(systemName: "film.stack")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(Color.accentColor)
-            }
-            .frame(width: 28, height: 28)
-
-            Text(session.originalTask.items.isEmpty ? String(localized: "新建任务", bundle: appLocalizationBundle) : String(localized: "任务准备", bundle: appLocalizationBundle))
-                .font(.system(size: 14, weight: .semibold))
-
-            Spacer()
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background {
-            Color(nsColor: .windowBackgroundColor).opacity(0.7)
-                .background(.regularMaterial)
-        }
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor).opacity(0.4))
-                .frame(height: 1)
+            content()
+                .navigationTitle(title)
+                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("完成"), action: onDone) } }
         }
     }
 
-    #endif
-
-    // MARK: - Left: Media Import & Tracks Panel
+    // MARK: - Media Import Pane
     private var fcpMediaImportPane: some View {
-        VStack(spacing: 0) {
-            // Pane Sub-header
+        let totalCount = session.existingItems.count + session.candidates.count
+        return VStack(spacing: 0) {
             HStack {
-                let totalCount = session.existingItems.count + session.candidates.count
-                Text(String(localized: "媒体列表", bundle: appLocalizationBundle))
-                    .font(.subheadline.bold())
-                if totalCount > 0 {
-                    Text("(\(totalCount))")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-
+                Text(L("媒体列表")).font(.subheadline.bold())
+                if totalCount > 0 { Text("(\(totalCount))").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
-
-                Button {
-                    showMediaImporter = true
-                } label: {
-                    Label(String(localized: "添加…", bundle: appLocalizationBundle), systemImage: "plus")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .disabled(session.isInspecting)
+                Button { showMediaImporter = true } label: { Label(L("添加…"), systemImage: "plus") }
+                    .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting)
             }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 10)
-            .background(Color.voxlineControlBackground)
-
+            .padding(.horizontal, 16).padding(.vertical, 10).background(Color.voxlineControlBackground)
             Divider()
 
-            // Media list
             ScrollView {
                 VStack(spacing: 10) {
-                    if session.existingItems.isEmpty && session.candidates.isEmpty {
-                        emptyMediaDropZone
-                    }
+                    if session.existingItems.isEmpty && session.candidates.isEmpty { emptyMediaDropZone }
 
-                    // Existing Items List
                     ForEach(Array(session.existingItems.enumerated()), id: \.element.id) { index, item in
                         HStack(spacing: 10) {
                             Image(systemName: item.kind == .video ? "film" : "waveform")
-                                .font(.title3)
-                                .foregroundStyle(item.kind == .video ? .blue : .purple)
-
+                                .font(.title3).foregroundStyle(item.kind == .video ? .blue : .purple)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(item.title).font(.system(size: 13, weight: .semibold))
-                                Text(item.media == nil ? String(localized: "未关联", bundle: appLocalizationBundle) : item.status.label)
-                                    .font(.caption2).foregroundStyle(.secondary)
+                                Text(item.media == nil ? L("未关联") : item.status.label).font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
-
-                            Button { session.existingItems.swapAt(index, index - 1) } label: { Image(systemName: "arrow.up") }
-                                .buttonStyle(.plain).disabled(index == 0)
-                            Button { session.existingItems.swapAt(index, index + 1) } label: { Image(systemName: "arrow.down") }
-                                .buttonStyle(.plain).disabled(index == session.existingItems.count - 1)
-                            Button { session.existingItems.remove(at: index) } label: { Image(systemName: "trash").foregroundStyle(.red) }
-                                .buttonStyle(.plain)
+                            reorderDeleteControls(
+                                canMoveUp: index > 0, canMoveDown: index < session.existingItems.count - 1,
+                                onUp: { session.existingItems.swapAt(index, index - 1) },
+                                onDown: { session.existingItems.swapAt(index, index + 1) },
+                                onDelete: { session.existingItems.remove(at: index) }
+                            )
                         }
-                        .padding(10)
-                        .background(Color.voxlineControlBackground, in: .rect(cornerRadius: 8))
+                        .padding(10).background(Color.voxlineControlBackground, in: .rect(cornerRadius: 8))
                     }
 
-                    // Newly selected session.candidates
                     ForEach(session.candidates) { cand in
-                        let index = session.candidates.firstIndex(where: { $0.id == cand.id }) ?? 0
+                        let index = session.candidates.firstIndex { $0.id == cand.id } ?? 0
                         candidateCard(index: index, candidate: Binding(
-                            get: { session.candidates.first(where: { $0.id == cand.id }) ?? cand },
-                            set: { updated in
-                                if let i = session.candidates.firstIndex(where: { $0.id == cand.id }) {
-                                    session.candidates[i] = updated
-                                }
-                            }
+                            get: { session.candidates.first { $0.id == cand.id } ?? cand },
+                            set: { updated in if let i = session.candidates.firstIndex(where: { $0.id == cand.id }) { session.candidates[i] = updated } }
                         ))
                     }
 
                     if session.isInspecting {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
-                            Text(String(localized: "正在读取轨道信息…", bundle: appLocalizationBundle)).font(.caption).foregroundStyle(.secondary)
+                            Text(L("正在读取轨道信息…")).font(.caption).foregroundStyle(.secondary)
                         }
                         .padding(.vertical, 8)
                     }
@@ -373,350 +221,122 @@ public struct TaskConfigurationView: View {
         .background(Color.voxlineWindowBackground)
     }
 
-    @ViewBuilder
+    private func reorderDeleteControls(canMoveUp: Bool, canMoveDown: Bool, onUp: @escaping () -> Void, onDown: @escaping () -> Void, onDelete: @escaping () -> Void) -> some View {
+        HStack(spacing: 8) {
+            Button(action: onUp) { Image(systemName: "arrow.up") }.buttonStyle(.plain).disabled(!canMoveUp)
+            Button(action: onDown) { Image(systemName: "arrow.down") }.buttonStyle(.plain).disabled(!canMoveDown)
+            Button(action: onDelete) { Image(systemName: "trash").foregroundStyle(.red) }.buttonStyle(.plain)
+        }
+    }
+
     private func candidateCard(index: Int, candidate: Binding<TaskConfigurationSession.ImportCandidate>) -> some View {
         let cand = candidate.wrappedValue
-        VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(cand.kind == .video ? Color.blue.opacity(0.12) : Color.purple.opacity(0.12))
-                        .frame(width: 40, height: 40)
-                    Image(systemName: cand.kind == .video ? "film" : "waveform")
-                        .font(.system(size: 18))
-                        .foregroundStyle(cand.kind == .video ? .blue : .purple)
-                }
-
+                IconBadge(systemName: cand.kind == .video ? "film" : "waveform", tint: cand.kind == .video ? .blue : .purple, size: 40, cornerRadius: 6)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(cand.url.lastPathComponent)
-                        .font(.system(size: 13, weight: .semibold))
-                        .lineLimit(1)
-
+                    Text(cand.url.lastPathComponent).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let inspection = cand.inspection {
                         HStack(spacing: 6) {
-                            Text(cand.kind == .video ? String(localized: "视频", bundle: appLocalizationBundle) : String(localized: "音频", bundle: appLocalizationBundle))
-                                .font(.system(size: 10, weight: .bold))
-                                .padding(.horizontal, 4).padding(.vertical, 1)
+                            Text(cand.kind == .video ? L("视频") : L("音频"))
+                                .font(.system(size: 10, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
                                 .background(Color.secondary.opacity(0.12), in: .capsule)
-                            let sec = Double(inspection.durationMilliseconds) / 1000.0
-                            Text(TimecodeFormatter.formatDuration(seconds: sec))
-                                .font(.caption2.monospacedDigit())
+                            Text(TimecodeFormatter.formatDuration(seconds: Double(inspection.durationMilliseconds) / 1000.0)).font(.caption2.monospacedDigit())
                             Text("•").foregroundStyle(.tertiary)
-                            let mb = Double(inspection.byteCount) / 1_048_576.0
-                            Text(String(format: "%.1f MB", mb))
+                            Text(String(format: "%.1f MB", Double(inspection.byteCount) / 1_048_576.0))
                         }
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.secondary)
                     } else if let error = cand.error {
                         Text(error).font(.caption2).foregroundStyle(.red)
                     } else {
-                        Text(String(localized: "解析中…", bundle: appLocalizationBundle)).font(.caption2).foregroundStyle(.secondary)
+                        Text(L("解析中…")).font(.caption2).foregroundStyle(.secondary)
                     }
                 }
-
                 Spacer()
-
-                Button {
-                    session.candidates.swapAt(index, index - 1)
-                } label: {
-                    Image(systemName: "arrow.up")
-                }
-                .buttonStyle(.plain)
-                .disabled(index == 0)
-
-                Button {
-                    session.candidates.swapAt(index, index + 1)
-                } label: {
-                    Image(systemName: "arrow.down")
-                }
-                .buttonStyle(.plain)
-                .disabled(index == session.candidates.count - 1)
-
-                Button {
-                    session.candidates.removeAll { $0.id == cand.id }
-                } label: {
-                    Image(systemName: "trash")
-                        .foregroundStyle(.red)
-                }
-                .buttonStyle(.plain)
+                reorderDeleteControls(
+                    canMoveUp: index > 0, canMoveDown: index < session.candidates.count - 1,
+                    onUp: { session.candidates.swapAt(index, index - 1) },
+                    onDown: { session.candidates.swapAt(index, index + 1) },
+                    onDelete: { session.candidates.removeAll { $0.id == cand.id } }
+                )
             }
-
             if let inspection = cand.inspection {
                 if inspection.audioTracks.count > 1 {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(String(localized: "选择转写音轨：", bundle: appLocalizationBundle))
-                            .font(.caption2.bold())
-                            .foregroundStyle(.secondary)
-
+                        Text(L("选择转写音轨：")).font(.caption2.bold()).foregroundStyle(.secondary)
                         ForEach(inspection.audioTracks) { track in
-                            let isSelected = (cand.trackID == track.id)
-                            Button {
-                                if track.isDecodable {
-                                    candidate.trackID.wrappedValue = track.id
-                                }
-                            } label: {
+                            let isSelected = cand.trackID == track.id
+                            Button { if track.isDecodable { candidate.trackID.wrappedValue = track.id } } label: {
                                 HStack(spacing: 6) {
                                     Image(systemName: isSelected ? "largecircle.fill.circle" : "circle")
-                                        .font(.caption)
-                                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-
-                                    Text(String(localized: "音轨 \(track.id)", bundle: appLocalizationBundle))
-                                        .font(.caption.monospacedDigit().bold())
-
-                                    Text(track.language ?? String(localized: "未知语言", bundle: appLocalizationBundle))
-                                        .font(.caption)
-
+                                        .font(.caption).foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                                    Text(L("音轨 \(track.id)")).font(.caption.monospacedDigit().bold())
+                                    Text(track.language ?? L("未知语言")).font(.caption)
                                     Spacer()
-
-                                    Text(track.isDecodable ? String(localized: "可解码", bundle: appLocalizationBundle) : String(localized: "无法解码", bundle: appLocalizationBundle))
-                                        .font(.caption2)
-                                        .foregroundStyle(track.isDecodable ? Color.secondary : .red)
+                                    Text(track.isDecodable ? L("可解码") : L("无法解码"))
+                                        .font(.caption2).foregroundStyle(track.isDecodable ? Color.secondary : .red)
                                 }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(isSelected ? Color.accentColor.opacity(0.1) : Color.clear, in: .rect(cornerRadius: 6))
+                                .padding(.horizontal, 8).padding(.vertical, 4)
+                                .background(isSelected ? Color.accentColor.opacity(0.1) : .clear, in: .rect(cornerRadius: 6))
                             }
-                            .buttonStyle(.plain)
-                            .disabled(!track.isDecodable)
+                            .buttonStyle(.plain).disabled(!track.isDecodable)
                         }
                     }
-                    .padding(8)
-                    .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 6))
+                    .padding(8).background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 6))
                 }
-
-                if cand.trackID == nil {
-                    Text(String(localized: "请选择转写音轨", bundle: appLocalizationBundle))
-                        .font(.caption2)
-                        .foregroundStyle(.orange)
-                }
+                if cand.trackID == nil { Text(L("请选择转写音轨")).font(.caption2).foregroundStyle(.orange) }
             }
         }
-        .padding(10)
-        .background(Color.voxlineControlBackground, in: .rect(cornerRadius: 8))
+        .padding(10).background(Color.voxlineControlBackground, in: .rect(cornerRadius: 8))
     }
 
-    // MARK: - Right: Parameters Form
+    // MARK: - Parameters Form
     private var pagesParametersPane: some View {
         Form {
-            Section(String(localized: "基本信息", bundle: appLocalizationBundle)) {
-                TextField(String(localized: "任务名称", bundle: appLocalizationBundle), text: $session.draftTitle, prompt: Text(String(localized: "输入任务名称", bundle: appLocalizationBundle)))
+            Section(L("基本信息")) {
+                TextField(L("任务名称"), text: $session.draftTitle, prompt: Text(L("输入任务名称")))
             }
-
-            Section(String(localized: "语音转写", bundle: appLocalizationBundle)) {
+            Section(L("语音转写")) {
                 if !session.requiresSpeechRecognition {
-                    HStack(spacing: 8) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(.green)
-                        Text(String(localized: "原文字幕已就绪", bundle: appLocalizationBundle))
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.vertical, 4)
+                    Label(L("原文字幕已就绪"), systemImage: "checkmark.circle.fill")
+                        .font(.subheadline).foregroundStyle(.green, .secondary).padding(.vertical, 4)
                 } else {
-                    Picker(String(localized: "转写方式", bundle: appLocalizationBundle), selection: $session.transcriptionProvider) {
-                        Text(String(localized: "本地 WhisperKit", bundle: appLocalizationBundle)).tag(TranscriptionSettings.Provider.whisperKit)
-                        Text(String(localized: "云端 OpenAI 兼容", bundle: appLocalizationBundle)).tag(TranscriptionSettings.Provider.openAICompatible)
+                    Picker(L("转写方式"), selection: $session.transcriptionProvider) {
+                        Text(L("本地 WhisperKit")).tag(TranscriptionSettings.Provider.whisperKit)
+                        Text(L("云端 OpenAI 兼容")).tag(TranscriptionSettings.Provider.openAICompatible)
                     }
-
                     if session.transcriptionProvider == .whisperKit {
-                        Picker(String(localized: "转写模型", bundle: appLocalizationBundle), selection: $session.modelID) {
-                            if !ModelManager.availableModels.contains(where: { $0.id == session.modelID }) {
-                                Text(String(localized: "未收录：\(session.modelID)", bundle: appLocalizationBundle)).tag(session.modelID)
-                            }
-                            ForEach(ModelManager.availableModels) { model in
-                                Text(model.name).tag(model.id)
-                            }
-                        }
-
-                        HStack {
-                            let status = modelManager.status(for: session.modelID)
-                            HStack(spacing: 5) {
-                                switch status {
-                                case .ready:
-                                    Circle().fill(Color.green).frame(width: 7, height: 7)
-                                    Text(String(localized: "已就绪", bundle: appLocalizationBundle)).foregroundStyle(.green)
-                                case .downloading, .checking:
-                                    ProgressView().controlSize(.mini)
-                                    Text(String(localized: "下载中…", bundle: appLocalizationBundle)).foregroundStyle(.blue)
-                                case .notDownloaded, .cancelled:
-                                    Text(String(localized: "未下载", bundle: appLocalizationBundle)).foregroundStyle(.secondary)
-                                    Button(String(localized: "下载", bundle: appLocalizationBundle)) { modelManager.download(modelID: session.modelID) }
-                                        .buttonStyle(.borderless)
-                                case .failed, .corrupted:
-                                    Text(String(localized: "异常", bundle: appLocalizationBundle)).foregroundStyle(.red)
-                                case .cancelling:
-                                    ProgressView().controlSize(.mini)
-                                }
-                            }
-                            .font(.caption)
-
-                            Spacer()
-
-                            Button(String(localized: "管理模型", bundle: appLocalizationBundle)) {
-                                showModelManager = true
-                            }
-                            .buttonStyle(.borderless)
-                            .font(.caption)
-                        }
-
-                        Picker(String(localized: "原文语言", bundle: appLocalizationBundle), selection: $session.languageMode) {
-                            Text(String(localized: "自动识别", bundle: appLocalizationBundle)).tag(TranscriptionSettings.LanguageMode.automatic)
-                            Text(String(localized: "指定语言", bundle: appLocalizationBundle)).tag(TranscriptionSettings.LanguageMode.specified)
-                        }
-
-                        if session.languageMode == .specified {
-                            LanguagePicker(title: String(localized: "语言", bundle: appLocalizationBundle), selection: $session.languageCode, identifiers: WhisperKitLanguages.codes)
-                        }
+                        whisperKitParameters
                     } else {
-                        // 云端 OpenAI 兼容
-                        if cloudStore.services.isEmpty {
-                            HStack {
-                                Text(String(localized: "尚未配置云端转写服务", bundle: appLocalizationBundle))
-                                    .font(.caption).foregroundStyle(.orange)
-                                Spacer()
-                                Button(String(localized: "去配置…", bundle: appLocalizationBundle)) {
-                                    showCloudTranscriptionSettings = true
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
+                        cloudTranscriptionParameters
+                    }
+                    Picker(L("原文语言"), selection: $session.languageMode) {
+                        Text(L("自动识别")).tag(TranscriptionSettings.LanguageMode.automatic)
+                        Text(L("指定语言")).tag(TranscriptionSettings.LanguageMode.specified)
+                    }
+                    if session.languageMode == .specified {
+                        if session.transcriptionProvider == .whisperKit {
+                            LanguagePicker(title: L("语言"), selection: $session.languageCode, identifiers: WhisperKitLanguages.codes)
                         } else {
-                            Picker(String(localized: "转写服务", bundle: appLocalizationBundle), selection: $session.selectedCloudServiceID) {
-                                Text(String(localized: "请选择服务", bundle: appLocalizationBundle)).tag(nil as UUID?)
-                                ForEach(cloudStore.services) { service in
-                                    Text(service.name).tag(Optional(service.id))
-                                }
-                            }
-
-                            if let serviceID = session.selectedCloudServiceID, let service = cloudStore.services.first(where: { $0.id == serviceID }) {
-                                HStack {
-                                    Text(String(localized: "API 地址", bundle: appLocalizationBundle))
-                                    Spacer()
-                                    Text((session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
-                                          ? session.originalTask.parameters.transcription.cloud?.baseURL ?? service.baseURL : service.baseURL).absoluteString)
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
-                                }
-                                .font(.caption)
-                            }
-                        }
-
-                        HStack {
-                            Text(String(localized: "服务模型", bundle: appLocalizationBundle))
-                            Spacer()
-                            let serviceModel = session.selectedCloudServiceID != nil && session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
-                                ? session.originalTask.parameters.transcription.modelID
-                                : cloudStore.services.first(where: { $0.id == session.selectedCloudServiceID })?.modelID
-                            Text(serviceModel ?? String(localized: "未选择", bundle: appLocalizationBundle))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        Picker(String(localized: "原文语言", bundle: appLocalizationBundle), selection: $session.languageMode) {
-                            Text(String(localized: "自动识别", bundle: appLocalizationBundle)).tag(TranscriptionSettings.LanguageMode.automatic)
-                            Text(String(localized: "指定语言", bundle: appLocalizationBundle)).tag(TranscriptionSettings.LanguageMode.specified)
-                        }
-
-                        if session.languageMode == .specified {
-                            let selectedProtocol = session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
+                            let proto = session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
                                 ? session.originalTask.parameters.transcription.cloud?.protocolKind ?? .audioTranscriptions
-                                : session.selectedCloudServiceID.flatMap { id in cloudStore.services.first(where: { $0.id == id })?.protocolKind } ?? .audioTranscriptions
-                            LanguagePicker(title: String(localized: "语言代码", bundle: appLocalizationBundle), selection: $session.languageCode, identifiers: (selectedProtocol).languageIdentifiers)
+                                : session.selectedCloudServiceID.flatMap { id in cloudStore.services.first { $0.id == id }?.protocolKind } ?? .audioTranscriptions
+                            LanguagePicker(title: L("语言代码"), selection: $session.languageCode, identifiers: proto.languageIdentifiers)
                         }
                     }
                 }
             }
-
-            Section(String(localized: "字幕翻译", bundle: appLocalizationBundle)) {
-                Toggle(String(localized: "启用字幕翻译", bundle: appLocalizationBundle), isOn: $session.translates)
-
+            Section(L("字幕翻译")) {
+                Toggle(L("启用字幕翻译"), isOn: $session.translates)
                 if session.translates {
-                    Picker(String(localized: "翻译服务", bundle: appLocalizationBundle), selection: $session.translationEngine) {
-                        Text(String(localized: "OpenAI 接口", bundle: appLocalizationBundle)).tag(TaskConfigurationSession.TranslationEngineChoice.api)
-                        Text(String(localized: "Apple Translation (本机)", bundle: appLocalizationBundle)).tag(TaskConfigurationSession.TranslationEngineChoice.apple)
+                    Picker(L("翻译服务"), selection: $session.translationEngine) {
+                        Text(L("OpenAI 接口")).tag(TaskConfigurationSession.TranslationEngineChoice.api)
+                        Text(L("Apple Translation (本机)")).tag(TaskConfigurationSession.TranslationEngineChoice.apple)
                     }
-
                     if session.translationEngine == .apple {
-                        AppleTranslationLanguageSettings(
-                            source: $session.appleSourceLanguage,
-                            target: $session.targetLanguage,
-                            batchSize: $session.appleBatchSize
-                        )
+                        AppleTranslationLanguageSettings(source: $session.appleSourceLanguage, target: $session.targetLanguage, batchSize: $session.appleBatchSize)
                     } else {
-                        if serviceStore.services.isEmpty {
-                            HStack {
-                                Text(String(localized: "尚未配置翻译服务", bundle: appLocalizationBundle))
-                                    .font(.caption).foregroundStyle(.orange)
-                                Spacer()
-                                Button(String(localized: "去配置…", bundle: appLocalizationBundle)) {
-                                    showTranslationSettings = true
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                            }
-                        } else {
-                            Picker(String(localized: "服务提供商", bundle: appLocalizationBundle), selection: $session.selectedServiceID) {
-                                Text(String(localized: "请选择服务", bundle: appLocalizationBundle)).tag(nil as UUID?)
-                                ForEach(serviceStore.services) { service in
-                                    Text(service.name).tag(Optional(service.id))
-                                }
-                            }
-                        }
-
-                        TextField(String(localized: "模型", bundle: appLocalizationBundle), text: $session.translationModel, prompt: Text(String(localized: "例如 gpt-4o-mini", bundle: appLocalizationBundle)))
-
-                        LanguagePicker(title: String(localized: "目标语言", bundle: appLocalizationBundle), selection: $session.targetLanguage)
-
-                        Button {
-                            withAnimation(.easeInOut(duration: 0.15)) {
-                                showAdvancedTranslationOptions.toggle()
-                            }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: showAdvancedTranslationOptions ? "chevron.down" : "chevron.right")
-                                    .font(.caption2.bold())
-                                Text(String(localized: "高级选项", bundle: appLocalizationBundle))
-                                    .font(.subheadline)
-                            }
-                            .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                        .padding(.vertical, 2)
-
-                        if showAdvancedTranslationOptions {
-                            LabeledContent(String(localized: "每批字幕数", bundle: appLocalizationBundle)) {
-                                TextField("", value: $session.translationBatchSize, format: .number)
-                                    .multilineTextAlignment(.trailing)
-                                    #if os(iOS)
-                                    .keyboardType(.numberPad)
-                                    #endif
-                            }
-
-                            LabeledContent {
-                                VStack(alignment: .trailing, spacing: 4) {
-                                    TextEditor(text: $session.translationSystemPrompt)
-                                        .font(.callout)
-                                        .scrollContentBackground(.hidden)
-                                        .frame(minHeight: 75)
-                                        .padding(4)
-                                        .background(Color.voxlineTextBackground, in: .rect(cornerRadius: 6))
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 6)
-                                                .stroke(Color.secondary.opacity(0.18), lineWidth: 1)
-                                        )
-
-                                    HStack {
-                                        Spacer()
-                                        Button(String(localized: "恢复默认", bundle: appLocalizationBundle)) {
-                                            session.translationSystemPrompt = TranslationSettings.defaultSystemPrompt
-                                        }
-                                        .buttonStyle(.borderless)
-                                        .font(.caption)
-                                    }
-                                }
-                            } label: {
-                                Text(String(localized: "系统提示词", bundle: appLocalizationBundle))
-                            }
-                        }
+                        apiTranslationParameters
                     }
                 }
             }
@@ -724,141 +344,133 @@ public struct TaskConfigurationView: View {
         .formStyle(.grouped)
     }
 
-    // MARK: - Bottom Action Bar
-    #if os(macOS)
-    private var bottomActionBar: some View {
-        HStack(spacing: 12) {
-            if let blockReason = session.preflightBlockReason {
-                HStack(spacing: 5) {
-                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-                    Text(blockReason).font(.caption).foregroundStyle(.orange)
+    @ViewBuilder
+    private var whisperKitParameters: some View {
+        Picker(L("转写模型"), selection: $session.modelID) {
+            if !ModelManager.availableModels.contains(where: { $0.id == session.modelID }) {
+                Text(L("未收录：\(session.modelID)")).tag(session.modelID)
+            }
+            ForEach(ModelManager.availableModels) { Text($0.name).tag($0.id) }
+        }
+        HStack {
+            HStack(spacing: 5) {
+                switch modelManager.status(for: session.modelID) {
+                case .ready: Circle().fill(.green).frame(width: 7, height: 7); Text(L("已就绪")).foregroundStyle(.green)
+                case .downloading, .checking: ProgressView().controlSize(.mini); Text(L("下载中…")).foregroundStyle(.blue)
+                case .notDownloaded, .cancelled:
+                    Text(L("未下载")).foregroundStyle(.secondary)
+                    Button(L("下载")) { modelManager.download(modelID: session.modelID) }.buttonStyle(.borderless)
+                case .failed, .corrupted: Text(L("异常")).foregroundStyle(.red)
+                case .cancelling: ProgressView().controlSize(.mini)
                 }
-            } else {
-                let totalCount = session.existingItems.count + session.candidates.filter({ $0.error == nil }).count
-                Text(String(localized: "共 \(totalCount) 个媒体文件", bundle: appLocalizationBundle))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
-
+            .font(.caption)
             Spacer()
-
-            Button(String(localized: "取消", bundle: appLocalizationBundle)) {
-                session.cancelImport()
-                saveTask?.cancel()
-                dismiss()
-            }
-            .keyboardShortcut(.cancelAction)
-            .disabled(session.isSaving)
-
-            Button(session.originalTask.startedAt == nil ? String(localized: "保存草稿", bundle: appLocalizationBundle) : String(localized: "保存参数", bundle: appLocalizationBundle)) {
-                saveTask = Task { await commitTask() }
-            }
-            .buttonStyle(.borderedProminent)
-            .keyboardShortcut(.defaultAction)
-            .disabled(session.isInspecting || session.isSaving || session.preflightBlockReason != nil)
-        }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .background {
-            Color(nsColor: .windowBackgroundColor).opacity(0.7)
-                .background(.regularMaterial)
-        }
-        .overlay(alignment: .top) {
-            Rectangle()
-                .fill(Color(nsColor: .separatorColor).opacity(0.4))
-                .frame(height: 1)
+            Button(L("管理模型")) { showModelManager = true }.buttonStyle(.borderless).font(.caption)
         }
     }
 
-    #endif
+    @ViewBuilder
+    private var cloudTranscriptionParameters: some View {
+        if cloudStore.services.isEmpty {
+            HStack {
+                Text(L("尚未配置云端转写服务")).font(.caption).foregroundStyle(.orange)
+                Spacer()
+                Button(L("去配置…")) { showCloudTranscriptionSettings = true }.buttonStyle(.bordered).controlSize(.small)
+            }
+        } else {
+            Picker(L("转写服务"), selection: $session.selectedCloudServiceID) {
+                Text(L("请选择服务")).tag(nil as UUID?)
+                ForEach(cloudStore.services) { Text($0.name).tag(Optional($0.id)) }
+            }
+            if let serviceID = session.selectedCloudServiceID, let service = cloudStore.services.first(where: { $0.id == serviceID }) {
+                LabeledContent(L("API 地址")) {
+                    Text((serviceID == session.originalTask.parameters.transcription.cloud?.serviceID
+                          ? session.originalTask.parameters.transcription.cloud?.baseURL ?? service.baseURL : service.baseURL).absoluteString)
+                        .foregroundStyle(.secondary).lineLimit(1)
+                }
+                .font(.caption)
+            }
+        }
+        LabeledContent(L("服务模型")) {
+            let model = session.selectedCloudServiceID != nil && session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
+                ? session.originalTask.parameters.transcription.modelID
+                : cloudStore.services.first { $0.id == session.selectedCloudServiceID }?.modelID
+            Text(model ?? L("未选择")).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder
+    private var apiTranslationParameters: some View {
+        if serviceStore.services.isEmpty {
+            HStack {
+                Text(L("尚未配置翻译服务")).font(.caption).foregroundStyle(.orange)
+                Spacer()
+                Button(L("去配置…")) { showTranslationSettings = true }.buttonStyle(.bordered).controlSize(.small)
+            }
+        } else {
+            Picker(L("服务提供商"), selection: $session.selectedServiceID) {
+                Text(L("请选择服务")).tag(nil as UUID?)
+                ForEach(serviceStore.services) { Text($0.name).tag(Optional($0.id)) }
+            }
+        }
+        TextField(L("模型"), text: $session.translationModel, prompt: Text(L("例如 gpt-4o-mini")))
+        LanguagePicker(title: L("目标语言"), selection: $session.targetLanguage)
+        DisclosureToggleRow(title: L("高级选项"), isExpanded: $showAdvancedTranslationOptions)
+        if showAdvancedTranslationOptions {
+            LabeledContent(L("每批字幕数")) {
+                TextField("", value: $session.translationBatchSize, format: .number).multilineTextAlignment(.trailing)
+                    #if os(iOS)
+                    .keyboardType(.numberPad)
+                    #endif
+            }
+            LabeledContent {
+                VStack(alignment: .trailing, spacing: 4) {
+                    BorderedTextEditor(text: $session.translationSystemPrompt, minHeight: 75, font: .callout)
+                    Button(L("恢复默认")) { session.translationSystemPrompt = TranslationSettings.defaultSystemPrompt }
+                        .buttonStyle(.borderless).font(.caption)
+                }
+            } label: { Text(L("系统提示词")) }
+        }
+    }
 
     private func commitTask(discardingTranslations: Bool = false) async {
         do {
             task = try await session.commit(comparedTo: { task }, discardingTranslations: discardingTranslations, onCommit: onCommit)
             dismiss()
-        } catch TaskValidationError.translationReplacementRequired {
-            confirmTranslationReplacement = true
-        } catch {
-            session.errorMessage = error.localizedDescription
-        }
+        } catch TaskValidationError.translationReplacementRequired { confirmTranslationReplacement = true }
+        catch { session.errorMessage = error.localizedDescription }
     }
 
-    // MARK: - Media Drag & Drop Zone
     private var emptyMediaDropZone: some View {
-        Button {
-            showMediaImporter = true
-        } label: {
+        Button { showMediaImporter = true } label: {
             VStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .fill(
-                            isDropTargeted
-                                ? LinearGradient(colors: [Color.accentColor.opacity(0.24), Color.accentColor.opacity(0.12)], startPoint: .top, endPoint: .bottom)
-                                : LinearGradient(colors: [Color.secondary.opacity(0.10), Color.secondary.opacity(0.04)], startPoint: .top, endPoint: .bottom)
-                        )
-                        .frame(width: 58, height: 58)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .strokeBorder(isDropTargeted ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.06), lineWidth: 1)
-                        )
-
-                    Image(systemName: isDropTargeted ? "arrow.down.circle.fill" : "waveform.badge.plus")
-                        .font(.system(size: 26, weight: .medium))
-                        .foregroundStyle(isDropTargeted ? Color.accentColor : Color.secondary)
-                }
-
+                IconBadge(systemName: isDropTargeted ? "arrow.down.circle.fill" : "waveform.badge.plus",
+                          tint: isDropTargeted ? .accentColor : .secondary, size: 58, cornerRadius: 16)
                 VStack(spacing: 5) {
-                    Text(String(localized: "拖入音视频文件", bundle: appLocalizationBundle))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary)
-
-                    Text(String(localized: "支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式", bundle: appLocalizationBundle))
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                        .multilineTextAlignment(.center)
+                    Text(L("拖入音视频文件")).font(.system(size: 14, weight: .semibold)).foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary)
+                    Text(L("支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式")).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 }
-
-                Button {
-                    showMediaImporter = true
-                } label: {
-                    Label(String(localized: "选择文件…", bundle: appLocalizationBundle), systemImage: "folder")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.regular)
-                .padding(.top, 4)
+                Label(L("选择文件…"), systemImage: "folder").padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
             }
-            .padding(.vertical, 36)
-            .padding(.horizontal, 20)
-            .frame(maxWidth: .infinity)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(isDropTargeted ? Color.accentColor.opacity(0.06) : Color.secondary.opacity(0.02))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(
-                        isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.24),
-                        style: StrokeStyle(lineWidth: isDropTargeted ? 2.0 : 1.2, dash: isDropTargeted ? [] : [6, 4])
-                    )
-            )
+            .padding(.vertical, 36).padding(.horizontal, 20).frame(maxWidth: .infinity)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(isDropTargeted ? Color.accentColor.opacity(0.06) : Color.secondary.opacity(0.02)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(
+                isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.24),
+                style: StrokeStyle(lineWidth: isDropTargeted ? 2.0 : 1.2, dash: isDropTargeted ? [] : [6, 4])
+            ))
             .contentShape(Rectangle())
             .animation(.easeInOut(duration: 0.2), value: isDropTargeted)
         }
-        .buttonStyle(.plain)
-        .padding(14)
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            handleDroppedProviders(providers)
-        }
+        .buttonStyle(.plain).padding(14)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { handleDroppedProviders($0) }
     }
 
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
         let matching = providers.filter { $0.canLoadObject(ofClass: URL.self) }
         guard !matching.isEmpty else { return false }
-        guard dropTask == nil else {
-            session.errorMessage = TaskConfigurationError.importInProgress.localizedDescription
-            return false
-        }
-
+        guard dropTask == nil else { session.errorMessage = TaskConfigurationError.importInProgress.localizedDescription; return false }
         dropTask = Task { @MainActor in
             defer { dropTask = nil }
             var urls: [URL] = []
@@ -882,5 +494,4 @@ public struct TaskConfigurationView: View {
         }
         return true
     }
-
 }

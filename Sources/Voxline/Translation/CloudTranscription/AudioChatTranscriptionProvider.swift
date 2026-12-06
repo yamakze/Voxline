@@ -86,12 +86,7 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
             onProgress(.completed(segmentCount: evidence.segments.count))
             return evidence
         } catch {
-            evidence.outcome = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled ? .cancelled : .failed
-            evidence.failureReason = error.localizedDescription
-            let url: URL
-            do { url = try CloudTranscriptionEvidence.write(evidence, to: evidenceDirectory) }
-            catch let storageError { throw TranscriptionFailure(cause: error, evidence: evidence, evidenceURL: nil, storageError: storageError.localizedDescription) }
-            throw TranscriptionFailure(cause: error, evidence: evidence, evidenceURL: url)
+            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
     }
 
