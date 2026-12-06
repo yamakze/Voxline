@@ -2,7 +2,7 @@ import CoreML
 import Foundation
 import Synchronization
 import VoxlineCore
-import WhisperKit
+internal import WhisperKit
 
 /// One SDK worker writes window evidence; callbacks read snapshots through the same lock.
 final class TranscriptionEvidenceSeeker: SegmentSeeking, Sendable {

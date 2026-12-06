@@ -1,7 +1,7 @@
 import AVFoundation
 import Foundation
 import VoxlineCore
-import WhisperKit
+internal import WhisperKit
 
 /// Reuses the pinned SDK's energy VAD; coarse ranges remain distinct from word alignment.
 public enum SpeechAudioChunker {

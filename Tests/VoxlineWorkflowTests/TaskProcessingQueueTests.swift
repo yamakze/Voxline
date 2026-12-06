@@ -38,17 +38,17 @@ struct TaskProcessingQueueTests {
         #expect(documents.pendingURLs.isEmpty)
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))) == processed)
         #expect(processed.items[1].status == .completed)
-        #expect(processed.items[0].checkpoint?.chunks[0].isCompleted == false)
         let failedTranscription = processed.items[0]
+        #expect(failedTranscription.checkpoint?.chunks.map(\.isCompleted) == [false, true])
         #expect(failedTranscription.extractionState == .completed)
         #expect(failedTranscription.transcriptionState == .failed)
         #expect(failedTranscription.translationState == .waiting)
-        #expect(processed.items[0].checkpoint?.chunks[1].isCompleted == true)
         #expect(queue.errorMessage == nil)
         #expect(await pipeline.events == ["extract:\(task.items[0].id)", "decode:\(task.items[0].id):0",
             "decode:\(task.items[0].id):2000", "extract:\(task.items[1].id)",
             "decode:\(task.items[1].id):0", "decode:\(task.items[1].id):2000"])
         var edited = processed
+        try #require(!edited.items[0].cues.isEmpty)
         try edited.items[0].cues[0].replaceSourceText(with: "Manual correction")
         var parameters = edited.parameters
         parameters.transcription = .init(modelID: "replacement-model", languageMode: .specified, languageCode: "ja")
@@ -59,7 +59,7 @@ struct TaskProcessingQueueTests {
         await queue.waitUntilIdle()
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
         #expect(saved.status == .completed)
-        #expect(saved.items[0].cues.count == 2)
+        try #require(saved.items[0].cues.count == 2)
         #expect(saved.items[0].cues[1].sourceText == "Manual correction")
         #expect(saved.items[1] == unchanged)
         #expect(await pipeline.settingsUsed.last == parameters.transcription)
@@ -530,10 +530,10 @@ struct TaskProcessingQueueTests {
         let failed = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
         let batches = try #require(failed.items[0].checkpoint).translationBatches
         #expect(batches.map(\.isCompleted) == [true, false, false])
-        #expect(batches.map { $0.inputs.count } == [0, 2, 4])
+        try #require(batches.map { $0.inputs.count } == [0, 2, 4])
         #expect(failed.items[0].cues.filter(\.hasTranslation).count == 2)
         let requests = await translation.requests
-        #expect(requests.map(\.count) == [4, 4, 2, 2, 2])
+        try #require(requests.map(\.count) == [4, 4, 2, 2, 2])
         #expect(requests[0] == requests[1])
         #expect(requests[2] + requests[3] == requests[0])
         #expect(requests[3] == requests[4])

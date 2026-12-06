@@ -1,7 +1,7 @@
 import Foundation
 import OSLog
 import VoxlineCore
-import WhisperKit
+internal import WhisperKit
 
 public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
     private static let logger = Logger(subsystem: "dev.voxline.app", category: "TranscriptionDiagnostics")

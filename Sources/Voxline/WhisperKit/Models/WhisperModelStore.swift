@@ -1,7 +1,7 @@
 import Foundation
 import AVFoundation
 import VoxlineCore
-import WhisperKit
+internal import WhisperKit
 
 public enum WhisperModelDownloadProgress: Sendable {
     case files(component: String, fraction: Double)

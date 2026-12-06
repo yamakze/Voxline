@@ -113,42 +113,13 @@ make ipa              # Build unsigned Release IPA (dist/ios/Voxline-unsigned.ip
 
 ## Architecture
 
-```
-Sources/Voxline/
-├── Core/               # ProcessingTask, SubtitleCue, TaskParameters domain models, SRT codecs, segmentation
-├── Media/              # AVFoundation extractors, PCM slicing, audio inspection, burn-in rendering
-├── Translation/        # OpenAI-compatible client, cloud transcription, Keychain credentials
-├── WhisperKit/         # ModelManager, on-device WhisperKit integration, bounded audio providers
-├── Workflow/           # TaskLibrary storage, TaskProcessingQueue, atomic checkpoints, sync
-└── App/                # macOS & iOS SwiftUI views, Liquid Glass controls, sheets, navigation
-```
-
-```mermaid
-graph TD
-    App[VoxlineApp] --> Workflow[VoxlineWorkflow]
-    App --> Core[VoxlineCore]
-    App --> Media[VoxlineMedia]
-    App --> Translation[VoxlineTranslation]
-    App --> Whisper[VoxlineWhisperKit]
-    Workflow --> Core
-    Workflow --> Media
-    Workflow --> Translation
-    Workflow --> Whisper
-    Media --> Core
-    Translation --> Core
-    Whisper --> Core
-    Whisper --> SDK[WhisperKit SDK]
-```
-
-For detailed architecture boundaries and engineering standards, see [Architecture & Boundaries](docs/architecture/README.md).
+[Package.swift](Package.swift) defines the module graph.
 
 ## Documentation
 
 | Document | Purpose |
 | --- | --- |
-| [Development Workflow](docs/development.md) | Toolchain, signing identities, build commands, test suites, and local artifacts |
 | [Data Handling & Privacy](docs/privacy.md) | Local processing, cloud endpoints, credential management, and sync boundaries |
-| [Product Scope](docs/RFC/voxline-v1.md) | Product behavior, page specifications, and user interaction requirements |
 
 ## License
 

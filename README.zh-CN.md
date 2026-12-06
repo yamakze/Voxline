@@ -114,42 +114,13 @@ make ipa              # 构建未签名的 Release IPA（dist/ios/Voxline-unsign
 
 ## 架构设计
 
-```
-Sources/Voxline/
-├── Core/               # ProcessingTask、SubtitleCue、TaskParameters 领域模型、SRT 编解码、断句切分
-├── Media/              # AVFoundation 音频提取、PCM 采样切片、音轨检查、Core Image 烧录渲染
-├── Translation/        # OpenAI 兼容客户端、云端转写协议、Keychain 凭据加密存储
-├── WhisperKit/         # ModelManager 模型管理、端侧 WhisperKit 集成与生命周期调度
-├── Workflow/           # TaskLibrary 持久化存储、TaskProcessingQueue 顺序队列、原子检查点与同步
-└── App/                # macOS 与 iOS 平台适配、SwiftUI 视图、Liquid Glass 控件、弹窗与导航
-```
-
-```mermaid
-graph TD
-    App[VoxlineApp] --> Workflow[VoxlineWorkflow]
-    App --> Core[VoxlineCore]
-    App --> Media[VoxlineMedia]
-    App --> Translation[VoxlineTranslation]
-    App --> Whisper[VoxlineWhisperKit]
-    Workflow --> Core
-    Workflow --> Media
-    Workflow --> Translation
-    Workflow --> Whisper
-    Media --> Core
-    Translation --> Core
-    Whisper --> Core
-    Whisper --> SDK[WhisperKit SDK]
-```
-
-详细架构边界与工程规则参见 [工程架构与设计边界](docs/architecture/README.md)。
+[Package.swift](Package.swift) 定义模块依赖。
 
 ## 文档
 
 | 文档 | 职责说明 |
 | --- | --- |
-| [开发工作流与测试](docs/development.md) | 工具链环境、代码签名、编译命令、测试套件与本地产物 |
 | [数据处理与隐私说明](docs/privacy.md) | 本地离线处理、云端协议、系统 Keychain 凭据管理与同步边界 |
-| [产品需求与设计规格](docs/RFC/voxline-v1.md) | 产品功能定义、页面交互细节与两端能力设计规范 |
 
 ## 开源许可
 

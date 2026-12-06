@@ -1,6 +1,6 @@
 import Foundation
 import VoxlineCore
-import WhisperKit
+internal import WhisperKit
 
 /// SDK configuration stays inside the integration target. It does not indicate that model assets are ready.
 enum WhisperKitConfiguration {

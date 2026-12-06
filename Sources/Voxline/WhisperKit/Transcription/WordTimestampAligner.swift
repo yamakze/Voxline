@@ -3,7 +3,7 @@
 // but read logical matrix indices instead of copying packed rows into an IOSurface.
 import CoreML
 import Foundation
-import WhisperKit
+internal import WhisperKit
 
 enum WordTimestampAligner {
     /// Nil means the tokenizer cannot partition the recognition losslessly; use segment timing instead.
