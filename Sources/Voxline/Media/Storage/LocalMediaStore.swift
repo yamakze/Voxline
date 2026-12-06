@@ -104,9 +104,8 @@ public actor LocalMediaStore {
     }
 
     private func scopedRecordURL(mediaID: UUID, identity: MediaIdentity) throws -> URL {
-        let prefix = String(identity.fingerprint.prefix(16))
-        return try baseDirectory()
-            .appendingPathComponent("\(mediaID.uuidString)-\(prefix)-\(identity.audioTrackID)")
+        try baseDirectory()
+            .appendingPathComponent("\(mediaID.uuidString)-\(identity.fingerprint)-\(identity.audioTrackID)")
             .appendingPathExtension("json")
     }
 

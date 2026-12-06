@@ -52,6 +52,12 @@ public actor MediaInspector {
     }
 
     public func inspect(_ url: URL) async throws -> MediaInspection {
+        let name = url.lastPathComponent
+        if name.hasPrefix("."), name.hasSuffix(".icloud"), name.count > 8 {
+            let logicalName = String(name.dropFirst().dropLast(7))
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            throw MediaAccessError.cloudDownloadRequired(logicalName)
+        }
         let kind = try Self.kind(of: url)
         try Task.checkCancellation()
         let cacheKey = url.standardizedFileURL

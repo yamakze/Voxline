@@ -161,8 +161,9 @@ public enum SubtitleSegmenter {
                        words[end].startSeconds - words[end - 1].endSeconds <= 0.05) {
                     end += 1
                 }
+                let cueEnd = words[start..<end].reduce(words[start].endSeconds) { max($0, $1.endSeconds) }
                 let cue = try timedCue(sourceID: sourceID, segmentIndex: segmentIndex, wordIndex: start,
-                                       start: words[start].startSeconds, end: words[end - 1].endSeconds,
+                                       start: words[start].startSeconds, end: cueEnd,
                                        text: words[start..<end].map(\.text).joined())
                 entries.append(SegmentedSubtitle(cue: cue, segmentIndex: segmentIndex, wordRange: start..<end,
                                                  alignment: .words, reviewReasons: []))
@@ -171,13 +172,15 @@ public enum SubtitleSegmenter {
         }
 
         // Extend display only into available silence. Actual speech endpoints remain in the evidence.
+        // Clamp emitted cues to mediaDurationMilliseconds so +1 ms fractional audio tails never violate validateTimeline.
+        let cueUpperBound = min(rangeEnd, mediaDurationMilliseconds)
         for index in entries.indices {
             let original = entries[index]
             var cue = original.cue
             cue.startMilliseconds = max(evidence.sourceStartMilliseconds, cue.startMilliseconds,
                                         index > 0 ? entries[index - 1].cue.endMilliseconds : evidence.sourceStartMilliseconds)
-            cue.endMilliseconds = min(rangeEnd, cue.endMilliseconds)
-            let nextStart = index + 1 < entries.count ? max(cue.startMilliseconds, entries[index + 1].cue.startMilliseconds) : rangeEnd
+            cue.endMilliseconds = min(cueUpperBound, cue.endMilliseconds)
+            let nextStart = index + 1 < entries.count ? max(cue.startMilliseconds, entries[index + 1].cue.startMilliseconds) : cueUpperBound
             // Clamp minor Whisper timestamp rounding overlaps (<= 51 ms to cover 50 ms float-to-ms rounding); larger overlaps fail validation.
             if cue.endMilliseconds > nextStart, cue.endMilliseconds - nextStart <= 51 {
                 let minimumEnd = cue.startMilliseconds + 1
@@ -187,7 +190,7 @@ public enum SubtitleSegmenter {
                     cue.endMilliseconds = minimumEnd
                 }
             }
-            let effectiveNextStart = index + 1 < entries.count ? max(nextStart, cue.endMilliseconds <= cue.startMilliseconds + 1 ? cue.endMilliseconds : nextStart) : rangeEnd
+            let effectiveNextStart = index + 1 < entries.count ? max(nextStart, cue.endMilliseconds <= cue.startMilliseconds + 1 ? cue.endMilliseconds : nextStart) : cueUpperBound
             guard cue.endMilliseconds > cue.startMilliseconds, cue.endMilliseconds <= effectiveNextStart else { throw SubtitleSegmentationError.invalidCueTiming(original.segmentIndex) }
             let duration = cue.endMilliseconds - cue.startMilliseconds
             if duration < policy.minimumDurationMilliseconds, effectiveNextStart > cue.endMilliseconds {
