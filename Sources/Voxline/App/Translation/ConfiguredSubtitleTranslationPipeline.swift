@@ -5,6 +5,7 @@ import VoxlineTranslation
 import VoxlineWorkflow
 
 struct ConfiguredSubtitleTranslationPipeline: SubtitleTranslationPipeline {
+    let supportsConcurrentRequests = true
     let client: OpenAICompatibleTranslationClient
     init(client: OpenAICompatibleTranslationClient = .init()) { self.client = client }
 

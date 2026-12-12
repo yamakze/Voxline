@@ -478,6 +478,54 @@ struct TaskProcessingQueueTests {
         #expect(queue.errorMessage == nil)
     }
 
+    @Test func cloudRequestsOverlapAndCommitInTimelineOrder() async throws {
+        let (directory, library, original) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let endpoint = URL(string: "https://test.example/v1")!
+        var task = original
+        try task.updateParameters(.init(transcription: .init(provider: .openAICompatible, modelID: "asr",
+            cloud: .init(serviceID: UUID(), baseURL: endpoint)), translation: try .init(baseURL: endpoint,
+            modelID: "text", targetLanguage: "zh", serviceID: UUID(), batchSize: 1)))
+        try library.save(task)
+        let pipeline = ControlledPipeline(holdFirstDecode: true)
+        let translation = ControlledTranslationPipeline(holdFirstCall: true, concurrent: true)
+        let queue = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: translation)
+        try queue.start(taskID: task.id)
+        await pipeline.waitForHeldDecode()
+        for _ in 0..<100 where await pipeline.settingsUsed.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await pipeline.settingsUsed.count == 2)
+        await pipeline.releaseDecode()
+        await translation.waitForRequest()
+        for _ in 0..<100 where await translation.requests.count < 2 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await translation.requests.count == 2)
+        await translation.releaseRequest()
+        await queue.waitUntilIdle()
+        let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+        #expect(saved.items[0].cues.map(\.startMilliseconds) == [0, 2000])
+        #expect(saved.items[0].status == .completed)
+    }
+
+    @Test func concurrentTranslationRetainsSuccessfulSiblingWhenOneRequestFails() async throws {
+        let (directory, library, original) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var task = original
+        var parameters = task.parameters
+        parameters.translation = try .init(baseURL: URL(string: "https://test.example/v1")!, modelID: "text",
+            targetLanguage: "zh", serviceID: UUID(), batchSize: 1)
+        try task.updateParameters(parameters)
+        try library.save(task)
+        let translation = ControlledTranslationPipeline(failCall: 1, concurrent: true)
+        let queue = TaskProcessingQueue(library: library, pipeline: ControlledPipeline(), translationPipeline: translation)
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+        #expect(saved.items[0].cues.filter(\.hasTranslation).count == 1)
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        #expect(await translation.requests.count == 3)
+        #expect(library.task(for: task.id)?.status == .completed)
+    }
+
     @Test func normalTranslationAndRetranslationUsePersistedCountAndPrompt() async throws {
         let (directory, library, initial) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1072,6 +1120,7 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
 }
 
 private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
+    nonisolated let supportsConcurrentRequests: Bool
     private var failCall: Int?
     private let errors: [Int: SubtitleTranslationError]
     private var holdFirst: Bool
@@ -1079,7 +1128,8 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
     private var observer: CheckedContinuation<Void, Never>?
     private(set) var requests: [[UUID]] = []
     private(set) var settingsUsed: [TranslationSettings] = []
-    init(failCall: Int? = nil, holdFirstCall: Bool = false, errors: [Int: SubtitleTranslationError] = [:]) {
+    init(failCall: Int? = nil, holdFirstCall: Bool = false, errors: [Int: SubtitleTranslationError] = [:], concurrent: Bool = false) {
+        supportsConcurrentRequests = concurrent
         self.failCall = failCall; holdFirst = holdFirstCall; self.errors = errors
     }
     func waitForRequest() async {

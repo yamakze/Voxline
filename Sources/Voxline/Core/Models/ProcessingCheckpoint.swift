@@ -119,7 +119,7 @@ public struct TranslationCheckpointIndex: Sendable {
         return cues.firstIndex { $0.id == id }
     }
 
-    func batchPosition(_ id: UUID, in batches: [TranslationBatchCheckpoint]) -> Int? {
+    public func batchPosition(_ id: UUID, in batches: [TranslationBatchCheckpoint]) -> Int? {
         if let position = batchPositions[id], batches.indices.contains(position), batches[position].id == id { return position }
         return batches.firstIndex { $0.id == id }
     }

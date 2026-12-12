@@ -265,12 +265,9 @@ final class TaskConfigurationSession {
         importTask = Task {
             defer { isInspecting = false; importTask = nil }
 
-            let additions = urls.filter { url in
-                !candidates.contains { $0.url == url }
-            }
-
-            for url in additions {
-                if Task.isCancelled { return }
+            var seen = Set(candidates.map(\.url))
+            let first = candidates.count
+            for url in urls where seen.insert(url).inserted {
                 let access = url.startAccessingSecurityScopedResource()
                 if access { scopedURLs.append(url) }
 
@@ -282,35 +279,39 @@ final class TaskConfigurationSession {
                 }
                 let candidate = ImportCandidate(url: url, kind: kind)
                 candidates.append(candidate)
-                do {
-                    let inspection = try await inspector.inspect(url)
-                    var subtitle: SubtitleImportSelection?
-                    if kind == .video {
-                        // A malformed or empty embedded subtitle track must not block media import; fall back to ASR.
-                        do {
-                            subtitle = try await SubtitleImportReader.shared.automaticSelection(in: url,
-                                preferredLanguage: languageMode == .specified ? languageCode : inspection.audioTracks.first?.language)
-                        } catch is CancellationError {
-                            throw CancellationError()
-                        } catch {
-                            subtitle = nil
-                        }
-                    }
-                    try Task.checkCancellation()
-                    if let idx = candidates.firstIndex(where: { $0.id == candidate.id }) {
+            }
+            let language = languageMode == .specified ? languageCode : nil
+            await withTaskGroup(of: (UUID, Result<(MediaInspection, SubtitleImportSelection?), Error>).self) { group in
+                var inFlight = 0
+                @MainActor func applyInspection(_ result: (UUID, Result<(MediaInspection, SubtitleImportSelection?), Error>)?) {
+                    guard let (id, outcome) = result, !Task.isCancelled,
+                          let idx = candidates.firstIndex(where: { $0.id == id }) else { return }
+                    switch outcome {
+                    case .success(let (inspection, subtitle)):
                         candidates[idx].inspection = inspection
-                        if inspection.audioTracks.count == 1 {
-                            candidates[idx].trackID = inspection.audioTracks[0].id
-                        }
-                        subtitleImports[candidate.id] = subtitle
-                    }
-                } catch is CancellationError {
-                    return
-                } catch {
-                    if let idx = candidates.firstIndex(where: { $0.id == candidate.id }) {
-                        candidates[idx].error = error.localizedDescription
+                        if inspection.audioTracks.count == 1 { candidates[idx].trackID = inspection.audioTracks[0].id }
+                        subtitleImports[id] = subtitle
+                    case .failure(let error): candidates[idx].error = error.localizedDescription
                     }
                 }
+                for candidate in candidates.dropFirst(first) {
+                    if inFlight == 3 { applyInspection(await group.next()) } else { inFlight += 1 }
+                    guard !Task.isCancelled else { return }
+                    group.addTask { [inspector] in
+                        do {
+                            let inspection = try await inspector.inspect(candidate.url)
+                            var subtitle: SubtitleImportSelection?
+                            if candidate.kind == .video {
+                                // Automatic subtitle discovery is optional. Unreadable tracks fall back to ASR.
+                                subtitle = try? await SubtitleImportReader.shared.automaticSelection(in: candidate.url,
+                                    preferredLanguage: language ?? inspection.audioTracks.first?.language)
+                            }
+                            try Task.checkCancellation()
+                            return (candidate.id, .success((inspection, subtitle)))
+                        } catch { return (candidate.id, .failure(error)) }
+                    }
+                }
+                for await result in group { applyInspection(result) }
             }
         }
     }
