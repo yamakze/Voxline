@@ -83,6 +83,23 @@ struct SubtitleImportSessionTests {
         preparation.importMediaURLs([source])
         while preparation.isInspecting { await Task.yield() }
         #expect(preparation.requiresSpeechRecognition && preparation.candidates[1].error == nil)
-        #expect(preparation.subtitleImports.count == 1)
+        #expect(preparation.candidates[0].subtitle != nil && preparation.candidates[1].subtitle == nil)
+
+        // The selected track belongs only to the file that passed confirmation.
+        preparation.transcriptionProvider = .whisperKit
+        preparation.candidates[1].trackID = media.audioTrackID
+        try FileManager.default.moveItem(at: output, to: directory.appendingPathComponent("moved.mp4"))
+        var commits = 0
+        let mixed = try await preparation.commit(comparedTo: { task }) {
+            try library.save($0)
+            commits += 1
+        }
+        #expect(commits == 1)
+        try #require(mixed.items.count == 2)
+        guard case .failed = mixed.items[0].status else { Issue.record("Missing media must fail individually"); return }
+        #expect(mixed.items[0].media == nil && mixed.items[0].cues.isEmpty && mixed.items[0].checkpoint == nil)
+        #expect(mixed.items[1].media == media && mixed.items[1].canResumeProcessing)
+        #expect(try await store.resolve(mediaID: mixed.items[1].id, identity: media) != nil)
+        #expect(try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))) == mixed)
     }
 }

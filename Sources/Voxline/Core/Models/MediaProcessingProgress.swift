@@ -7,8 +7,8 @@ public enum ProcessingStepState: Sendable {
 public extension TaskMediaItem {
     var extractionState: ProcessingStepState {
         if status == .running(stage: .audioExtraction) { return .inProgress }
-        if let checkpoint, checkpoint.extractionIncomplete != true { return .completed }
-        if checkpoint?.extractionIncomplete == true, case .running = status { return .inProgress }
+        if checkpoint?.extractionComplete == true { return .completed }
+        if checkpoint?.extractionComplete == false, case .running = status { return .inProgress }
         switch status {
         case .pending: return .waiting
         case .running, .completed, .needsTranslation, .translationPaused: return .completed

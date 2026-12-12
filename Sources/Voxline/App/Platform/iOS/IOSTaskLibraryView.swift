@@ -37,7 +37,7 @@ struct IOSTaskLibraryView: View {
                 }
             }
             .sheet(item: $newTaskDraft) { draft in
-                TaskConfigurationView(task: Binding(get: { newTaskDraft ?? draft }, set: { newTaskDraft = $0 })) { prepared in
+                TaskConfigurationView(task: { draft }) { prepared in
                     try library.save(prepared)
                     newTaskDraft = nil
                     navigationPath.append(prepared.id)
@@ -315,7 +315,7 @@ private struct IOSTaskDetailView: View {
             .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
             .sheet(isPresented: $changingCloudService) { ChangeCloudTranscriptionServiceSheet(task: task) { try library.save($0) } }
             .sheet(isPresented: $configuringTask) {
-                TaskConfigurationView(task: Binding(get: { library.task(taskID) ?? task }, set: { _ in })) { try library.save($0) }
+                TaskConfigurationView(task: { library.task(taskID) ?? task }) { try library.save($0) }
             }
             .sheet(isPresented: $showConflictSheet) {
                 TaskConflictResolutionSheet(taskID: taskID, draftTask: task) { syncSettings.refresh() }

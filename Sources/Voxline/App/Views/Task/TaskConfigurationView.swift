@@ -6,7 +6,7 @@ import VoxlineTranslation
 import VoxlineWhisperKit
 
 public struct TaskConfigurationView: View {
-    @Binding var task: ProcessingTask
+    private let currentTask: () -> ProcessingTask
     let onCommit: (ProcessingTask) throws -> Void
     @State private var session: TaskConfigurationSession
     @Environment(\.dismiss) private var dismiss
@@ -30,15 +30,14 @@ public struct TaskConfigurationView: View {
     private var serviceStore: TranslationServiceStore { session.serviceStore }
     private var cloudStore: CloudTranscriptionServiceStore { session.cloudStore }
 
-    public init(task: Binding<ProcessingTask>, onCommit: @escaping (ProcessingTask) throws -> Void) {
-        _task = task
+    public init(task: @escaping () -> ProcessingTask, onCommit: @escaping (ProcessingTask) throws -> Void) {
+        currentTask = task
         self.onCommit = onCommit
-        _session = State(initialValue: TaskConfigurationSession(task: task.wrappedValue))
+        _session = State(initialValue: TaskConfigurationSession(task: task()))
     }
 
     private var sheetTitle: String { session.originalTask.items.isEmpty ? L("新建任务") : L("任务准备") }
     private var saveDisabled: Bool { session.isInspecting || session.isSaving || session.preflightBlockReason != nil }
-    private var validMediaCount: Int { session.existingItems.count + session.candidates.filter { $0.error == nil }.count }
 
     public var body: some View {
         ModalSheetScaffold(title: sheetTitle, icon: "film.stack", width: 900, minHeight: 600, maxHeight: 720) {
@@ -76,7 +75,7 @@ public struct TaskConfigurationView: View {
             if let blockReason = session.preflightBlockReason {
                 Label(blockReason, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
             } else {
-                Text(L("共 \(validMediaCount) 个媒体文件")).font(.caption).foregroundStyle(.secondary)
+                Text(L("共 \(session.validMediaCount) 个媒体文件")).font(.caption).foregroundStyle(.secondary)
             }
             #else
             Button(L("取消")) { cancelAndDismiss() }.disabled(session.isSaving)
@@ -436,7 +435,7 @@ public struct TaskConfigurationView: View {
 
     private func commitTask(discardingTranslations: Bool = false) async {
         do {
-            task = try await session.commit(comparedTo: { task }, discardingTranslations: discardingTranslations, onCommit: onCommit)
+            _ = try await session.commit(comparedTo: currentTask, discardingTranslations: discardingTranslations, onCommit: onCommit)
             dismiss()
         } catch TaskValidationError.translationReplacementRequired { confirmTranslationReplacement = true }
         catch { session.errorMessage = error.localizedDescription }

@@ -128,9 +128,9 @@ public struct TranslationCheckpointIndex: Sendable {
 public struct MediaProcessingCheckpoint: Codable, Equatable, Sendable {
     public let media: MediaIdentity
     public internal(set) var parameters: TaskParameters
-    // Absent in complete and legacy documents. A committed prefix cannot stand for the full source.
-    public internal(set) var extractionIncomplete: Bool?
-    public var allTranscribed: Bool { extractionIncomplete != true && chunks.allSatisfy(\.isCompleted) }
+    // A committed prefix cannot stand for the full source.
+    public internal(set) var extractionComplete = true
+    public var allTranscribed: Bool { extractionComplete && chunks.allSatisfy(\.isCompleted) }
     public internal(set) var chunks: [TranscriptionChunkCheckpoint]
     public internal(set) var translationBatches: [TranslationBatchCheckpoint]
 
@@ -279,14 +279,14 @@ public extension TaskMediaItem {
         } else {
             try initializeCheckpoint(parameters: parameters, ranges: ranges)
         }
-        checkpoint?.extractionIncomplete = true
+        checkpoint?.extractionComplete = false
         let requested = Set(ranges)
         return try requiredCheckpoint().chunks.filter { !$0.isCompleted && requested.contains($0.range) }
     }
 
     mutating func finishExtraction(ranges: [TranscriptionChunkRange]) throws {
         try reconcileTranscriptionChunks(ranges: ranges)
-        checkpoint?.extractionIncomplete = nil
+        checkpoint?.extractionComplete = true
         try settleProcessingStatus()
     }
 
@@ -471,7 +471,7 @@ public extension TaskMediaItem {
         var failure: String?
         var cancelled = false
         var interrupted = false
-        var unfinished = record.extractionIncomplete == true
+        var unfinished = !record.extractionComplete
         for chunk in record.chunks {
             switch chunk.state {
             case .failed(let reason, _): if failure == nil { failure = reason }

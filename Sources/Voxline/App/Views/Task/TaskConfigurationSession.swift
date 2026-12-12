@@ -26,7 +26,6 @@ final class TaskConfigurationSession {
 
     var existingItems: [TaskMediaItem]
     var candidates: [ImportCandidate] = []
-    private(set) var subtitleImports: [UUID: SubtitleImportSelection] = [:]
     private(set) var isInspecting = false
     private(set) var isSaving = false
     var errorMessage: String?
@@ -82,6 +81,7 @@ final class TaskConfigurationSession {
         let kind: TaskMediaKind
         var inspection: MediaInspection?
         var trackID: Int32?
+        var subtitle: SubtitleImportSelection?
         var error: String?
     }
 
@@ -95,12 +95,13 @@ final class TaskConfigurationSession {
     var requiresSpeechRecognition: Bool {
         if existingItems.isEmpty && candidates.isEmpty { return true }
         return existingItems.contains { $0.importedSubtitleOrigin == nil } ||
-        candidates.contains { $0.error == nil && subtitleImports[$0.id] == nil }
+            candidates.contains { $0.error == nil && $0.subtitle == nil }
     }
 
+    var validMediaCount: Int { existingItems.count + candidates.count { $0.error == nil } }
+
     var preflightBlockReason: String? {
-        let totalCount = existingItems.count + candidates.filter({ $0.error == nil }).count
-        if totalCount == 0 {
+        if validMediaCount == 0 {
             return String(localized: "请先添加音视频。", bundle: appLocalizationBundle)
         }
         for candidate in candidates where candidate.error == nil {
@@ -189,67 +190,39 @@ final class TaskConfigurationSession {
         updated.title = draftTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         if updated.title.isEmpty { updated.title = String(localized: "未命名任务", bundle: appLocalizationBundle) }
 
-        var newItems: [TaskMediaItem] = existingItems
-        var addedBookmarkPairs: [(TaskMediaItem, MediaInspection, Int32)] = []
+        updated.items = existingItems
+        try updated.updateParameters(TaskParameters(transcription: transcription, translation: translation),
+                                     discardingTranslations: discardingTranslations)
 
         for candidate in candidates {
+            try Task.checkCancellation()
+            var item = TaskMediaItem(id: candidate.id, title: candidate.url.deletingPathExtension().lastPathComponent,
+                                     kind: candidate.kind, source: .localFile(fileName: candidate.url.lastPathComponent))
             if let failure = candidate.error {
-                let failedItem = TaskMediaItem(
-                    id: candidate.id,
-                    title: candidate.url.deletingPathExtension().lastPathComponent,
-                    kind: candidate.kind,
-                    source: .localFile(fileName: candidate.url.lastPathComponent),
-                    status: .failed(reason: failure)
-                )
-                newItems.append(failedItem)
-                continue
-            }
-
-            guard let inspection = candidate.inspection, let trackID = candidate.trackID else {
-                throw TaskConfigurationError.missingTrack(candidate.url.lastPathComponent)
-            }
-
-            var item = TaskMediaItem(
-                id: candidate.id,
-                title: candidate.url.deletingPathExtension().lastPathComponent,
-                kind: candidate.kind,
-                source: .unassociated
-            )
-            try item.associateMedia(inspection.identity(audioTrackID: trackID))
-            newItems.append(item)
-            addedBookmarkPairs.append((item, inspection, trackID))
-        }
-
-        updated.items = newItems
-        try updated.updateParameters(TaskParameters(
-            transcription: transcription, translation: translation
-        ), discardingTranslations: discardingTranslations)
-
-        for (item, inspection, trackID) in addedBookmarkPairs {
-            do {
-                let alreadyScoped = scopedURLs.contains(inspection.url)
-                let access = alreadyScoped ? false : inspection.url.startAccessingSecurityScopedResource()
-                defer { if access { inspection.url.stopAccessingSecurityScopedResource() } }
-
-                let identity = try await inspector.confirm(inspection, audioTrackID: trackID)
-                try await mediaStore.save(mediaID: item.id, identity: identity, url: inspection.url)
-            } catch is CancellationError {
-                throw CancellationError()
-            } catch {
-                if let index = updated.items.firstIndex(where: { $0.id == item.id }) {
-                    updated.items[index] = TaskMediaItem(id: item.id, title: item.title, kind: item.kind,
-                        source: .localFile(fileName: inspection.url.lastPathComponent),
-                        status: .failed(reason: error.localizedDescription))
+                item.status = .failed(reason: failure)
+            } else {
+                guard let inspection = candidate.inspection, let trackID = candidate.trackID else {
+                    throw TaskConfigurationError.missingTrack(candidate.url.lastPathComponent)
                 }
+                let access = !scopedURLs.contains(candidate.url) && candidate.url.startAccessingSecurityScopedResource()
+                defer { if access { candidate.url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let identity = try await inspector.confirm(inspection, audioTrackID: trackID)
+                    try await mediaStore.save(mediaID: item.id, identity: identity, url: candidate.url)
+                    try item.associateMedia(identity)
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    item.status = .failed(reason: error.localizedDescription)
+                }
+            }
+            updated.items.append(item)
+            if item.media != nil, let selection = candidate.subtitle {
+                try updated.importOriginalSubtitles(mediaID: item.id, entries: selection.entries,
+                                                    origin: selection.origin, comparedTo: item)
             }
         }
         try Task.checkCancellation()
-        for item in updated.items {
-            if let selection = subtitleImports[item.id] {
-                try updated.importOriginalSubtitles(mediaID: item.id, entries: selection.entries,
-                    origin: selection.origin, comparedTo: item, replacingExisting: true)
-            }
-        }
         guard currentTask() == originalTask else { throw TaskValidationError.taskChanged }
         try updated.validate()
         try onCommit(updated)
@@ -290,7 +263,7 @@ final class TaskConfigurationSession {
                     case .success(let (inspection, subtitle)):
                         candidates[idx].inspection = inspection
                         if inspection.audioTracks.count == 1 { candidates[idx].trackID = inspection.audioTracks[0].id }
-                        subtitleImports[id] = subtitle
+                        candidates[idx].subtitle = subtitle
                     case .failure(let error): candidates[idx].error = error.localizedDescription
                     }
                 }

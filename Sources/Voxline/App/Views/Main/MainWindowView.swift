@@ -46,14 +46,14 @@ public struct MainWindowView: View {
             }
         }
         .sheet(item: $newTaskDraft) { draft in
-            TaskConfigurationView(task: Binding(get: { newTaskDraft ?? draft }, set: { newTaskDraft = $0 })) { prepared in
+            TaskConfigurationView(task: { draft }) { prepared in
                 try library.save(prepared)
                 selectedMediaID = nil
                 selectedTab = .task(prepared.id)
             }
         }
         .sheet(item: $configurationTask) { original in
-            TaskConfigurationView(task: Binding(get: { library.task(for: original.id) ?? original }, set: { configurationTask = $0 })) { prepared in
+            TaskConfigurationView(task: { library.task(for: original.id) ?? original }) { prepared in
                 guard TaskProcessingQueue.shared.taskID != prepared.id else { throw QueueError.busy }
                 try library.save(prepared)
             }

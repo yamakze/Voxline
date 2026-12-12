@@ -81,6 +81,9 @@ struct ProcessingTaskTests {
     }
 
     @Test func corruptedUnknownAndMalformedTasksAreExplicitErrors() throws {
+        #expect(throws: DomainValidationError.unsupportedVersion(7)) {
+            try TaskDocumentCodec.decode(Data(#"{"formatVersion":7}"#.utf8))
+        }
         #expect(throws: DomainValidationError.unsupportedVersion(99)) {
             try TaskDocumentCodec.decode(Data(#"{"formatVersion":99,"unknown":true}"#.utf8))
         }

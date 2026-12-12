@@ -1,7 +1,7 @@
 import Foundation
 
 public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
-    public static let currentFormatVersion = 7
+    public static let currentFormatVersion = 8
     public let formatVersion: Int
     public let id: UUID
     public var title: String
