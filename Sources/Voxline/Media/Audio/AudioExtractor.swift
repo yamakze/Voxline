@@ -17,6 +17,7 @@ public struct ExtractedAudio: Sendable {
 public actor AudioExtractor {
     public static let shared = AudioExtractor()
     private let directory: URL?
+    private var extracting = Set<UUID>()
     private static let sampleRate: Int32 = 16_000
     private static let maximumChunkFrames: Int64 = 120 * 16_000
 
@@ -24,12 +25,29 @@ public actor AudioExtractor {
 
     public func extract(mediaURL: URL, mediaID: UUID, identity: MediaIdentity,
                         onProgress: @Sendable (AudioExtractionProgress) -> Void = { _ in }) async throws -> ExtractedAudio {
+        try await extract(mediaURL: mediaURL, mediaID: mediaID, identity: identity, onChunk: nil, onProgress: onProgress)
+    }
+
+    public func extract(mediaURL: URL, mediaID: UUID, identity: MediaIdentity,
+                        onChunk: (@Sendable (TranscriptionAudio) async throws -> Void)?,
+                        onProgress: @Sendable (AudioExtractionProgress) -> Void = { _ in }) async throws -> ExtractedAudio {
         try Task.checkCancellation()
+        // Yielding a chunk suspends this actor while its cache is still being written.
+        guard extracting.insert(mediaID).inserted else { throw AudioExtractionError.cannotDecode }
+        defer { extracting.remove(mediaID) }
         let accessStarted = mediaURL.startAccessingSecurityScopedResource()
         defer { if accessStarted { mediaURL.stopAccessingSecurityScopedResource() } }
         var sourceURL = mediaURL
         sourceURL.removeAllCachedResourceValues()
         let before = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+        func checkSource() throws {
+            try Task.checkCancellation()
+            sourceURL.removeAllCachedResourceValues()
+            let after = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            guard before.fileSize == after.fileSize, before.contentModificationDate == after.contentModificationDate else {
+                throw MediaAccessError.fileChanged
+            }
+        }
         let inspection = try await MediaInspector.shared.inspect(mediaURL)
         let current = try inspection.identity(audioTrackID: identity.audioTrackID)
         guard identity.matchesContent(of: current) else { throw MediaAccessError.fileChanged }
@@ -58,9 +76,13 @@ public actor AudioExtractor {
         }
         let root = base.appendingPathComponent(mediaID.uuidString, isDirectory: true)
         let manifestURL = root.appendingPathComponent("audio.json")
+        let partialURL = root.appendingPathComponent("audio.partial.json")
+        var records: [AudioExtractionRecord.Chunk] = []
+        var expectedFrame: Int64?
         if FileManager.default.fileExists(atPath: root.path) {
+            let complete = FileManager.default.fileExists(atPath: manifestURL.path)
             do {
-                let record = try JSONDecoder().decode(AudioExtractionRecord.self, from: Data(contentsOf: manifestURL))
+                let record = try JSONDecoder().decode(AudioExtractionRecord.self, from: Data(contentsOf: complete ? manifestURL : partialURL))
                 guard record.formatVersion == 1, record.identity.matchesContent(of: identity), !record.chunks.isEmpty else {
                     throw AudioExtractionError.invalidCache
                 }
@@ -96,14 +118,9 @@ public actor AudioExtractor {
                     }
                     previousEnd = endFrame
                 }
-                sourceURL.removeAllCachedResourceValues()
-                let after = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-                guard before.fileSize == after.fileSize, before.contentModificationDate == after.contentModificationDate else {
-                    throw MediaAccessError.fileChanged
-                }
-                let result = try record.audio(in: root, reusedCache: true)
-                onProgress(.extracting(fraction: 1))
-                return result
+                try checkSource()
+                records = record.chunks
+                expectedFrame = previousEnd
             } catch is DecodingError {
                 onProgress(.cacheInvalidated(reason: String(localized: "音频缓存记录损坏，重新提取。", bundle: voxlineLocalizationBundle)))
             } catch AudioExtractionError.invalidCache {
@@ -111,15 +128,31 @@ public actor AudioExtractor {
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
                 onProgress(.cacheInvalidated(reason: String(localized: "音频缓存文件缺失，重新提取。", bundle: voxlineLocalizationBundle)))
             }
-            try Task.checkCancellation()
-            try FileManager.default.removeItem(at: root)
+            if records.isEmpty {
+                try Task.checkCancellation()
+                try FileManager.default.removeItem(at: root)
+            } else {
+                // A consumer error is never a cache miss. Deliver only after validating the entire prefix.
+                let cached = try AudioExtractionRecord(formatVersion: 1, identity: identity, chunks: records)
+                    .audio(in: root, reusedCache: true)
+                for chunk in cached.chunks {
+                    try Task.checkCancellation()
+                    try await onChunk?(chunk)
+                }
+                try checkSource()
+                if complete {
+                    onProgress(.extracting(fraction: 1))
+                    return cached
+                }
+            }
         }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let settings: [String: Any] = [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 16_000,
             AVNumberOfChannelsKey: 1, AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false]
         let reader = try AVAssetReader(asset: asset)
-        reader.timeRange = sourceRange
+        let start = expectedFrame.map { CMTime(value: $0, timescale: Self.sampleRate) } ?? sourceRange.start
+        reader.timeRange = CMTimeRange(start: start, end: sourceRange.end)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { throw AudioExtractionError.cannotDecode }
@@ -132,16 +165,18 @@ public actor AudioExtractor {
         var writer: AVAudioFile?
         var chunkStart: Int64 = 0
         var chunkFrames: Int64 = 0
-        var expectedFrame: Int64?
-        var records: [AudioExtractionRecord.Chunk] = []
-        // Finalizing is shared by size boundaries, source gaps, and the final packet.
-        func finishChunk() {
-            guard chunkFrames > 0 else { return }
+        // Persist a closed WAV before exposing it. Only a completed reader can promote the manifest.
+        func finishChunk() throws -> TranscriptionAudio {
             writer = nil
-            records.append(.init(sourceStartFrame: chunkStart, frameCount: chunkFrames))
+            try checkSource()
+            let chunk = AudioExtractionRecord.Chunk(sourceStartFrame: chunkStart, frameCount: chunkFrames)
+            records.append(chunk)
             chunkFrames = 0
+            let record = AudioExtractionRecord(formatVersion: 1, identity: identity, chunks: records)
+            try JSONEncoder().encode(record).write(to: partialURL, options: .atomic)
+            return try chunk.audio(in: root, index: records.count - 1)
         }
-        onProgress(.extracting(fraction: 0))
+        onProgress(.extracting(fraction: Double(expectedFrame ?? 0) / Double(sourceEndFrame)))
         let clock = ContinuousClock()
         var nextProgressUpdate = clock.now + .milliseconds(200)
         // Maximum minor edit-list / codec priming overlap tolerated by skipping already-emitted frames (50 ms at 16 kHz).
@@ -194,7 +229,10 @@ public actor AudioExtractor {
                     try writer?.write(from: buffer)
                     chunkFrames += Int64(gap)
                 case .splitChunk:
-                    finishChunk()
+                    if chunkFrames > 0 {
+                        let chunk = try finishChunk()
+                        try await onChunk?(chunk)
+                    }
                 }
             }
             var offset = 0
@@ -220,11 +258,14 @@ public actor AudioExtractor {
                     throw AudioExtractionError.invalidPCM
                 }
                 buffer.frameLength = AVAudioFrameCount(count)
-                guard let writer else { throw AudioExtractionError.invalidPCM }
-                try writer.write(from: buffer)
+                guard writer != nil else { throw AudioExtractionError.invalidPCM }
+                try writer?.write(from: buffer)
                 offset += count
                 chunkFrames += Int64(count)
-                if chunkFrames == Self.maximumChunkFrames { finishChunk() }
+                if chunkFrames == Self.maximumChunkFrames, packetStart + Int64(offset) < sourceEndFrame {
+                    let chunk = try finishChunk()
+                    try await onChunk?(chunk)
+                }
             }
             expectedFrame = packetStart + Int64(playableFrames)
             let sourceEndMilliseconds = Double(packetStart + Int64(playableFrames)) / 16
@@ -239,17 +280,14 @@ public actor AudioExtractor {
         }
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? AudioExtractionError.incompleteDecode }
-        finishChunk()
+        let last = chunkFrames > 0 ? try finishChunk() : nil
         guard !records.isEmpty else { throw AudioExtractionError.emptyAudio }
-        sourceURL.removeAllCachedResourceValues()
-        let after = try sourceURL.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-        guard before.fileSize == after.fileSize, before.contentModificationDate == after.contentModificationDate else {
-            throw MediaAccessError.fileChanged
-        }
-        let record = AudioExtractionRecord(formatVersion: 1, identity: identity, chunks: records)
+        try checkSource()
+        let result = try AudioExtractionRecord(formatVersion: 1, identity: identity, chunks: records)
+            .audio(in: root, reusedCache: false)
+        try FileManager.default.moveItem(at: partialURL, to: manifestURL)
+        if let last { try await onChunk?(last) }
         try Task.checkCancellation()
-        let result = try record.audio(in: root, reusedCache: false)
-        try JSONEncoder().encode(record).write(to: manifestURL, options: .atomic)
         onProgress(.extracting(fraction: 1))
         return result
     }
@@ -277,15 +315,20 @@ private struct AudioExtractionRecord: Codable {
     let formatVersion: Int
     let identity: MediaIdentity
     let chunks: [Chunk]
-    struct Chunk: Codable { let sourceStartFrame: Int64; let frameCount: Int64 }
+    struct Chunk: Codable {
+        let sourceStartFrame: Int64
+        let frameCount: Int64
+
+        func audio(in directory: URL, index: Int) throws -> TranscriptionAudio {
+            try TranscriptionAudio(localURL: AudioExtractor.chunkURL(in: directory, index: index),
+                sourceStartMilliseconds: sourceStartFrame / 16,
+                // Cover fractional milliseconds so a final PCM frame cannot become zero duration.
+                durationMilliseconds: (frameCount + 15) / 16)
+        }
+    }
 
     func audio(in directory: URL, reusedCache: Bool) throws -> ExtractedAudio {
-        let audio = try chunks.enumerated().map { index, chunk in
-            try TranscriptionAudio(localURL: AudioExtractor.chunkURL(in: directory, index: index),
-                sourceStartMilliseconds: chunk.sourceStartFrame / 16,
-                // Cover fractional milliseconds so a final PCM frame cannot become zero duration.
-                durationMilliseconds: chunk.frameCount / 16 + (chunk.frameCount % 16 == 0 ? 0 : 1))
-        }
+        let audio = try chunks.enumerated().map { try $0.element.audio(in: directory, index: $0.offset) }
         return ExtractedAudio(chunks: audio, reusedCache: reusedCache)
     }
 }

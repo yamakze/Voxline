@@ -40,6 +40,42 @@ struct AudioExtractionTests {
         #expect(cached.chunks.map(\.localURL) == audio.chunks.map(\.localURL))
     }
 
+    @Test func interruptedStreamReplaysClosedPrefixAndSeeksToFirstMissingFrame() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("long.wav")
+        try AudioFixture.write(to: url, frameCount: 121 * 16_000, sample: 0.25)
+        let identity = try await MediaInspector.shared.inspect(url).identity(audioTrackID: 1)
+        let id = UUID()
+        let extractor = AudioExtractor(directory: directory)
+        let root = directory.appendingPathComponent(id.uuidString)
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        await #expect(throws: CancellationError.self) {
+            try await extractor.extract(mediaURL: url, mediaID: id, identity: identity, onChunk: { chunk in
+                #expect(try AVAudioFile(forReading: chunk.localURL).length == 120 * 16_000)
+                try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: chunk.localURL.path)
+                throw CancellationError()
+            })
+        }
+        #expect(!FileManager.default.fileExists(atPath: root.appendingPathComponent("audio.json").path))
+        let starts = Mutex<[Int64]>([])
+        let resumed = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity, onChunk: { chunk in
+            starts.withLock { $0.append(chunk.sourceStartMilliseconds) }
+        })
+        #expect(starts.withLock { $0 } == [0, 120_000])
+        #expect(resumed.chunks.map(\.durationMilliseconds) == [120_000, 1000])
+        let first = try #require(resumed.chunks.first)
+        #expect(try first.localURL.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == date)
+        // A downstream error must not evict an otherwise complete cache or restart delivery.
+        await #expect(throws: AudioExtractionError.invalidCache) {
+            try await extractor.extract(mediaURL: url, mediaID: id, identity: identity,
+                                        onChunk: { _ in throw AudioExtractionError.invalidCache })
+        }
+        let cached = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity)
+        #expect(cached.reusedCache)
+    }
+
     @Test func finalFractionalMillisecondKeepsItsPCMFrame() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

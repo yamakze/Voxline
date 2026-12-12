@@ -22,6 +22,23 @@ struct TaskProcessingQueueTests {
         return (directory, library, task)
     }
 
+    @Test func interruptedExtractionKeepsPrefixAndResumesOnlyRemainingAudio() async throws {
+        let (directory, library, task) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pipeline = ControlledPipeline(interruptExtraction: true)
+        let queue = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: TranslationNotExpected())
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+        #expect(saved.items[0].cues.count == 1)
+        #expect(!saved.items[0].hasSourceSubtitles)
+        #expect(saved.items[0].canResumeProcessing)
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        #expect(library.task(for: task.id)?.items[0].status == .completed)
+        #expect(await pipeline.events.filter { $0.hasPrefix("decode:") }.count == 2)
+    }
+
     @Test func failuresContinueInOrderAndRetrySkipsCommittedChunksAndKeepsEdits() async throws {
         let (directory, library, task) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -961,6 +978,7 @@ struct TaskProcessingQueueTests {
 
 /// Test-only deterministic boundary; the product singleton always uses the local native pipeline.
 private actor ControlledPipeline: MediaTranscriptionPipeline {
+    private var interruptExtraction: Bool
     private var failingMedia: UUID?
     private var holdStart: Int64?
     private var held: CheckedContinuation<Void, Never>?
@@ -972,12 +990,24 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
     private(set) var settingsUsed: [TranscriptionSettings] = []
 
     init(failFirstChunkOf: UUID? = nil, holdFirstDecode: Bool = false, holdStartMilliseconds: Int64? = nil,
-         cuesPerChunk: Int = 1, audioURL: URL? = nil, retainCloudRecognitionOnFailure: Bool = false) {
+         cuesPerChunk: Int = 1, audioURL: URL? = nil, retainCloudRecognitionOnFailure: Bool = false, interruptExtraction: Bool = false) {
+        self.interruptExtraction = interruptExtraction
         failingMedia = failFirstChunkOf
         holdStart = holdFirstDecode ? 0 : holdStartMilliseconds
         self.cuesPerChunk = cuesPerChunk
         self.audioURL = audioURL
         self.retainCloudRecognitionOnFailure = retainCloudRecognitionOnFailure
+    }
+
+    func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
+                        yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
+        let audio = try await extract(item: item, progress: progress)
+        if interruptExtraction {
+            interruptExtraction = false
+            try await yield([audio[0]])
+            throw AudioExtractionError.incompleteDecode
+        }
+        try await yield(audio)
     }
 
     func waitForHeldDecode() async {

@@ -221,7 +221,7 @@ public struct TaskMediaItem: Codable, Equatable, Identifiable, Sendable {
 
     public var hasCompletedTranscription: Bool {
         guard let checkpoint else { return false }
-        return !checkpoint.chunks.isEmpty && checkpoint.chunks.allSatisfy(\.isCompleted)
+        return !checkpoint.chunks.isEmpty && checkpoint.allTranscribed
     }
 
     public var hasSourceSubtitles: Bool {

@@ -128,6 +128,9 @@ public struct TranslationCheckpointIndex: Sendable {
 public struct MediaProcessingCheckpoint: Codable, Equatable, Sendable {
     public let media: MediaIdentity
     public internal(set) var parameters: TaskParameters
+    // Absent in complete and legacy documents. A committed prefix cannot stand for the full source.
+    public internal(set) var extractionIncomplete: Bool?
+    public var allTranscribed: Bool { extractionIncomplete != true && chunks.allSatisfy(\.isCompleted) }
     public internal(set) var chunks: [TranscriptionChunkCheckpoint]
     public internal(set) var translationBatches: [TranslationBatchCheckpoint]
 
@@ -166,7 +169,6 @@ public struct MediaProcessingCheckpoint: Codable, Equatable, Sendable {
             }
         }
         // Recognition and translation snapshots describe past work, not the editable timeline.
-        let allTranscribed = chunks.allSatisfy(\.isCompleted)
         var batchIDs = Set<UUID>()
         var activeIDs = Set<UUID>()
         for batch in translationBatches {
@@ -261,6 +263,31 @@ public extension TaskMediaItem {
         self = updated
     }
 
+    mutating func planExtractedAudio(parameters: TaskParameters, ranges: [TranscriptionChunkRange],
+                                     through end: Int64) throws -> [TranscriptionChunkCheckpoint] {
+        guard let first = ranges.first else { throw CheckpointError.invalidRange }
+        if let record = checkpoint {
+            guard record.parameters == parameters, let media, record.media.matchesContent(of: media) else {
+                throw CheckpointError.incompatibleContext
+            }
+            let retained = record.chunks.filter { !$0.isCompleted &&
+                ($0.range.sourceStartMilliseconds >= end ||
+                 $0.range.sourceStartMilliseconds + $0.range.durationMilliseconds <= first.sourceStartMilliseconds) }
+            try reconcileTranscriptionChunks(ranges: retained.map(\.range) + ranges)
+        } else {
+            try initializeCheckpoint(parameters: parameters, ranges: ranges)
+        }
+        checkpoint?.extractionIncomplete = true
+        let requested = Set(ranges)
+        return try requiredCheckpoint().chunks.filter { !$0.isCompleted && requested.contains($0.range) }
+    }
+
+    mutating func finishExtraction(ranges: [TranscriptionChunkRange]) throws {
+        try reconcileTranscriptionChunks(ranges: ranges)
+        checkpoint?.extractionIncomplete = nil
+        try settleProcessingStatus()
+    }
+
     private func validatedChunkIndex(_ chunkID: UUID, in record: MediaProcessingCheckpoint, at position: Int?) throws -> Int {
         guard let media, record.media.matchesContent(of: media) else { throw CheckpointError.incompatibleContext }
         guard let index = position ?? record.chunks.firstIndex(where: { $0.id == chunkID }),
@@ -350,7 +377,7 @@ public extension TaskMediaItem {
     /// Prepare a complete plan with one cue index and one recovery scan.
     mutating func prepareTranslationBatches(cueIDBatches: [[UUID]]) throws -> [UUID] {
         var record = try requiredCheckpoint()
-        guard record.parameters.translation != nil, record.chunks.allSatisfy(\.isCompleted) else { throw CheckpointError.incompleteWork }
+        guard record.parameters.translation != nil, record.allTranscribed else { throw CheckpointError.incompleteWork }
         let positions = try cuePositions()
         let plan = try recoveryPlan(media: record.media, parameters: record.parameters, ranges: record.chunks.map(\.range))
         let reusable = Set(plan.translationBatchIDs)
@@ -440,7 +467,7 @@ public extension TaskMediaItem {
         var failure: String?
         var cancelled = false
         var interrupted = false
-        var unfinished = false
+        var unfinished = record.extractionIncomplete == true
         for chunk in record.chunks {
             switch chunk.state {
             case .failed(let reason, _): if failure == nil { failure = reason }
@@ -518,7 +545,7 @@ public extension TaskMediaItem {
                 reserved.formUnion(batch.inputs.map(\.cueID))
             } else { outdated.append(batch.id) }
         }
-        let allTranscribed = record.chunks.allSatisfy(\.isCompleted)
+        let allTranscribed = record.allTranscribed
         return MediaRecoveryPlan(transcriptionChunkIDs: record.chunks.filter { !$0.isCompleted }.map(\.id),
             translationBatchIDs: reusable, outdatedTranslationBatchIDs: outdated,
             untranslatedCueIDs: allTranscribed && parameters.translation != nil ?
