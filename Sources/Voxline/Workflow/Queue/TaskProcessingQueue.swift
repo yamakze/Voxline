@@ -211,11 +211,11 @@ public final class TaskProcessingQueue {
             if let translation = parameters.translation {
                 try await translateMedia(taskID: taskID, mediaID: mediaID, settings: translation)
             } else {
-                try updateMedia(taskID: taskID, mediaID: mediaID) { $0.status = .completed }
+                try await updateMedia(taskID: taskID, mediaID: mediaID) { $0.status = .completed }
             }
             return
         }
-        try updateMedia(taskID: taskID, mediaID: mediaID) { $0.status = .running(stage: .audioExtraction) }
+        try await updateMedia(taskID: taskID, mediaID: mediaID) { $0.status = .running(stage: .audioExtraction) }
         let extractionID = UUID()
         progressID = extractionID
         progressText = String(localized: "正在检查与提取音频", bundle: voxlineLocalizationBundle)
@@ -260,7 +260,7 @@ public final class TaskProcessingQueue {
             audio = remaining
             try Task.checkCancellation()
         } catch {
-            try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                 $0.status = Task.isCancelled || error is CancellationError ? .cancelled : .failed(reason: error.localizedDescription)
             }
             return
@@ -271,14 +271,14 @@ public final class TaskProcessingQueue {
                                                          durationMilliseconds: $0.durationMilliseconds) }
         let chunkIDs: [UUID]
         do {
-            chunkIDs = try updateMedia(taskID: taskID, mediaID: mediaID) { item in
+            chunkIDs = try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
                 if item.checkpoint == nil { try item.initializeCheckpoint(parameters: parameters, ranges: ranges) }
                 else { try item.reconcileTranscriptionChunks(ranges: ranges) }
                 guard let checkpoint = item.checkpoint else { throw CheckpointError.missingCheckpoint }
                 return try item.recoveryPlan(media: media, parameters: parameters, ranges: checkpoint.chunks.map(\.range)).transcriptionChunkIDs
             }
         } catch let error as CheckpointError {
-            try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
             return
         }
         var audioByRange: [TranscriptionChunkRange: TranscriptionAudio] = [:]
@@ -294,7 +294,7 @@ public final class TaskProcessingQueue {
         }
         for chunkID in chunkIDs {
             if Task.isCancelled {
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
                 return
             }
             guard let chunks = library.task(for: taskID)?.items.first(where: { $0.id == mediaID })?.checkpoint?.chunks,
@@ -308,7 +308,7 @@ public final class TaskProcessingQueue {
                 } else { savedRecognition = nil }
             default: savedRecognition = nil
             }
-            let sourceID = try updateMedia(taskID: taskID, mediaID: mediaID) { try $0.beginTranscriptionChunk(chunkID, at: index) }
+            let sourceID = try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.beginTranscriptionChunk(chunkID, at: index) }
             let decodingID = UUID()
             progressID = decodingID
             progressText = String(localized: "正在转写 \(Int(Double(index) / Double(chunks.count) * 100))%", bundle: voxlineLocalizationBundle)
@@ -342,12 +342,12 @@ public final class TaskProcessingQueue {
                 if Task.isCancelled || error is CancellationError || failure?.isCancelled == true {
                     var cancelledEvidence = failure?.evidence
                     cancelledEvidence?.outcome = .cancelled
-                    try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                    try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                         try $0.recordTranscriptionCancellation(chunkID, sourceID: sourceID, evidence: cancelledEvidence)
                     }
                     return
                 }
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                     try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: failure?.evidence ?? savedRecognition)
                 }
                 if let failure, case .http(let status, _) = failure.cause as? CloudTranscriptionError,
@@ -359,7 +359,7 @@ public final class TaskProcessingQueue {
                 var cancelledEvidence = evidence
                 cancelledEvidence.outcome = .cancelled
                 cancelledEvidence.failureReason = String(localized: "处理已取消，保留未提交的转写证据。", bundle: voxlineLocalizationBundle)
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                     try $0.recordTranscriptionCancellation(chunkID, sourceID: sourceID, evidence: cancelledEvidence)
                 }
                 return
@@ -367,7 +367,7 @@ public final class TaskProcessingQueue {
             let result: SubtitleSegmentationResult
             do { result = try SubtitleSegmenter.segment(evidence, sourceID: sourceID, mediaDurationMilliseconds: media.durationMilliseconds) }
             catch {
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                     try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
                 }
                 continue
@@ -375,17 +375,17 @@ public final class TaskProcessingQueue {
             // Saving is outside the Provider catch: I/O failure must stop the queue rather than be
             // mistaken for a failed inference and allow later work to overwrite unsaved results.
             do {
-                try updateMedia(taskID: taskID, mediaID: mediaID) { try $0.commitTranscriptionChunk(chunkID, result: result, at: index) }
+                try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.commitTranscriptionChunk(chunkID, result: result, at: index) }
             } catch let error as DomainValidationError {
                 // A newly submitted range can conflict with manual timing. Keep the edit and the
                 // raw inference, fail this range, and let the other media continue.
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                     try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
                 }
             }
         }
         if parameters.translation == nil, chunkIDs.isEmpty {
-            try updateMedia(taskID: taskID, mediaID: mediaID) { $0.status = .completed }
+            try await updateMedia(taskID: taskID, mediaID: mediaID) { $0.status = .completed }
         }
         if let translation = parameters.translation {
             try await translateMedia(taskID: taskID, mediaID: mediaID, settings: translation)
@@ -397,7 +397,7 @@ public final class TaskProcessingQueue {
               let checkpoint = item.checkpoint else { throw CheckpointError.missingCheckpoint }
         guard checkpoint.chunks.allSatisfy(\.isCompleted) else { return }
         if Task.isCancelled {
-            try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
             return
         }
         let plan = try item.recoveryPlan(media: checkpoint.media, parameters: checkpoint.parameters, ranges: checkpoint.chunks.map(\.range))
@@ -406,14 +406,14 @@ public final class TaskProcessingQueue {
             newBatches = try SubtitleTranslationBatchPlanner.batches(cues: item.cues, pendingIDs: plan.untranslatedCueIDs,
                 targetLanguage: settings.targetLanguage, batchSize: settings.batchSize)
         } catch {
-            try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
             return
         }
-        let batchIDs = try updateMedia(taskID: taskID, mediaID: mediaID) { item in
+        let batchIDs = try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
             try plan.translationBatchIDs + item.prepareTranslationBatches(cueIDBatches: newBatches)
         }
         if batchIDs.isEmpty {
-            try updateMedia(taskID: taskID, mediaID: mediaID) {
+            try await updateMedia(taskID: taskID, mediaID: mediaID) {
                 try $0.settleProcessingStatus()
             }
             return
@@ -431,18 +431,18 @@ public final class TaskProcessingQueue {
         batchLoop: while batchPosition < pendingBatchIDs.count {
             let batchID = pendingBatchIDs[batchPosition]
             if Task.isCancelled {
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
                 return
             }
             let request: SubtitleTranslationRequest
             do {
-                request = try updateMedia(taskID: taskID, mediaID: mediaID) { item in
+                request = try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
                     let batch = try item.beginTranslationBatch(batchID, using: workIndex)
                     return try SubtitleTranslationRequest(inputs: batch.inputs, cues: item.cues,
                         cuePosition: { workIndex.cuePosition($0, in: item.cues) })
                 }
             } catch let error as CheckpointError {
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
                 return
             }
             guard let current = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }) else { throw CheckpointError.taskUnavailable }
@@ -465,7 +465,7 @@ public final class TaskProcessingQueue {
                     try Task.checkCancellation()
                 } catch {
                     if Task.isCancelled || error is CancellationError {
-                        try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationCancellation(batchID) }
+                        try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationCancellation(batchID) }
                         return
                     }
                     if (error as? SubtitleTranslationError)?.isRecoverableResponse == true {
@@ -478,11 +478,11 @@ public final class TaskProcessingQueue {
                         if request.inputs.count > 1, !splitChildren.contains(batchID) {
                             let childIDs: [UUID]
                             do {
-                                childIDs = try updateMedia(taskID: taskID, mediaID: mediaID) {
+                                childIDs = try await updateMedia(taskID: taskID, mediaID: mediaID) {
                                     try $0.splitTranslationBatch(batchID, using: workIndex)
                                 }
                             } catch let error as CheckpointError {
-                                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                                     try $0.recordTranslationFailure(batchID, reason: error.localizedDescription)
                                 }
                                 return
@@ -498,7 +498,7 @@ public final class TaskProcessingQueue {
                     }
                     let delay = (error as? SubtitleTranslationError)?.retryDelay(attempt: retries + 1, jitter: retryJitter())
                     guard let delay, retries < 3 else {
-                        try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                        try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                             try $0.recordTranslationFailure(batchID, reason: error.localizedDescription, pauseForRetry: delay != nil)
                         }
                         return
@@ -511,9 +511,9 @@ public final class TaskProcessingQueue {
                         try Task.checkCancellation()
                     } catch {
                         if Task.isCancelled || error is CancellationError {
-                            try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationCancellation(batchID) }
+                            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationCancellation(batchID) }
                         } else {
-                            try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationFailure(batchID, reason: error.localizedDescription) }
+                            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationFailure(batchID, reason: error.localizedDescription) }
                         }
                         return
                     }
@@ -522,12 +522,20 @@ public final class TaskProcessingQueue {
             }
             guard let outputs else { throw CheckpointError.staleResult }
             do {
-                try updateMedia(taskID: taskID, mediaID: mediaID) { try $0.commitTranslationBatch(batchID, outputs: outputs, using: workIndex) }
+                try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.commitTranslationBatch(batchID, outputs: outputs, using: workIndex) }
             } catch let error as CheckpointError {
-                try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationFailure(batchID, reason: error.localizedDescription) }
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { try $0.recordTranslationFailure(batchID, reason: error.localizedDescription) }
                 return
             }
             batchPosition += 1
+        }
+    }
+
+    @discardableResult
+    private func updateMedia<Result>(taskID: UUID, mediaID: UUID, publishingImmediately: Bool = false, mutation: (inout TaskMediaItem) throws -> Result) async throws -> Result {
+        try await library.commitWorkerCheckpoint(taskID: taskID, publishingImmediately: publishingImmediately) { task in
+            guard let index = task.items.firstIndex(where: { $0.id == mediaID }) else { throw CheckpointError.unknownWork }
+            return try mutation(&task.items[index])
         }
     }
 

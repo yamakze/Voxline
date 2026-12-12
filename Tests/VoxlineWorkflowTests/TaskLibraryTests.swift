@@ -6,6 +6,24 @@ import VoxlineCore
 @Suite("Task document persistence", .serialized)
 @MainActor
 struct TaskLibraryTests {
+    @Test func workerRebasesOnAnEditBeforePublishing() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = TaskLibrary(tasksDirectory: root)
+        var edit = ProcessingTask(title: "Original")
+        try library.save(edit)
+        library.protectedTaskID = edit.id
+        edit.title = "Edited"
+        try await library.commitWorkerCheckpoint(taskID: edit.id, publishingImmediately: false) { snapshot in
+            if snapshot.title == "Original" { try library.save(edit) }
+            snapshot.items.append(.init(title: "Media", kind: .video, source: .unassociated))
+        }
+        let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: edit.id)))
+        #expect(saved.title == "Edited")
+        #expect(saved.items.count == 1)
+        #expect(library.task(for: edit.id) == saved)
+    }
+
     @Test func deletionRetainsSameIDCopiesAndMigratedMediaUntilLastKnownReference() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

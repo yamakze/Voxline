@@ -78,7 +78,7 @@ struct IOSMediaDetailView: View {
                             do { try session.undo(in: current) { try library.storage.updateItem($0, taskID: taskID, comparedTo: $1) } }
                             catch { session.errorMessage = error.localizedDescription }
                         } label: { Image(systemName: "arrow.uturn.backward") }
-                            .disabled(!session.canUndo(in: item) || library.queue.taskID != nil).accessibilityLabel(L("撤销"))
+                            .disabled(!session.canUndo(in: item) || library.queue.taskID == taskID).accessibilityLabel(L("撤销"))
                         mediaActionMenu(item)
                     }
                 }
@@ -226,7 +226,7 @@ struct IOSMediaDetailView: View {
                     VStack(spacing: 12) {
                         ContentUnavailableView(L("暂无字幕内容"), systemImage: "character.bubble")
                         Button(L("导入原文字幕…")) { importState.presentation = .original }
-                            .buttonStyle(.borderedProminent).controlSize(.small).disabled(library.queue.taskID != nil || item.media == nil)
+                            .buttonStyle(.borderedProminent).controlSize(.small).disabled(library.queue.taskID == taskID || item.media == nil)
                     }
                     .padding(.vertical, 30)
                 }
@@ -235,7 +235,7 @@ struct IOSMediaDetailView: View {
                     ProofreadingCueRow(
                         cue: row.cue, nextCue: row.nextCue, session: session,
                         isActive: activeIDs.contains(row.cue.id),
-                        canRetranslate: task?.parameters.translation != nil, isTaskRunning: library.queue.taskID != nil,
+                        canRetranslate: library.queue.taskID == nil && task?.parameters.translation != nil, isTaskRunning: library.queue.taskID == taskID,
                         onSeek: { followsPlayback = true; playback.seek(toMilliseconds: $0) },
                         onRetranslate: { cue in
                             do { try library.queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: [cue.id]) }
@@ -270,7 +270,7 @@ struct IOSMediaDetailView: View {
             Spacer()
             if let adjacent = selectedAdjacentCues(in: item) {
                 Button { structureState.presentation = .merging(adjacent) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
-                    .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID != nil)
+                    .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID == taskID)
             }
             if task?.parameters.translation != nil {
                 Button { session.retranslatingCues = item.cues.filter { session.selectedCueIDs.contains($0.id) } } label: {
@@ -282,7 +282,7 @@ struct IOSMediaDetailView: View {
                 deleteCues(item.cues.filter { session.selectedCueIDs.contains($0.id) }, in: item, clearSelection: true)
             } label: { Image(systemName: "trash").font(.subheadline) }
                 .buttonStyle(.bordered).controlSize(.small).tint(.red)
-                .disabled(session.selectedCueIDs.isEmpty || library.queue.taskID != nil).accessibilityLabel(L("删除"))
+                .disabled(session.selectedCueIDs.isEmpty || library.queue.taskID == taskID).accessibilityLabel(L("删除"))
         }
         .padding(.horizontal, 16).padding(.vertical, 10).nativeControlSurface(cornerRadius: 14)
         .padding(.horizontal, 14).padding(.bottom, 10).shadow(color: .black.opacity(0.12), radius: 8, y: 3)
@@ -290,13 +290,13 @@ struct IOSMediaDetailView: View {
 
     private func mediaActionMenu(_ item: TaskMediaItem) -> some View {
         Menu {
-            Button(L("添加字幕…"), systemImage: "plus") { structureState.insert(at: playback.currentTimeSeconds) }.disabled(library.queue.taskID != nil)
+            Button(L("添加字幕…"), systemImage: "plus") { structureState.insert(at: playback.currentTimeSeconds) }.disabled(library.queue.taskID == taskID)
             if !item.cues.isEmpty {
                 Button(L("选择字幕…"), systemImage: "checkmark.circle") { withAnimation(.easeInOut(duration: 0.2)) { session.isSelecting = true } }
-                    .disabled(library.queue.taskID != nil)
+                    .disabled(library.queue.taskID == taskID)
             }
             Divider()
-            SubtitleImportActions(state: importState, item: item, isDisabled: library.queue.taskID != nil || session.editingSnapshot != nil)
+            SubtitleImportActions(state: importState, item: item, isDisabled: library.queue.taskID == taskID || session.editingSnapshot != nil)
             Divider()
             Menu {
                 Button(L("导出原文字幕 (.srt)"), systemImage: "doc.text") { shareSRT(kind: .source, item: item) }.disabled(item.cues.isEmpty)

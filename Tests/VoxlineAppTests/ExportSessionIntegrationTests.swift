@@ -6,6 +6,23 @@ import VoxlineMedia
 
 @Suite("Export session integration", .serialized) @MainActor
 struct ExportSessionIntegrationTests {
+    @Test func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {
+        let shelf = VideoExportShelf()
+        let item = TaskMediaItem(title: "Missing source", kind: .video, source: .unassociated)
+        let session = SubtitleEmbeddingSession(item: item, task: nil)
+        let file = try TemporaryExportFile(fileName: session.fileName)
+        session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
+        shelf.minimize(.embedding(session))
+        shelf.dismiss(.embedding(session))
+        while session.isExporting { await Task.yield() }
+        #expect(shelf.exports.count == 1)
+        let retained = try #require(shelf.exports.first)
+        #expect(retained.session === session)
+        #expect(retained.session.errorMessage != nil)
+        shelf.reopen(retained)
+        #expect(shelf.exports.isEmpty)
+    }
+
     @Test func burnInSessionDefaultsAndOptionChangesResetStaleState() throws {
         var translatedCue = try SubtitleCue(
             id: UUID(),

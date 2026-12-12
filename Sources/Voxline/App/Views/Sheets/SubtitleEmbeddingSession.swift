@@ -5,7 +5,7 @@ import VoxlineMedia
 
 /// Shared export operation; platform sheets choose a destination and present the result.
 @Observable @MainActor
-final class SubtitleEmbeddingSession {
+final class SubtitleEmbeddingSession: VideoExportSession {
     let item: TaskMediaItem
     let missingTranslationCount: Int
     private let parameters: TaskParameters?

@@ -28,6 +28,7 @@ public final class TaskLibrary {
     }
 
     public private(set) var sharedDocuments: SharedTaskDocuments?
+    @ObservationIgnored private var workerRevision = UUID()
     public var protectedTaskID: UUID?
     public var onMediaSourcesSaved: (@MainActor (ProcessingTask) -> Void)?
 
@@ -72,6 +73,7 @@ public final class TaskLibrary {
     }
 
     public func register(_ task: ProcessingTask, at url: URL?) {
+        if task.id == protectedTaskID { workerRevision = UUID() }
         let fileURL = url ?? defaultURL(for: task.id)
         if sharedDocuments?.contains(fileURL) != true, openTasks[task.id]?.url != fileURL {
             noteRecentDocument(fileURL)
@@ -91,7 +93,12 @@ public final class TaskLibrary {
     public func save(_ task: ProcessingTask, at url: URL? = nil, publishingImmediately: Bool = true) throws -> SaveOutcome {
         let targetURL = url ?? self.url(for: task.id) ?? defaultURL(for: task.id)
         let previousMedia = self.task(for: task.id)?.items.map(\.media)
-        try persist(task, to: targetURL)
+        try persist(TaskDocumentCodec.encode(task), to: targetURL)
+        return publishSavedTask(task, at: targetURL, previousMedia: previousMedia, publishingImmediately: publishingImmediately)
+    }
+
+    private func publishSavedTask(_ task: ProcessingTask, at targetURL: URL, previousMedia: [MediaIdentity?]?,
+                                  publishingImmediately: Bool) -> SaveOutcome {
         register(task, at: targetURL)
         guard let documents = sharedDocuments, documents.contains(targetURL) else { return .local }
         if previousMedia != task.items.map(\.media) { onMediaSourcesSaved?(task) }
@@ -155,8 +162,48 @@ public final class TaskLibrary {
         return result
     }
 
-    private func persist(_ task: ProcessingTask, to url: URL) throws {
-        let data = try TaskDocumentCodec.encode(task)
+    /// UI edits and cancellation may arrive during encoding. Replay the mutation on the latest
+    /// snapshot before committing. Only the atomic rename runs on the main actor for managed files.
+    func commitWorkerCheckpoint<Result>(taskID: UUID, publishingImmediately: Bool,
+                                        mutation: (inout ProcessingTask) throws -> Result) async throws -> Result {
+        while let original = task(for: taskID), protectedTaskID == taskID {
+            let revision = workerRevision
+            var current = original
+            let result = try mutation(&current)
+            let target = url(for: taskID) ?? defaultURL(for: taskID)
+            let managed = target.deletingLastPathComponent().standardizedFileURL.path == tasksDirectory.standardizedFileURL.path
+                && sharedDocuments?.contains(target) != true
+            let (data, staged) = try await Task.detached(priority: .userInitiated) { [current] in
+                let data = try TaskDocumentCodec.encode(current)
+                guard managed else { return (data, nil as URL?) }
+                let directory = target.deletingLastPathComponent()
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                let file = directory.appendingPathComponent(".\(UUID()).tmp")
+                try data.write(to: file, options: .withoutOverwriting)
+                return (data, file)
+            }.value
+            guard revision == workerRevision, protectedTaskID == taskID else {
+                if let staged { try FileManager.default.removeItem(at: staged) }
+                continue
+            }
+            if let staged {
+                guard rename(staged.path, target.path) == 0 else {
+                    let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    try FileManager.default.removeItem(at: staged)
+                    throw error
+                }
+            } else {
+                // External and shared documents retain their scoped/coordinated commit semantics.
+                try persist(data, to: target)
+            }
+            _ = publishSavedTask(current, at: target, previousMedia: original.items.map(\.media),
+                                 publishingImmediately: publishingImmediately)
+            return result
+        }
+        throw CheckpointError.taskUnavailable
+    }
+
+    private func persist(_ data: Data, to url: URL) throws {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         if let sharedDocuments, sharedDocuments.contains(url) {

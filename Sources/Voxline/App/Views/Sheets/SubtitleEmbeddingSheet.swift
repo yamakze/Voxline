@@ -13,8 +13,6 @@ public typealias IOSSubtitleEmbeddingSheet = SubtitleEmbeddingSheet
 #endif
 
 public struct SubtitleEmbeddingSheet: View {
-    private let itemSnapshot: TaskMediaItem
-    @Environment(\.dismiss) private var dismiss
     @State private var session: SubtitleEmbeddingSession
     @State private var isChoosingDestination = false
     #if os(iOS)
@@ -22,12 +20,13 @@ public struct SubtitleEmbeddingSheet: View {
     #endif
 
     public init(item: TaskMediaItem, task: ProcessingTask? = nil) {
-        self.itemSnapshot = item
         _session = State(initialValue: SubtitleEmbeddingSession(item: item, task: task))
     }
 
+    init(session: SubtitleEmbeddingSession) { _session = State(initialValue: session) }
+
     private var exportDisabled: Bool {
-        isChoosingDestination || session.isExporting || itemSnapshot.cues.isEmpty
+        isChoosingDestination || session.isExporting || self.session.item.cues.isEmpty
             || (session.selectedKind != .source && session.missingTranslationCount > 0)
     }
 
@@ -37,13 +36,13 @@ public struct SubtitleEmbeddingSheet: View {
             bodyContent(session: $session)
         } footerLeading: {
             #if os(macOS)
-            Text(L("\(itemSnapshot.cues.count) 条字幕")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text(L("\(self.session.item.cues.count) 条字幕")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             #else
-            Button(L("关闭")) { dismiss() }.disabled(session.isExporting)
+            VideoExportDismissButton(export: .embedding(session))
             #endif
         } footerTrailing: {
             #if os(macOS)
-            Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(session.isExporting || isChoosingDestination)
+            VideoExportDismissButton(export: .embedding(session)).disabled(isChoosingDestination)
             Button(L("导出软字幕"), action: startExport)
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(exportDisabled)
             #else
@@ -58,10 +57,9 @@ public struct SubtitleEmbeddingSheet: View {
                 IOSExportVideoPreview(url: exportedURL, retainedFile: session.temporaryExport)
             }
         }
-        .onDisappear { session.close() }
-        #else
-        .onDisappear { session.cancel() }
         #endif
+        .interactiveDismissDisabled(session.isExporting)
+        .onDisappear { VideoExportShelf.shared.dismiss(.embedding(session)) }
     }
 
     @ViewBuilder
@@ -123,7 +121,7 @@ public struct SubtitleEmbeddingSheet: View {
                         self.session.errorMessage = nil
                     }
                 LabeledContent(L("字幕语言"), value: self.session.languageTag)
-                LabeledContent(L("字幕条数"), value: L("\(itemSnapshot.cues.count) 条"))
+                LabeledContent(L("字幕条数"), value: L("\(self.session.item.cues.count) 条"))
             }
             Section { notes }
             if self.session.isExporting { Section(L("导出进度")) { progressView } }

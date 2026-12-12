@@ -29,6 +29,7 @@ public struct IOSRootView: View {
             .tag(IOSTab.settings)
         }
         .tint(Color.voxlineAccent)
+        .modifier(VideoExportBar())
     }
 }
 #endif

@@ -14,7 +14,6 @@ typealias IOSSubtitleBurnInSheet = SubtitleBurnInSheet
 
 struct SubtitleBurnInSheet: View {
     @State private var session: SubtitleBurnInSession
-    @Environment(\.dismiss) private var dismiss
     #if os(macOS)
     @State private var isChoosingDestination = false
     #else
@@ -25,6 +24,8 @@ struct SubtitleBurnInSheet: View {
     init(item: TaskMediaItem) {
         _session = State(initialValue: SubtitleBurnInSession(item: item))
     }
+
+    init(session: SubtitleBurnInSession) { _session = State(initialValue: session) }
 
     private var isBusy: Bool {
         #if os(macOS)
@@ -44,14 +45,14 @@ struct SubtitleBurnInSheet: View {
                 Text(session.isExporting ? L("正在烧录 \(Int(session.progress * 100))%") : L("正在准备画面…")).font(.caption)
             }
             #else
-            Button(L("取消")) { dismiss() }.disabled(session.isExporting)
+            VideoExportDismissButton(export: .burnIn(session))
             #endif
         } footerTrailing: {
             #if os(macOS)
-            Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).disabled(isBusy)
+            VideoExportDismissButton(export: .burnIn(session)).disabled(session.isPreparing || isChoosingDestination)
             Button(L("烧录并导出"), action: startExport)
                 .buttonStyle(.borderedProminent)
-                .disabled(session.plan == nil || session.previewImage == nil || isBusy)
+                .disabled(session.previewImage == nil || isBusy)
             #else
             if let file = session.temporaryExport {
                 Button { sharingFile = file } label: { Label(L("分享视频"), systemImage: "square.and.arrow.up") }
@@ -64,7 +65,8 @@ struct SubtitleBurnInSheet: View {
         }
         .sheet(item: $sharingFile) { file in ShareActivitySheet(activityItems: [file.url], retainedFile: file) }
         #endif
-        .onDisappear { session.close() }
+        .interactiveDismissDisabled(session.isExporting)
+        .onDisappear { VideoExportShelf.shared.dismiss(.burnIn(session)) }
     }
 
     @ViewBuilder

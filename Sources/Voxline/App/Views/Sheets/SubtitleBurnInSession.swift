@@ -6,7 +6,7 @@ import VoxlineMedia
 
 /// The same frozen subtitle composition serves both native preview and export sheets.
 @Observable @MainActor
-final class SubtitleBurnInSession {
+final class SubtitleBurnInSession: VideoExportSession {
     let item: TaskMediaItem
     let previewOptions: BurnInPreviewOptions
     var options: BurnInOptions {
@@ -82,6 +82,9 @@ final class SubtitleBurnInSession {
             let access = directory.startAccessingSecurityScopedResource()
             defer {
                 if access { directory.stopAccessingSecurityScopedResource() }
+                // A minimized result may outlive the source bookmark by hours.
+                plan?.releaseAccess()
+                plan = nil
                 isExporting = false
                 operation = nil
             }

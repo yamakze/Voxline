@@ -35,6 +35,7 @@ public struct MainWindowView: View {
                 .toolbarBackground(.hidden, for: .windowToolbar)
         }
         .background(AppleTranslationSessionHost())
+        .modifier(VideoExportBar())
         .tint(Color.voxlineAccent)
         .frame(minWidth: 1100, minHeight: 700)
         .focusedSceneValue(\.workspaceFiles, WorkspaceFileActions(createTask: createTask, openTask: openTask))

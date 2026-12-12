@@ -104,25 +104,25 @@ public struct MediaDetailProofreadingView: View {
                 .disabled(queue.isCancelling)
             }
             Button(L("添加字幕…"), systemImage: "plus") { structureState.insert(at: playbackController.currentTimeSeconds) }
-                .disabled(queue.taskID != nil || session.editingSnapshot?.id != nil).help(L("添加字幕"))
+                .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil).help(L("添加字幕"))
             if session.editingSnapshot == nil {
                 Button(L("撤销"), systemImage: "arrow.uturn.backward") {
                     do { try session.undo(in: item, onCommit: onCommit) } catch { session.errorMessage = error.localizedDescription }
                 }
-                .disabled(!session.canUndo(in: item) || queue.taskID != nil)
+                .disabled(!session.canUndo(in: item) || queue.taskID == taskID)
                 .keyboardShortcut("z", modifiers: [.command]).help(L("撤销最近一次编辑 (⌘Z)"))
             } else {
                 Button(L("撤销"), systemImage: "arrow.uturn.backward") {}.disabled(true)
             }
             Menu {
-                SubtitleImportActions(state: importState, item: item, isDisabled: queue.taskID != nil || session.editingSnapshot != nil)
+                SubtitleImportActions(state: importState, item: item, isDisabled: queue.taskID == taskID || session.editingSnapshot != nil)
                 Divider()
                 Button(L("整体时间偏移…"), systemImage: "clock") { showTimeOffsetSheet = true }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil)
                 Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil || queue.taskID != nil)
                 Divider()
-                Button(L("重新关联媒体…"), systemImage: "link.badge.plus") { showRelinkSheet = true }.disabled(queue.taskID != nil)
+                Button(L("重新关联媒体…"), systemImage: "link.badge.plus") { showRelinkSheet = true }.disabled(queue.taskID == taskID)
             } label: { Label(L("工具"), systemImage: "ellipsis.circle") }
                 .menuIndicator(.hidden).help(L("校对与媒体工具"))
 
@@ -286,7 +286,7 @@ public struct MediaDetailProofreadingView: View {
                     Text(L("原文字幕未就绪"))
                 } actions: {
                     Button(L("导入原文字幕…")) { importState.presentation = .original }
-                        .buttonStyle(.borderedProminent).disabled(queue.taskID != nil || item.media == nil)
+                        .buttonStyle(.borderedProminent).disabled(queue.taskID == taskID || item.media == nil)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
@@ -299,7 +299,7 @@ public struct MediaDetailProofreadingView: View {
                                     cue: row.cue, nextCue: row.nextCue, session: session,
                                     isActive: activeIDs.contains(row.cue.id),
                                     isPast: row.cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
-                                    canRetranslate: true, isTaskRunning: queue.taskID != nil,
+                                    canRetranslate: queue.taskID == nil, isTaskRunning: queue.taskID == taskID,
                                     onSeek: { followsPlayback = true; playbackController.seek(toMilliseconds: $0) },
                                     onRetranslate: { cue in
                                         do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: [cue.id]) }
