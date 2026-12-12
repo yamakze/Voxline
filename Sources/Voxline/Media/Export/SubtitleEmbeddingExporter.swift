@@ -253,8 +253,6 @@ final class SubtitleEmbeddingFinalization: @unchecked Sendable {
     private let writer: AVAssetWriter
     private let queue = DispatchQueue(label: "Voxline.SubtitleEmbedding.Finalization")
     private let state = Mutex(State())
-    // Accessed only on the serial native-operation queue.
-    private var finalizationStarted = false
 
     init(writer: AVAssetWriter) { self.writer = writer }
 
@@ -270,7 +268,6 @@ final class SubtitleEmbeddingFinalization: @unchecked Sendable {
                 else {
                     queue.async {
                         guard !self.state.withLock({ $0.cancelled }) else { return }
-                        self.finalizationStarted = true
                         self.writer.finishWriting {
                             self.queue.async { self.complete() }
                         }
@@ -289,8 +286,8 @@ final class SubtitleEmbeddingFinalization: @unchecked Sendable {
         guard shouldCancel else { return }
         queue.async {
             self.writer.cancelWriting()
-            // An active finalization owns its completion callback, including cancellation.
-            if !self.finalizationStarted { self.complete() }
+            // Cancellation may suppress the finish callback. A late callback is harmless.
+            self.complete()
         }
     }
 
