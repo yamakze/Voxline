@@ -68,6 +68,7 @@ struct SubtitleImportSessionTests {
         try await SubtitleEmbeddingExporter.export(item: item, kind: .source, to: output, languageTag: "en", mediaStore: store, inspector: inspector)
         let task = ProcessingTask()
         let preparation = TaskConfigurationSession(task: task, inspector: inspector, mediaStore: store)
+        defer { preparation.releaseScopedResources() }
         preparation.importMediaURLs([output])
         while preparation.isInspecting { await Task.yield() }
         #expect(preparation.candidates.count == 1 && preparation.candidates[0].error == nil)
@@ -79,18 +80,20 @@ struct SubtitleImportSessionTests {
         #expect(saved.items[0].cues.map(\.sourceText) == ["Embedded"])
         #expect(saved.items[0].importedSubtitleOrigin != nil && saved.items[0].status == .completed)
         #expect(saved.items[0].checkpoint?.chunks.isEmpty == true)
+        #expect(!saved.items[0].canRetranslate)
 
-        preparation.importMediaURLs([source])
-        while preparation.isInspecting { await Task.yield() }
-        #expect(preparation.requiresSpeechRecognition && preparation.candidates[1].error == nil)
-        #expect(preparation.candidates[0].subtitle != nil && preparation.candidates[1].subtitle == nil)
-
-        // The selected track belongs only to the file that passed confirmation.
-        preparation.transcriptionProvider = .whisperKit
-        preparation.candidates[1].trackID = media.audioTrackID
+        // A file moved after subtitle discovery must not block the other media or import orphaned cues.
+        let batch = ProcessingTask()
+        let mixedSession = TaskConfigurationSession(task: batch, inspector: inspector, mediaStore: store)
+        defer { mixedSession.releaseScopedResources() }
+        mixedSession.importMediaURLs([output, source])
+        while mixedSession.isInspecting { await Task.yield() }
+        try #require(mixedSession.candidates.count == 2 && mixedSession.candidates[0].subtitle != nil)
+        mixedSession.candidates[1].trackID = media.audioTrackID
+        try #require(mixedSession.requiresSpeechRecognition && mixedSession.preflightBlockReason == nil)
         try FileManager.default.moveItem(at: output, to: directory.appendingPathComponent("moved.mp4"))
         var commits = 0
-        let mixed = try await preparation.commit(comparedTo: { task }) {
+        let mixed = try await mixedSession.commit(comparedTo: { batch }) {
             try library.save($0)
             commits += 1
         }
@@ -100,6 +103,6 @@ struct SubtitleImportSessionTests {
         #expect(mixed.items[0].media == nil && mixed.items[0].cues.isEmpty && mixed.items[0].checkpoint == nil)
         #expect(mixed.items[1].media == media && mixed.items[1].canResumeProcessing)
         #expect(try await store.resolve(mediaID: mixed.items[1].id, identity: media) != nil)
-        #expect(try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))) == mixed)
+        #expect(try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: batch.id))) == mixed)
     }
 }

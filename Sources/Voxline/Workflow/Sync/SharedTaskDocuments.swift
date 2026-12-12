@@ -159,24 +159,6 @@ public final class SharedTaskDocuments {
         return try TaskDocumentCodec.decode(data)
     }
 
-    /// Native notifications read and decode off the main actor; an intervening local save wins.
-    func loadTask(_ url: URL) async throws -> ProcessingTask {
-        let key = url.standardizedFileURL
-        let localData = pending[key]?.data
-        let baseline = snapshots[key]
-        let presenter = presenterBox
-        let (data, task) = try await Task.detached(priority: .utility) {
-            let access = url.startAccessingSecurityScopedResource()
-            defer { if access { url.stopAccessingSecurityScopedResource() } }
-            let data = try localData ?? Self.coordinatedRead(url, presenter: presenter.value)
-            var task = try TaskDocumentCodec.decode(data)
-            task.interruptRunningItems()
-            return (data, task)
-        }.value
-        if localData == nil, pending[key] == nil, snapshots[key] == baseline { snapshots[key] = data }
-        return task
-    }
-
     /// Bounded concurrent loading for multi-document refreshes and directory scans.
     func loadTasks(_ urls: [URL], maxConcurrency: Int = 6) async -> [(url: URL, result: Result<ProcessingTask, any Error>)] {
         guard !urls.isEmpty else { return [] }

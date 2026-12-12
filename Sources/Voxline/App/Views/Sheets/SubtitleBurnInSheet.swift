@@ -8,10 +8,6 @@ import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
 
-#if os(iOS)
-typealias IOSSubtitleBurnInSheet = SubtitleBurnInSheet
-#endif
-
 struct SubtitleBurnInSheet: View {
     @State private var session: SubtitleBurnInSession
     #if os(macOS)

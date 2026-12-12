@@ -1,81 +1,33 @@
+#if os(macOS)
 import SwiftUI
-import VoxlineCore
 
-public struct AppSettingsView: View {
-    public enum Tab: String, CaseIterable, Identifiable {
-        #if os(macOS)
-        case appearance = "外观"
-        #endif
-        case models = "模型管理"
-        case sync = "iCloud 同步"
-        case updates = "更新"
+struct AppSettingsView: View {
+    private enum Tab { case appearance, models, sync, updates }
+    @State private var selectedTab = Tab.appearance
 
-        public var id: String { rawValue }
-        public var icon: String {
-            switch self {
-            #if os(macOS)
-            case .appearance: return "paintpalette"
-            #endif
-            case .models: return "cpu"
-            case .sync: return "arrow.triangle.2.circlepath"
-            case .updates: return "arrow.clockwise.circle"
-            }
-        }
-    }
-
-    @State public var selectedTab: Tab
-
-    #if os(macOS)
-    public init(initialTab: Tab = .appearance) {
-        _selectedTab = State(initialValue: initialTab)
-    }
-    #else
-    public init(initialTab: Tab = .models) {
-        _selectedTab = State(initialValue: initialTab)
-    }
-    #endif
-
-    public var body: some View {
+    var body: some View {
         Group {
             switch selectedTab {
-            #if os(macOS)
-            case .appearance:
-                AppearanceSettingsView()
-            #endif
-            case .models:
-                ModelManagementView()
-            case .sync:
-                TaskSyncSettingsView()
-            case .updates:
-                AppUpdatesSettingsView()
+            case .appearance: AppearanceSettingsView()
+            case .models: ModelManagementView()
+            case .sync: TaskSyncSettingsView()
+            case .updates: AppUpdatesSettingsView()
             }
         }
-        #if os(macOS)
         .toolbar {
             ToolbarItem(placement: .principal) {
                 Picker("", selection: $selectedTab) {
-                    ForEach(Tab.allCases) { tab in
-                        Text(String(localized: String.LocalizationValue(tab.rawValue), bundle: appLocalizationBundle)).tag(tab)
-                    }
+                    Text(L("外观")).tag(Tab.appearance)
+                    Text(L("模型管理")).tag(Tab.models)
+                    Text(L("iCloud 同步")).tag(Tab.sync)
+                    Text(L("更新")).tag(Tab.updates)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .frame(width: 520)
             }
         }
-        #elseif os(iOS)
-        .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("", selection: $selectedTab) {
-                    ForEach(Tab.allCases) { tab in
-                        Text(String(localized: String.LocalizationValue(tab.rawValue), bundle: appLocalizationBundle)).tag(tab)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-        }
-        #endif
-        .navigationTitle(String(localized: "设置", bundle: appLocalizationBundle))
+        .navigationTitle(L("设置"))
     }
 }
+#endif

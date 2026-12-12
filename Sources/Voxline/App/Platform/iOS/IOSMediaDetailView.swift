@@ -114,8 +114,8 @@ struct IOSMediaDetailView: View {
                     try session.saveChanges(updated, comparedTo: original) { try library.storage.updateItem($0, taskID: taskID, comparedTo: $1) }
                 }
             }
-            .sheet(isPresented: $showingEmbedding) { IOSSubtitleEmbeddingSheet(item: item, task: task) }
-            .sheet(isPresented: $showingBurnIn) { IOSSubtitleBurnInSheet(item: item) }
+            .sheet(isPresented: $showingEmbedding) { SubtitleEmbeddingSheet(item: item, task: task) }
+            .sheet(isPresented: $showingBurnIn) { SubtitleBurnInSheet(item: item) }
             .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
             .subtitleStructureSheets(state: structureState, item: item, session: session) { updated, original in
                 try library.storage.updateItem(updated, taskID: taskID, comparedTo: original)
@@ -231,11 +231,12 @@ struct IOSMediaDetailView: View {
                     .padding(.vertical, 30)
                 }
                 let activeIDs = Set(playback.activeSubtitles.map(\.id))
+                let canRetranslate = library.queue.taskID == nil && item.canRetranslate
                 ForEach(session.transcriptRows) { row in
                     ProofreadingCueRow(
                         cue: row.cue, nextCue: row.nextCue, session: session,
                         isActive: activeIDs.contains(row.cue.id),
-                        canRetranslate: library.queue.taskID == nil && task?.parameters.translation != nil, isTaskRunning: library.queue.taskID == taskID,
+                        canRetranslate: canRetranslate, isTaskRunning: library.queue.taskID == taskID,
                         onSeek: { followsPlayback = true; playback.seek(toMilliseconds: $0) },
                         onRetranslate: { cue in
                             do { try library.queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: [cue.id]) }
@@ -272,7 +273,7 @@ struct IOSMediaDetailView: View {
                 Button { structureState.presentation = .merging(adjacent) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
                     .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID == taskID)
             }
-            if task?.parameters.translation != nil {
+            if item.canRetranslate {
                 Button { session.retranslatingCues = item.cues.filter { session.selectedCueIDs.contains($0.id) } } label: {
                     Label(L("重译"), systemImage: "arrow.triangle.2.circlepath").font(.subheadline)
                 }
@@ -309,12 +310,12 @@ struct IOSMediaDetailView: View {
                 }
             } label: { Label(L("导出与分享"), systemImage: "square.and.arrow.up") }
             Divider()
-            if task?.parameters.translation != nil {
+            if item.canRetranslate {
                 if session.hasUntranslatedCues {
                     Button(L("继续翻译"), systemImage: "character.bubble") {
                         do { try library.startTranslation(taskID: taskID, mediaID: mediaID) } catch { session.errorMessage = error.localizedDescription }
                     }
-                    .disabled(library.queue.taskID != nil || !item.hasSourceSubtitles)
+                    .disabled(library.queue.taskID != nil)
                 }
                 if !item.cues.isEmpty {
                     Button(L("重译全部字幕…"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = item.cues }.disabled(library.queue.taskID != nil)

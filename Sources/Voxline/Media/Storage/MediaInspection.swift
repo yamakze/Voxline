@@ -192,7 +192,7 @@ public actor MediaInspector {
 
 public enum MediaAccessError: Error, LocalizedError, Equatable {
     case unsupportedFormat, invalidFile, protectedMedia, invalidDuration, noVideo, noAudio
-    case undecodableVideo, undecodableAudio, invalidAudioTrack, fileChanged, invalidBookmark, itemChanged
+    case undecodableVideo, undecodableAudio, invalidAudioTrack, fileChanged, invalidBookmark
     case missingFile(String)
     case cloudDownloadRequired(String)
     public var errorDescription: String? {
@@ -208,7 +208,6 @@ public enum MediaAccessError: Error, LocalizedError, Equatable {
         case .invalidAudioTrack: String(localized: "所选音轨不存在或无法解码，请重新选择。", bundle: voxlineLocalizationBundle)
         case .fileChanged: String(localized: "检查期间媒体发生变化，请重试。", bundle: voxlineLocalizationBundle)
         case .invalidBookmark: String(localized: "本地媒体关联记录无效，请重新关联媒体。", bundle: voxlineLocalizationBundle)
-        case .itemChanged: String(localized: "确认期间媒体条目已改变，请重新关联。", bundle: voxlineLocalizationBundle)
         case .missingFile(let name): String(localized: "找不到“\(name)”，请重新关联媒体。", bundle: voxlineLocalizationBundle)
         case .cloudDownloadRequired(let name): String(localized: "“\(name)”位于云端尚未下载，已请求下载，请稍后重试。", bundle: voxlineLocalizationBundle)
         }

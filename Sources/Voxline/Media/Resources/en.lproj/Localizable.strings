@@ -9,7 +9,6 @@
 "字幕图像未生成。" = "The subtitle image has not been rendered.";
 "字幕文本无法编码为内封字幕。" = "Subtitle text cannot be encoded for embedding.";
 "字幕烧录需要包含画面的视频。" = "Subtitle burn-in requires a video track.";
-"字幕超过画面可用区域，请减小字号或修改换行后重新预览。" = "Subtitles exceed the available frame area. Reduce the font size or adjust line breaks, then preview again.";
 "导出文件的编码、尺寸、时长或音轨不符合所选输出。" = "The encoding, size, duration or audio track of the exported file do not match the selected output.";
 "尚未关联本地媒体文件。" = "The local media files have not been linked yet.";
 "当前烧录仅支持 SDR 视频；HDR 或广色域输入不会自动转换。" = "Subtitle burn-in supports SDR video. HDR and wide color gamut sources are not converted automatically.";
@@ -33,7 +32,6 @@
 "检查期间媒体发生变化，请重试。" = "The media changed during inspection. Please try again.";
 "源尺寸 · 最高质量" = "Source size · Highest quality";
 "烧录失败：%@" = "Subtitle burn-in failed: %1$@";
-"确认期间媒体条目已改变，请重新关联。" = "The media item changed during confirmation. Please link it again.";
 "系统不支持将当前音视频封装为 MP4 软字幕。" = "The system cannot package this media as an MP4 with soft subtitles.";
 "系统不支持所选编码与质量，请选择其他输出设置。" = "The system does not support the selected encoding and quality. Please select other output settings.";
 "系统播放器无法播放此媒体。" = "The system player cannot play this media.";

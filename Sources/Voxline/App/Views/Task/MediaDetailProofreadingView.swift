@@ -27,18 +27,21 @@ public struct MediaDetailProofreadingView: View {
     @State private var importState = SubtitleImportState()
     @State private var structureState = SubtitleStructureState()
 
-    public var onBack: (() -> Void)?
+    let onBack: () -> Void
 
     init(taskID: UUID, initialOutputKind: SRTOutputKind, item: TaskMediaItem, session: ProofreadingSession,
-         onCommit: @escaping (TaskMediaItem, TaskMediaItem) throws -> Void, onBack: (() -> Void)? = nil) {
+         onCommit: @escaping (TaskMediaItem, TaskMediaItem) throws -> Void, onBack: @escaping () -> Void) {
         self.taskID = taskID; self.initialOutputKind = initialOutputKind; self.item = item
         self.onCommit = onCommit; self.onBack = onBack; self.session = session
     }
 
     public var body: some View {
-        HSplitView {
-            quickTimePlayerPane.frame(minWidth: 440, idealWidth: 540).frame(maxHeight: .infinity)
-            podcastsTranscriptPane.frame(minWidth: 460, idealWidth: 580).frame(maxHeight: .infinity)
+        VStack(spacing: 0) {
+            Divider()
+            HSplitView {
+                quickTimePlayerPane.frame(minWidth: 440, idealWidth: 540).frame(maxHeight: .infinity)
+                podcastsTranscriptPane.frame(minWidth: 460, idealWidth: 580).frame(maxHeight: .infinity)
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .focusedSceneValue(\.findSubtitle, { isSearchFocused = true })
@@ -89,10 +92,8 @@ public struct MediaDetailProofreadingView: View {
 
     @ToolbarContentBuilder
     private var toolbarItems: some ToolbarContent {
-        if let onBack {
-            ToolbarItem(placement: .navigation) {
-                Button(action: onBack) { Image(systemName: "chevron.left") }.help(L("返回任务队列"))
-            }
+        ToolbarItem(placement: .navigation) {
+            Button(action: onBack) { Image(systemName: "chevron.left") }.help(L("返回任务队列"))
         }
         ToolbarItem(placement: .principal) { Text(item.title).font(.headline).lineLimit(1) }
         ToolbarItemGroup(placement: .primaryAction) {
@@ -120,7 +121,7 @@ public struct MediaDetailProofreadingView: View {
                 Button(L("整体时间偏移…"), systemImage: "clock") { showTimeOffsetSheet = true }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil)
                 Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
-                    .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil || queue.taskID != nil)
+                    .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
                 Divider()
                 Button(L("重新关联媒体…"), systemImage: "link.badge.plus") { showRelinkSheet = true }.disabled(queue.taskID == taskID)
             } label: { Label(L("工具"), systemImage: "ellipsis.circle") }
@@ -276,7 +277,7 @@ public struct MediaDetailProofreadingView: View {
                 .frame(width: 180)
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
-            .background { Color(nsColor: .windowBackgroundColor).opacity(0.7).background(.regularMaterial) }
+            .background(.regularMaterial, ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottom) { Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1) }
 
             if item.cues.isEmpty {
@@ -292,6 +293,7 @@ public struct MediaDetailProofreadingView: View {
             } else {
                 ScrollViewReader { proxy in
                     let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
+                    let canRetranslate = queue.taskID == nil && item.canRetranslate
                     ScrollView {
                         LazyVStack(spacing: 16) {
                             ForEach(session.transcriptRows) { row in
@@ -299,7 +301,7 @@ public struct MediaDetailProofreadingView: View {
                                     cue: row.cue, nextCue: row.nextCue, session: session,
                                     isActive: activeIDs.contains(row.cue.id),
                                     isPast: row.cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
-                                    canRetranslate: queue.taskID == nil, isTaskRunning: queue.taskID == taskID,
+                                    canRetranslate: canRetranslate, isTaskRunning: queue.taskID == taskID,
                                     onSeek: { followsPlayback = true; playbackController.seek(toMilliseconds: $0) },
                                     onRetranslate: { cue in
                                         do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: [cue.id]) }

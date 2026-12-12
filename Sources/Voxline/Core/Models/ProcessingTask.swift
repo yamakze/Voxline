@@ -228,6 +228,10 @@ public struct TaskMediaItem: Codable, Equatable, Identifiable, Sendable {
         checkpoint != nil && (importedSubtitleOrigin != nil || hasCompletedTranscription)
     }
 
+    public var canRetranslate: Bool {
+        checkpoint?.parameters.translation != nil && hasSourceSubtitles
+    }
+
     public mutating func editSubtitle(comparedTo original: SubtitleCue, sourceText: String, translationText: String) throws {
         guard let index = cues.firstIndex(where: { $0.id == original.id }),
               cues[index].sourceText == original.sourceText,

@@ -124,28 +124,19 @@ struct ServiceCardRow<Badges: View, Actions: View>: View {
 
 // MARK: - Storage usage
 public struct StorageSegment: Identifiable {
-    public let id: String
+    public var id: String { title }
     public let title: String
     public let byteCount: Int64
     public let color: Color
-
-    public init(id: String? = nil, title: String, byteCount: Int64, color: Color) {
-        self.id = id ?? title; self.title = title; self.byteCount = byteCount; self.color = color
-    }
 }
 
 public struct StorageBreakdownBar<Trailing: View>: View {
-    public typealias Segment = StorageSegment
     public let totalDiskBytes: Int64
     public let segments: [StorageSegment]
     private let trailing: Trailing
 
     public init(totalDiskBytes: Int64, segments: [StorageSegment], @ViewBuilder trailing: () -> Trailing) {
         self.totalDiskBytes = totalDiskBytes; self.segments = segments; self.trailing = trailing()
-    }
-
-    public init(totalDiskBytes: Int64, segments: [StorageSegment]) where Trailing == EmptyView {
-        self.totalDiskBytes = totalDiskBytes; self.segments = segments; self.trailing = EmptyView()
     }
 
     public var body: some View {

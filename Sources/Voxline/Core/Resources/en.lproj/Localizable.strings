@@ -16,19 +16,14 @@
 "处理中" = "Processing";
 "处理失败必须保留实际原因。" = "The actual cause of processing failure must be retained.";
 "处理尚未完整提交，不能开始翻译或标记完成。" = "The processing has not been submitted completely, and the translation or marking completion cannot be started.";
-"处理期间原文或译文已修改，保留校对内容，请重新建立翻译批次。" = "During the processing period, the original text or translation has been modified, and the proofreading content is retained. Please re-establish the translation batch.";
 "处理检查点损坏或与字幕成果不一致。" = "The processing checkpoint is damaged or inconsistent with the subtitle results.";
 "处理输入已变更，无法继续上次识别。" = "The input changed. Previous transcription cannot continue.";
 "失败" = "Failed";
 "失败：%@" = "Failure: %1$@";
-"媒体、音轨或本次参数与检查点不一致，请明确重跑或新建任务。" = "If the media, audio track or this parameter is inconsistent with the checkpoint, please explicitly rerun or create a new task.";
-"媒体内容或音轨与当前条目不一致，请选择原媒体；其他媒体需添加新条目。" = "The media content or audio track is inconsistent with the current entry. Please select the original media; other media need to add new entries.";
 "媒体名称不能为空。" = "The media name cannot be empty.";
 "媒体文件信息无效。" = "Invalid media file information.";
 "媒体文件已更改，请重新关联。" = "The media file changed. Link it again.";
 "媒体来源与文件信息不一致。" = "The media source is inconsistent with the file information.";
-"媒体没有处理检查点。" = "No processing checkpoint exists for this media.";
-"媒体身份无效，请检查文件信息、哈希、时长和所选音轨。" = "The media identity is invalid. Please check the file information, hash, duration and selected audio track.";
 "字幕切分参数无效。" = "Subtitle segmentation parameters are invalid.";
 "字幕切分的源范围无效或超出媒体。" = "The segmentation source range is invalid or exceeds the media.";
 "字幕包含空白原文、无效时间或无效原文版本。" = "Subtitles contain blank original text, invalid time or invalid original version.";
@@ -39,21 +34,17 @@
 "已中断：%@" = "Interrupted: %1$@";
 "已取消" = "Canceled";
 "已完成" = "Completed";
-"已有处理或翻译批次占用这些输入。" = "There have been processing or translation batches occupying these inputs.";
 "已有字幕成果或当前译文，请明确选择重跑或重译。" = "If there are already subtitle results or current translations, please clearly choose to rerun or retranslate.";
 "当前处理尚未结束。" = "Processing is still in progress.";
 "当前媒体没有字幕，无法导出。" = "The current media has no subtitles and cannot be exported.";
 "待上传音频为空。" = "The audio to be uploaded is empty.";
 "待处理" = "Pending";
-"待确认" = "Needs Review";
-"找不到对应的处理块、批次或字幕。" = "The corresponding processing block, batch or subtitle cannot be found.";
 "找不到对应的处理成果。" = "Processing results were not found.";
 "排队中" = "Queuing up";
 "提交期间任务已改变，请重新打开任务准备。" = "The task has been changed during the submission period. Please reopen the task preparation.";
 "提取音频中" = "Extracting Audio";
 "有 %lld 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文 SRT。" = "There are %1$lld subtitles that lack valid translations. Please export after translation or proofreading, or select the original SRT.";
 "未命名任务" = "Untitled Task";
-"未命名项目" = "Untitled Project";
 "未开始" = "Not started";
 "未开始任务不能包含运行或已完成状态。" = "Unstarted tasks cannot contain the running or completed status.";
 "本设备未配置任务所用的转写服务。" = "This device does not configure the transcription service used for the task.";
@@ -69,7 +60,6 @@
 "系统提示词不能为空。" = "System prompt cannot be empty.";
 "结果不属于当前运行，未提交。" = "The result does not belong to the current run and was not committed.";
 "翻译中" = "Translating";
-"翻译批次必须完整匹配字幕 ID，且每条译文非空。" = "The translation batch must fully match the subtitle ID, and each translation is not empty.";
 "翻译暂停" = "Translation Paused";
 "翻译结果缺失或格式无效，本批次未保存。" = "Translation results are missing or invalid. This batch was not saved.";
 "翻译设置无效。请检查服务地址与模型。" = "The translation settings are invalid. Check the service address and model.";
@@ -84,10 +74,8 @@
 "请选择自动识别或明确的原文语言。" = "Select automatic detection or a specific source language.";
 "转写中" = "Transcribing";
 "转写响应未完整结束（%@）。" = "Transcription response did not finish (%1$@).";
-"转写块范围无效或超出媒体。" = "The transcription block range is invalid or exceeds the media.";
 "转写失败记录缺少原因。" = "Transcription failure record has no reason.";
 "转写服务地址已改变，请重新绑定任务。" = "The transcription service address has been changed. Please re-bind the task.";
-"转写服务返回 HTTP %lld" = "Transcription service returned HTTP %1$lld";
 "转写服务返回 HTTP %lld。" = "Transcription service returned HTTP %lld.";
 "转写服务返回 HTTP %lld（请求 %@）。" = "Transcription service returned HTTP %1$lld (request %2$@).";
 "转写服务返回的文本或时间戳无效。" = "The text or timestamp returned by the transcription service is invalid.";
@@ -97,8 +85,6 @@
 "部分失败" = "Partial failure";
 "音频聊天需要不超过 8 秒的语音块。" = "Audio chat requires no more than 8 seconds of voice blocks.";
 "项目包含重复的字幕 ID。" = "The project contains duplicate subtitle IDs.";
-"项目名称不能为空。" = "The project name cannot be empty.";
-"（请求 %@）" = "(Request %1$@)";
 
 "待翻译" = "Translation pending";
 

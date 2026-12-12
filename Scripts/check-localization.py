@@ -11,6 +11,8 @@ import subprocess
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("extracted", nargs="+", type=Path, help="Current build's .stringsdata directories")
+    parser.add_argument("--check-unused", action="store_true",
+                        help="Report stale resource keys using combined macOS and iOS outputs")
     args = parser.parse_args()
     sources = Path(__file__).resolve().parent.parent / "Sources/Voxline"
     resources = {}
@@ -21,6 +23,7 @@ def main():
                 ["plutil", "-convert", "json", "-o", "-", str(path)], text=True))
 
     messages = set()
+    unused = {(module, key) for (module, _), table in resources.items() for key in table} if args.check_unused else set()
     missing = set()
     source_files = set()
     for directory in args.extracted:
@@ -38,6 +41,7 @@ def main():
             source_files.add(source)
             for entry in extracted.get("tables", {}).get("Localizable", []):
                 key = entry["key"]
+                unused.discard((module, key))
                 # Numeric format strings, model IDs, URLs and speed labels need no translation.
                 if not re.search(r"[\u3400-\u9fff]", key):
                     continue
@@ -50,8 +54,11 @@ def main():
         parser.error("No Voxline messages extracted; build with localized string emission first")
     for source, line, language, key in sorted(missing):
         print(f"{source}:{line}: missing {language} translation: {key}")
-    print(f"Checked {len(messages)} messages from {len(source_files)} source files; {len(missing)} missing")
-    return bool(missing)
+    for module, key in sorted(unused):
+        print(f"{module}: unused localization key: {key}")
+    print(f"Checked {len(messages)} messages from {len(source_files)} source files; {len(missing)} missing"
+          + (f", {len(unused)} unused" if args.check_unused else ""))
+    return bool(missing or unused)
 
 
 if __name__ == "__main__":

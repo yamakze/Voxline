@@ -10,7 +10,6 @@
 "服务配置正在读取或保存，请稍后再试。" = "The service configuration is being read or saved. Please try again later.";
 "服务配置读取失败，请重新读取或保存有效配置后再处理。" = "The service configuration reading failed. Please re-read or save the valid configuration before processing.";
 "服务配置读取失败：%@" = "Service configuration reading failure: %1$@";
-"服务限流（HTTP 429）。" = "Service rate limit reached (HTTP 429).";
 "服务限流（HTTP 429）。请稍后重试失败批次。" = "Rate limited (HTTP 429). Retry the failed batch later.";
 "服务限流（HTTP 429），Retry-After：%@。请稍后重试失败批次。" = "Rate limited (HTTP 429). Retry-After: %@. Retry the failed batch later.";
 "本次任务引用的翻译服务未在此设备配置，请配置本次服务或将任务绑定到已有服务。" = "The translation service referenced by this task is not configured on this device. Please configure this service or bind the task to the existing service.";
@@ -22,7 +21,6 @@
 "翻译输入为空、重复或与当前字幕不一致。" = "The translation input is empty, duplicate or inconsistent with the current subtitle.";
 "聊天响应未完整结束（%@），本批次未提交。" = "The chat response did not end completely (%1$@), and this batch was not submitted.";
 "聊天接口返回了无效的响应。" = "The chat interface returned an invalid response.";
-"请稍后重试失败批次。" = "Please retry the failed batch later.";
 "请输入有效的 HTTP 或 HTTPS 服务地址。" = "Please enter a valid HTTP or HTTPS service address.";
 "转写服务读取失败：%@" = "The transcription service failed to read: %1$@";
 "配置未保存，旧密钥恢复也失败：%@。请重新配置密钥。" = "The configuration is not saved, and the old key recovery also fails: %1$@. Please reconfigure the key.";

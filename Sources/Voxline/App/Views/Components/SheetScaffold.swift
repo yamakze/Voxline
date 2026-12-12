@@ -150,28 +150,6 @@ struct BorderedTextEditor: View {
     }
 }
 
-struct SecondsInputRow: View {
-    let label: String
-    @Binding var text: String
-    var hint: String? = nil
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text(label).font(.caption).foregroundStyle(.secondary)
-                TextField("0.000", text: $text)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(.body, design: .monospaced))
-                    .frame(width: 110)
-                Text(L("秒")).font(.caption).foregroundStyle(.secondary)
-            }
-            if let hint {
-                Text(hint).font(.caption2).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
 struct DisclosureToggleRow: View {
     let title: String
     @Binding var isExpanded: Bool

@@ -30,7 +30,7 @@ struct SubtitleImportTests {
         try task.importOriginalSubtitles(mediaID: item.id, entries: entries, origin: .file(name: "clip.srt"), comparedTo: item)
         #expect(task.items[0].checkpoint?.chunks.isEmpty == true)
         #expect(task.items[0].hasSourceSubtitles && !task.items[0].hasCompletedTranscription)
-        #expect(task.items[0].canResumeProcessing)
+        #expect(task.items[0].canResumeProcessing && task.items[0].canRetranslate)
         let translations = [SubtitleImportEntry(startMilliseconds: 1010, endMilliseconds: 2990, text: "一"),
                             SubtitleImportEntry(startMilliseconds: 8000, endMilliseconds: 9000, text: "未匹配")]
         let assignments = SubtitleTranslationImport.assignments(entries: translations, cues: task.items[0].cues)

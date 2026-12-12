@@ -8,10 +8,6 @@ import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
 
-#if os(iOS)
-public typealias IOSSubtitleEmbeddingSheet = SubtitleEmbeddingSheet
-#endif
-
 public struct SubtitleEmbeddingSheet: View {
     @State private var session: SubtitleEmbeddingSession
     @State private var isChoosingDestination = false

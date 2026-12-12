@@ -222,14 +222,13 @@ public enum SubtitleImporter {
         index i: inout String.Index,
         end: String.Index
     ) -> Int64? {
-        func readDigits(maxCount: Int? = nil) -> (value: Int64, count: Int)? {
+        func readDigits() -> (value: Int64, count: Int)? {
             var value: Int64 = 0
             var count = 0
             let limit = (Int64.max - 9) / 10
             while i < end {
                 let b = utf8[i]
                 guard b >= 0x30 && b <= 0x39 else { break }
-                if let maxCount, count == maxCount { break }
                 guard value <= limit else { return nil }
                 value = value * 10 + Int64(b - 0x30)
                 count += 1

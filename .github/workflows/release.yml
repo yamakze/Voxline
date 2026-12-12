@@ -144,7 +144,7 @@ jobs:
           python3 Scripts/lib/release-assets.py checksums
       - name: Check localization
         run: |
-          python3 Scripts/check-localization.py \
+          python3 Scripts/check-localization.py --check-unused \
             .build/localization/mac/release \
             .build/ios/device/DerivedData/Build/Intermediates.noindex/Voxline.build/Release-iphoneos
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

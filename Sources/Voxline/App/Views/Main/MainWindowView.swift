@@ -32,7 +32,7 @@ public struct MainWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
                 .voxlineMicroTintBackground()
-                .toolbarBackground(.hidden, for: .windowToolbar)
+                .toolbarBackground(selectedMediaID == nil ? .hidden : .visible, for: .windowToolbar)
         }
         .background(AppleTranslationSessionHost())
         .modifier(VideoExportBar())
@@ -126,15 +126,10 @@ public struct MainWindowView: View {
             )
             .id("\(task.id)/\(mediaID)")
         } else {
-            TaskDetailView(
-                task: task,
-                selectedMediaID: Binding(get: { selectedMediaID }, set: { mediaID in
-                    if let item = task.items.first(where: { $0.id == mediaID }) {
-                        proofreadingSession = ProofreadingSession(previewKind: item.cues.contains(where: \.hasTranslation) ? .bilingual : .source)
-                    }
-                    selectedMediaID = mediaID
-                })
-            )
+            TaskDetailView(task: task) { item in
+                proofreadingSession = ProofreadingSession(previewKind: item.cues.contains(where: \.hasTranslation) ? .bilingual : .source)
+                selectedMediaID = item.id
+            }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
                     Button { selectedTab = .allTasks } label: { Image(systemName: "chevron.left") }.help(L("返回全部任务"))

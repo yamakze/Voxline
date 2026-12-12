@@ -113,6 +113,5 @@ public final class VoxlineIconManager {
     public func ensureDockIconIsSet() {
         if let appIcon { NSApplication.shared.applicationIconImage = appIcon }
     }
-    public func loadAppIcon() -> NSImage? { appIcon }
 }
 #endif

@@ -5,15 +5,16 @@ import VoxlineWorkflow
 
 public struct TaskDetailView: View {
     let task: ProcessingTask
-    @Binding var selectedMediaID: UUID?
+    let onOpen: (TaskMediaItem) -> Void
 
     @State private var queue = TaskProcessingQueue.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
     @State private var showConflictSheet = false
     @State private var errorMessage: String?
 
-    public init(task: ProcessingTask, selectedMediaID: Binding<UUID?>) {
-        self.task = task; _selectedMediaID = selectedMediaID
+    public init(task: ProcessingTask, onOpen: @escaping (TaskMediaItem) -> Void) {
+        self.task = task
+        self.onOpen = onOpen
     }
 
     private var fileState: TaskSyncCoordinator.FileState? {
@@ -50,7 +51,7 @@ public struct TaskDetailView: View {
                             TaskMediaRow(
                                 taskID: task.id, item: item, hasTranslation: task.parameters.translation != nil,
                                 provider: task.parameters.transcription.provider,
-                                onOpen: { selectedMediaID = item.id }, onError: { errorMessage = $0 }
+                                onOpen: { onOpen(item) }, onError: { errorMessage = $0 }
                             )
                             if index < task.items.count - 1 { Divider().padding(.leading, 44).padding(.trailing, 12) }
                         }

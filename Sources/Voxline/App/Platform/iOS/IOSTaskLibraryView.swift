@@ -304,7 +304,7 @@ private struct IOSTaskDetailView: View {
                             Button(L("媒体管理与准备…"), systemImage: "film") { configuringTask = true }.disabled(library.queue.taskID == taskID)
                         }
                         Button(L("调整参数…"), systemImage: "slider.horizontal.3") { configuringTask = true }.disabled(library.queue.taskID == taskID)
-                        if task.parameters.transcription.provider == .openAICompatible {
+                        if task.parameters.transcription.cloud != nil {
                             Button(L("更换转写服务…"), systemImage: "arrow.triangle.2.circlepath") { changingCloudService = true }.disabled(library.queue.taskID == taskID)
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
@@ -313,7 +313,11 @@ private struct IOSTaskDetailView: View {
             }
             .navigationDestination(item: $selectedMediaID) { IOSMediaDetailView(library: library, taskID: taskID, mediaID: $0) }
             .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
-            .sheet(isPresented: $changingCloudService) { ChangeCloudTranscriptionServiceSheet(task: task) { try library.save($0) } }
+            .sheet(isPresented: $changingCloudService) {
+                if let cloud = task.parameters.transcription.cloud {
+                    ChangeCloudTranscriptionServiceSheet(currentCloud: cloud, task: task) { try library.save($0) }
+                }
+            }
             .sheet(isPresented: $configuringTask) {
                 TaskConfigurationView(task: { library.task(taskID) ?? task }) { try library.save($0) }
             }

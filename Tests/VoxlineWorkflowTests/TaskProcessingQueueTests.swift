@@ -548,7 +548,7 @@ struct TaskProcessingQueueTests {
             try await Task.sleep(for: .milliseconds(5))
         }
         let prefix = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))).items[0]
-        #expect(!prefix.hasSourceSubtitles)
+        #expect(!prefix.hasSourceSubtitles && !prefix.canRetranslate)
         #expect(prefix.cues.count == 4)
         #expect(prefix.cues.filter(\.hasTranslation).count == (fail ? 0 : 2))
         #expect(await translation.requests == [Array(prefix.cues.prefix(2).map(\.id))])

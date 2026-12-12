@@ -87,16 +87,6 @@ public final class TaskSyncCoordinator {
         return (url, stored.syncOriginalMedia, stale)
     }
 
-    public func restore() {
-        guard !didRestore else { return }
-        didRestore = true
-        do {
-            guard let resolved = try Self.resolveStoredBookmark(at: storageURL) else { return }
-            try activate(resolved.url, originals: resolved.originals)
-            if resolved.stale { try persist(folder: resolved.url, originals: resolved.originals) }
-        } catch { errorMessage = String(localized: "同步恢复失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle) }
-    }
-
     /// Off-main-actor startup restore that resolves bookmarks and activates sync without stalling launch UI.
     public func restoreAsync() async {
         guard !didRestore else { return }
@@ -491,24 +481,6 @@ public final class TaskSyncCoordinator {
         rebuildFileStates()
     }
 
-    private func activate(_ folder: URL, originals: Bool) throws {
-        let access = folder.startAccessingSecurityScopedResource()
-        do {
-            let documents = try SharedTaskDocuments(directory: folder.appendingPathComponent("Tasks", isDirectory: true),
-                recoveryDirectory: library.tasksDirectory.appendingPathComponent("SyncRecovery", isDirectory: true))
-            let presenter = prepareActivation(folder, originals: originals, access: access, documents: documents)
-            try library.connectSharedDocuments(documents)
-            try startObserving(folder: folder, presenter: presenter)
-            let store = mediaStore, resolver = SyncedOriginalResolver(folder: folder, inspector: inspector)
-            Task { await store.setCloudOriginalResolver(resolver) }
-            rebuildFileStates(); refresh()
-        } catch {
-            rollbackActivation(folder, access: access)
-            try library.connectSharedDocuments(nil)
-            throw error
-        }
-    }
-
     private func activateAsync(_ folder: URL, originals: Bool, existingDocuments: SharedTaskDocuments? = nil) async throws {
         let access = folder.startAccessingSecurityScopedResource()
         do {
@@ -571,10 +543,6 @@ public final class TaskSyncCoordinator {
         query?.stop(); query = nil
         for observer in observations { NotificationCenter.default.removeObserver(observer) }
         observations = []
-    }
-
-    private func persist(folder: URL, originals: Bool) throws {
-        try Self.persistBookmark(folder: folder, originals: originals, storageURL: storageURL)
     }
 
     private func persistAsync(folder: URL, originals: Bool) async throws {
@@ -653,7 +621,7 @@ public final class TaskSyncCoordinator {
         for item in tasks.flatMap(\.items) {
             try Task.checkCancellation()
             guard let identity = item.media else { continue }
-            let target = originalURL(identity, folder: folder)
+            let target = Self.originalURL(identity, folder: folder)
             guard !copied.contains(target) else { continue }
             do {
                 switch UbiquitousPath.presence(of: target) {
@@ -757,10 +725,6 @@ public final class TaskSyncCoordinator {
         let ext = (identity.fileName as NSString).pathExtension.lowercased()
         let base = folder.appendingPathComponent("Media", isDirectory: true).appendingPathComponent(identity.fingerprint)
         return ext.isEmpty ? base : base.appendingPathExtension(ext)
-    }
-
-    private func originalURL(_ identity: MediaIdentity, folder: URL) -> URL {
-        Self.originalURL(identity, folder: folder)
     }
 
     nonisolated private static func state(of url: URL) throws -> FileState {
