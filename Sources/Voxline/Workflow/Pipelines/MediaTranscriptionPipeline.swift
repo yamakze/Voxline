@@ -4,7 +4,7 @@ import VoxlineMedia
 import VoxlineWhisperKit
 import VoxlineTranslation
 
-/// The two external operations of a media run; checkpoints remain owned by the queue.
+/// External operations of a media run. Checkpoints remain owned by the queue.
 public protocol MediaTranscriptionPipeline: Sendable {
     func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio]
     func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
@@ -49,7 +49,7 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
     }
 
     public func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
-                        yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
+                               yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
         _ = try await extract(item: item, progress: progress, onChunk: { try await yield([$0]) })
     }
 
@@ -90,5 +90,55 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
                 evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
         }
         return try await provider.transcribe(audio: audio)
+    }
+}
+
+/// Finishing the acknowledgement lets extraction advance one block beyond the consumer.
+typealias AudioBatchStream = AsyncThrowingStream<([TranscriptionAudio], AsyncStream<Void>.Continuation), Error>
+
+extension MediaTranscriptionPipeline {
+    func produceAudio(item: TaskMediaItem, settings: TranscriptionSettings,
+        output: AudioBatchStream.Continuation,
+        progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async {
+        do {
+            let completedRanges = item.checkpoint?.chunks.filter(\.isCompleted).map(\.range) ?? []
+            try await extractBatches(item: item, progress: progress) { extracted in
+                let pending = extracted.filter { input in
+                    !completedRanges.contains { $0.sourceStartMilliseconds <= input.sourceStartMilliseconds &&
+                        $0.sourceStartMilliseconds + $0.durationMilliseconds >= input.sourceStartMilliseconds + input.durationMilliseconds }
+                }
+                guard !pending.isEmpty else { return }
+                let proposed = try await self.speechChunks(from: pending, settings: settings)
+                var completedIndex = 0
+                var remaining: [TranscriptionAudio] = []
+                for input in proposed {
+                    let end = input.sourceStartMilliseconds + input.durationMilliseconds
+                    var start = input.sourceStartMilliseconds
+                    while completedIndex < completedRanges.count {
+                        let completed = completedRanges[completedIndex]
+                        let completedEnd = completed.sourceStartMilliseconds + completed.durationMilliseconds
+                        if completedEnd <= start { completedIndex += 1; continue }
+                        if completed.sourceStartMilliseconds >= end { break }
+                        if start < completed.sourceStartMilliseconds {
+                            remaining.append(try TranscriptionAudioSlicer.slice(input, range: .init(
+                                sourceStartMilliseconds: start, durationMilliseconds: completed.sourceStartMilliseconds - start)))
+                        }
+                        start = max(start, completedEnd)
+                        if start >= end { break }
+                    }
+                    if start < end {
+                        remaining.append(try TranscriptionAudioSlicer.slice(input, range: .init(
+                            sourceStartMilliseconds: start, durationMilliseconds: end - start)))
+                    }
+                }
+                guard !remaining.isEmpty else { return }
+                let (accepted, signal) = AsyncStream<Void>.makeStream()
+                output.yield((remaining, signal))
+                var iterator = accepted.makeAsyncIterator()
+                _ = await iterator.next()
+                try Task.checkCancellation()
+            }
+            output.finish()
+        } catch { output.finish(throwing: error) }
     }
 }

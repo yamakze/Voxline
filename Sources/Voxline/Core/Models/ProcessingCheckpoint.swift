@@ -169,10 +169,12 @@ public struct MediaProcessingCheckpoint: Codable, Equatable, Sendable {
             }
         }
         // Recognition and translation snapshots describe past work, not the editable timeline.
+        // Historical translation snapshots may outlive an edit or a later recognition failure.
+        let hasSource = allTranscribed || chunks.first?.isCompleted == true
         var batchIDs = Set<UUID>()
         var activeIDs = Set<UUID>()
         for batch in translationBatches {
-            guard parameters.translation != nil, allTranscribed, batchIDs.insert(batch.id).inserted,
+            guard parameters.translation != nil, hasSource, batchIDs.insert(batch.id).inserted,
                   batch.isCompleted || !batch.inputs.isEmpty,
                   Set(batch.inputs.map(\.cueID)).count == batch.inputs.count else { throw CheckpointError.invalidRecord }
             for input in batch.inputs {
@@ -197,7 +199,7 @@ public struct MediaProcessingCheckpoint: Codable, Equatable, Sendable {
         }
         guard runningCount <= 1 else { throw CheckpointError.invalidRecord }
         if case .translationPaused = status {
-            guard parameters.translation != nil, allTranscribed,
+            guard parameters.translation != nil, hasSource,
                   translationBatches.contains(where: { if case .failed = $0.state { true } else { false } }) else {
                 throw CheckpointError.incompleteWork
             }
@@ -377,9 +379,10 @@ public extension TaskMediaItem {
     /// Prepare a complete plan with one cue index and one recovery scan.
     mutating func prepareTranslationBatches(cueIDBatches: [[UUID]]) throws -> [UUID] {
         var record = try requiredCheckpoint()
-        guard record.parameters.translation != nil, record.allTranscribed else { throw CheckpointError.incompleteWork }
+        guard record.parameters.translation != nil else { throw CheckpointError.incompleteWork }
         let positions = try cuePositions()
         let plan = try recoveryPlan(media: record.media, parameters: record.parameters, ranges: record.chunks.map(\.range))
+        let stable = record.allTranscribed ? nil : Set(plan.untranslatedCueIDs)
         let reusable = Set(plan.translationBatchIDs)
         var reserved = Set(record.translationBatches.filter { reusable.contains($0.id) }.flatMap { $0.inputs.map(\.cueID) })
         var requested = Set<UUID>()
@@ -387,6 +390,7 @@ public extension TaskMediaItem {
         for ids in cueIDBatches {
             guard !ids.isEmpty else { throw CheckpointError.invalidTranslationResult }
             let inputs = try ids.map { id -> TranslationBatchInput in
+                guard stable?.contains(id) != false else { throw CheckpointError.incompleteWork }
                 guard requested.insert(id).inserted else { throw CheckpointError.invalidTranslationResult }
                 guard reserved.insert(id).inserted else { throw CheckpointError.workRunning }
                 guard let position = positions[id] else { throw CheckpointError.unknownWork }
@@ -545,11 +549,17 @@ public extension TaskMediaItem {
                 reserved.formUnion(batch.inputs.map(\.cueID))
             } else { outdated.append(batch.id) }
         }
-        let allTranscribed = record.allTranscribed
+        // A failed or unplanned range ends the stable prefix. Keep two following cues for context.
+        let eligible: ArraySlice<SubtitleCue>
+        if record.allTranscribed { eligible = cues[...] }
+        else if let last = record.chunks.prefix(while: { $0.isCompleted }).last {
+            let end = last.range.sourceStartMilliseconds + last.range.durationMilliseconds
+            eligible = cues.prefix(while: { $0.endMilliseconds <= end }).dropLast(2)
+        } else { eligible = [] }
         return MediaRecoveryPlan(transcriptionChunkIDs: record.chunks.filter { !$0.isCompleted }.map(\.id),
             translationBatchIDs: reusable, outdatedTranslationBatchIDs: outdated,
-            untranslatedCueIDs: allTranscribed && parameters.translation != nil ?
-                cues.filter { !$0.hasTranslation && !reserved.contains($0.id) }.map(\.id) : [])
+            untranslatedCueIDs: parameters.translation != nil ?
+                eligible.filter { !$0.hasTranslation && !reserved.contains($0.id) }.map(\.id) : [])
     }
 
     internal mutating func interruptCheckpointWork() {

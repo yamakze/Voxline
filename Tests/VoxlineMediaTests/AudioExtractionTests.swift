@@ -40,6 +40,19 @@ struct AudioExtractionTests {
         #expect(cached.chunks.map(\.localURL) == audio.chunks.map(\.localURL))
     }
 
+    @Test func longStreamDeliversOneWhisperWindowBeforeFullBlocks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appendingPathComponent("long.wav")
+        try AudioFixture.write(to: url, frameCount: 241 * 16_000, sample: 0.25)
+        let identity = try await MediaInspector.shared.inspect(url).identity(audioTrackID: 1)
+        let audio = try await AudioExtractor(directory: root).extract(mediaURL: url, mediaID: UUID(),
+            identity: identity, onChunk: { _ in })
+        #expect(audio.chunks.map(\.sourceStartMilliseconds) == [0, 30_000, 150_000])
+        #expect(audio.chunks.map(\.durationMilliseconds) == [30_000, 120_000, 91_000])
+    }
+
     @Test func interruptedStreamReplaysClosedPrefixAndSeeksToFirstMissingFrame() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

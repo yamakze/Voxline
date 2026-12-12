@@ -165,6 +165,9 @@ public actor AudioExtractor {
         var writer: AVAudioFile?
         var chunkStart: Int64 = 0
         var chunkFrames: Int64 = 0
+        // On a long stream expose one Whisper window promptly, then amortize later provider calls.
+        let firstLimit: Int64 = onChunk != nil && sourceEndFrame > 2 * Self.maximumChunkFrames
+            ? 30 * 16_000 : Self.maximumChunkFrames
         // Persist a closed WAV before exposing it. Only a completed reader can promote the manifest.
         func finishChunk() throws -> TranscriptionAudio {
             writer = nil
@@ -252,7 +255,8 @@ public actor AudioExtractor {
                         chunkFrames += Int64(subMillisecondLead)
                     }
                 }
-                let count = min(playableFrames - offset, Int(Self.maximumChunkFrames - chunkFrames), Int(buffer.frameCapacity))
+                let limit = records.isEmpty ? firstLimit : Self.maximumChunkFrames
+                let count = min(playableFrames - offset, Int(limit - chunkFrames), Int(buffer.frameCapacity))
                 guard CMBlockBufferCopyDataBytes(block, atOffset: (leadingSkip + offset) * MemoryLayout<Float>.size,
                     dataLength: count * MemoryLayout<Float>.size, destination: destination) == kCMBlockBufferNoErr else {
                     throw AudioExtractionError.invalidPCM
@@ -262,7 +266,7 @@ public actor AudioExtractor {
                 try writer?.write(from: buffer)
                 offset += count
                 chunkFrames += Int64(count)
-                if chunkFrames == Self.maximumChunkFrames, packetStart + Int64(offset) < sourceEndFrame {
+                if chunkFrames == limit, packetStart + Int64(offset) < sourceEndFrame {
                     let chunk = try finishChunk()
                     try await onChunk?(chunk)
                 }

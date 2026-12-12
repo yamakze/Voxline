@@ -526,6 +526,44 @@ struct TaskProcessingQueueTests {
         #expect(library.task(for: task.id)?.status == .completed)
     }
 
+    @Test(arguments: [true, false])
+    func prefixTranslationRetainsContextAndOverlapsNextDecode(fail: Bool) async throws {
+        let (directory, library, original) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var task = original
+        var parameters = task.parameters
+        parameters.translation = try .init(appleSourceLanguage: "en", targetLanguage: "zh", batchSize: 2)
+        try task.updateParameters(parameters)
+        try library.save(task)
+        let audio = ControlledPipeline(holdStartMilliseconds: 2000, cuesPerChunk: 4, streamBlocks: true)
+        let translation = ControlledTranslationPipeline(failCall: fail ? 1 : nil)
+        let queue = TaskProcessingQueue(library: library, pipeline: audio, translationPipeline: translation)
+        try queue.start(taskID: task.id)
+        await audio.waitForHeldDecode()
+        for _ in 0..<100 {
+            if let item = library.task(for: task.id)?.items.first,
+               item.checkpoint?.translationBatches.first?.isCompleted == true || item.status.isRetryable { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let prefix = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))).items[0]
+        #expect(!prefix.hasSourceSubtitles)
+        #expect(prefix.cues.count == 4)
+        #expect(prefix.cues.filter(\.hasTranslation).count == (fail ? 0 : 2))
+        #expect(await translation.requests == [Array(prefix.cues.prefix(2).map(\.id))])
+        #expect(await translation.contextAfter == Array(prefix.cues.suffix(2).map(\.id)))
+        await audio.releaseDecode()
+        await queue.waitUntilIdle()
+        if fail {
+            #expect(await translation.requests.count == 1)
+            #expect(library.task(for: task.id)?.items[0].hasSourceSubtitles == true)
+            try queue.start(taskID: task.id)
+            await queue.waitUntilIdle()
+        }
+        #expect(library.task(for: task.id)?.status == .completed)
+        #expect(await audio.settingsUsed.count == 2)
+        #expect(await translation.requests.count == (fail ? 5 : 4))
+    }
+
     @Test func normalTranslationAndRetranslationUsePersistedCountAndPrompt() async throws {
         let (directory, library, initial) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1026,6 +1064,7 @@ struct TaskProcessingQueueTests {
 
 /// Test-only deterministic boundary; the product singleton always uses the local native pipeline.
 private actor ControlledPipeline: MediaTranscriptionPipeline {
+    private let streamBlocks: Bool
     private var interruptExtraction: Bool
     private var failingMedia: UUID?
     private var holdStart: Int64?
@@ -1038,7 +1077,9 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
     private(set) var settingsUsed: [TranscriptionSettings] = []
 
     init(failFirstChunkOf: UUID? = nil, holdFirstDecode: Bool = false, holdStartMilliseconds: Int64? = nil,
-         cuesPerChunk: Int = 1, audioURL: URL? = nil, retainCloudRecognitionOnFailure: Bool = false, interruptExtraction: Bool = false) {
+         cuesPerChunk: Int = 1, audioURL: URL? = nil, retainCloudRecognitionOnFailure: Bool = false, interruptExtraction: Bool = false,
+         streamBlocks: Bool = false) {
+        self.streamBlocks = streamBlocks
         self.interruptExtraction = interruptExtraction
         failingMedia = failFirstChunkOf
         holdStart = holdFirstDecode ? 0 : holdStartMilliseconds
@@ -1055,7 +1096,9 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
             try await yield([audio[0]])
             throw AudioExtractionError.incompleteDecode
         }
-        try await yield(audio)
+        if streamBlocks {
+            for block in audio { try await yield([block]) }
+        } else { try await yield(audio) }
     }
 
     func waitForHeldDecode() async {
@@ -1127,6 +1170,7 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
     private var held: CheckedContinuation<Void, Never>?
     private var observer: CheckedContinuation<Void, Never>?
     private(set) var requests: [[UUID]] = []
+    private(set) var contextAfter: [UUID] = []
     private(set) var settingsUsed: [TranslationSettings] = []
     init(failCall: Int? = nil, holdFirstCall: Bool = false, errors: [Int: SubtitleTranslationError] = [:], concurrent: Bool = false) {
         supportsConcurrentRequests = concurrent
@@ -1139,6 +1183,7 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
     func releaseRequest() { held?.resume(); held = nil }
     func translate(settings: TranslationSettings, request: SubtitleTranslationRequest) async throws -> [TranslationBatchOutput] {
         settingsUsed.append(settings)
+        contextAfter = request.contextAfter.map(\.id)
         requests.append(request.inputs.map(\.cueID))
         if holdFirst {
             holdFirst = false

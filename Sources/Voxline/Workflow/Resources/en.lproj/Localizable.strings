@@ -21,6 +21,7 @@
 "未命名任务" = "Untitled Task";
 "本次任务未配置翻译服务。" = "Translation services are not configured for this task.";
 "本次任务未配置翻译服务，请使用启用翻译的任务。" = "Translation services are not configured for this task. Please use the task of enabling translation.";
+"正在上传音频 %lld%%" = "Uploading audio %1$lld%%";
 "正在上传音频" = "Uploading audio";
 "正在保存字幕" = "Saving subtitles";
 "正在准备转写" = "Preparing transcription";
