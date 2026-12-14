@@ -81,8 +81,8 @@ struct ProcessingTaskTests {
     }
 
     @Test func corruptedUnknownAndMalformedTasksAreExplicitErrors() throws {
-        #expect(throws: DomainValidationError.unsupportedVersion(7)) {
-            try TaskDocumentCodec.decode(Data(#"{"formatVersion":7}"#.utf8))
+        #expect(throws: DomainValidationError.unsupportedVersion(8)) {
+            try TaskDocumentCodec.decode(Data(#"{"formatVersion":8}"#.utf8))
         }
         #expect(throws: DomainValidationError.unsupportedVersion(99)) {
             try TaskDocumentCodec.decode(Data(#"{"formatVersion":99,"unknown":true}"#.utf8))
@@ -124,6 +124,6 @@ struct ProcessingTaskTests {
     private func associatedItem(kind: TaskMediaKind = .video, name: String = "sample.mp4") throws -> TaskMediaItem {
         let identity = try MediaIdentity(fileName: name, byteCount: 123, fingerprint: String(repeating: "a", count: 64),
                                          durationMilliseconds: 5000, audioTrackID: 1)
-        return TaskMediaItem(title: name, kind: kind, source: .localFile(fileName: name), media: identity)
+        return TaskMediaItem(title: name, kind: kind, source: .associated(identity))
     }
 }

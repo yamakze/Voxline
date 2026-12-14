@@ -23,7 +23,7 @@ struct SubtitleImportTests {
 
     @Test func importsPersistWithoutRecognitionAndKeepUnmatchedTranslationForManualReview() throws {
         let media = try MediaIdentity(fileName: "clip.mp4", byteCount: 123, fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 10_000, audioTrackID: 1)
-        let item = TaskMediaItem(title: "clip", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        let item = TaskMediaItem(title: "clip", kind: .video, source: .associated(media))
         let translation = try TranslationSettings(appleSourceLanguage: "en", targetLanguage: "zh-Hans")
         var task = ProcessingTask(items: [item], parameters: .init(transcription: .whisperKitBaseline, translation: translation))
         let entries = try SubtitleImporter.parse("1\n00:00:01,000 --> 00:00:03,000\nOne\n\n2\n00:00:02,000 --> 00:00:04,000\nTwo", format: .srt)

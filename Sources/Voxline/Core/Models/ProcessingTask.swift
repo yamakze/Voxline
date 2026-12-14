@@ -1,7 +1,7 @@
 import Foundation
 
 public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
-    public static let currentFormatVersion = 8
+    public static let currentFormatVersion = 9
     public let formatVersion: Int
     public let id: UUID
     public var title: String
@@ -38,8 +38,8 @@ public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
         formatVersion = Self.currentFormatVersion
         id = try values.decode(UUID.self, forKey: .id)
         title = try values.decode(String.self, forKey: .title)
-        items = try values.decode([TaskMediaItem].self, forKey: .items)
         parameters = try values.decode(TaskParameters.self, forKey: .parameters)
+        items = try values.decode([TaskMediaItem].self, forKey: .items, configuration: parameters)
         startedAt = try values.decodeIfPresent(Date.self, forKey: .startedAt)
     }
 
@@ -166,36 +166,49 @@ public enum SRTOutputKind: String, Codable, Sendable, Hashable {
     case source, translation, bilingual
 }
 
-public struct TaskMediaItem: Codable, Equatable, Identifiable, Sendable {
+public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, Identifiable, Sendable {
     public let id: UUID
     public var title: String
     public let kind: TaskMediaKind
     public private(set) var source: TaskMediaSource
-    public private(set) var media: MediaIdentity?
+    public var media: MediaIdentity? {
+        if case .associated(let identity) = source { return identity }
+        return nil
+    }
     public var status: TaskMediaStatus
     public var cues: [SubtitleCue]
     public internal(set) var checkpoint: MediaProcessingCheckpoint?
-    /// Absent in 1.0 documents: their subtitle source is speech recognition.
     public internal(set) var importedSubtitleOrigin: ImportedSubtitleOrigin?
     public internal(set) var unmatchedTranslationEntries: [SubtitleImportEntry]?
 
     public init(id: UUID = UUID(), title: String, kind: TaskMediaKind, source: TaskMediaSource,
-                media: MediaIdentity? = nil, status: TaskMediaStatus = .pending, cues: [SubtitleCue] = []) {
+                status: TaskMediaStatus = .pending, cues: [SubtitleCue] = []) {
         self.id = id
         self.title = title
         self.kind = kind
         self.source = source
-        self.media = media
         self.status = status
         self.cues = cues
+    }
+
+    public init(from decoder: any Decoder, configuration: TaskParameters) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        title = try values.decode(String.self, forKey: .title)
+        kind = try values.decode(TaskMediaKind.self, forKey: .kind)
+        source = try values.decode(TaskMediaSource.self, forKey: .source)
+        status = try values.decode(TaskMediaStatus.self, forKey: .status)
+        cues = try values.decode([SubtitleCue].self, forKey: .cues)
+        checkpoint = try values.decodeIfPresent(MediaProcessingCheckpoint.self, forKey: .checkpoint, configuration: configuration)
+        importedSubtitleOrigin = try values.decodeIfPresent(ImportedSubtitleOrigin.self, forKey: .importedSubtitleOrigin)
+        unmatchedTranslationEntries = try values.decodeIfPresent([SubtitleImportEntry].self, forKey: .unmatchedTranslationEntries)
     }
 
     public mutating func associateMedia(_ candidate: MediaIdentity) throws {
         try candidate.validate()
         guard !isProcessing else { throw CheckpointError.workRunning }
         var updated = self
-        updated.media = candidate
-        updated.source = .localFile(fileName: candidate.fileName)
+        updated.source = .associated(candidate)
         if let existing = updated.checkpoint,
            !existing.media.matchesContent(of: candidate),
            updated.importedSubtitleOrigin == nil,
@@ -271,16 +284,14 @@ public struct TaskMediaItem: Codable, Equatable, Identifiable, Sendable {
             throw TaskValidationError.emptyMediaTitle(id)
         }
         switch source {
-        case .unassociated:
-            guard media == nil else { throw TaskValidationError.invalidSource(id) }
+        case .unassociated: break
+        case .associated(let identity): try identity.validate()
         case .localFile(let fileName):
             guard !fileName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                  !fileName.contains("/"), !fileName.contains("\\"),
-                  media == nil || media?.fileName == fileName else {
+                  !fileName.contains("/"), !fileName.contains("\\") else {
                 throw TaskValidationError.invalidSource(id)
             }
         }
-        try media?.validate()
         if importedSubtitleOrigin != nil, checkpoint == nil { throw CheckpointError.missingCheckpoint }
         try SubtitleCue.validateTimeline(cues, within: nil)
         try checkpoint?.validate(media: media, cues: cues, status: status, subtitleOrigin: importedSubtitleOrigin)
@@ -299,6 +310,7 @@ public enum TaskMediaKind: String, Codable, Sendable { case video, audio }
 public enum TaskMediaSource: Codable, Equatable, Sendable {
     case unassociated
     case localFile(fileName: String)
+    case associated(MediaIdentity)
 }
 
 public enum ProcessingStage: String, Codable, Sendable { case audioExtraction, transcription, translation }

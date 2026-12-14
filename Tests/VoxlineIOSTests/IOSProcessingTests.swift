@@ -19,7 +19,7 @@ struct IOSProcessingTests {
         let library = IOSTaskLibrary(directory: root.appendingPathComponent("tasks"),
             pipeline: ConfiguredMediaTranscriptionPipeline(mediaStore: LocalMediaStore(directory: root.appendingPathComponent("bookmarks"))))
         let task = ProcessingTask(items: [.init(title: "Missing local media", kind: .audio,
-            source: .localFile(fileName: media.fileName), media: media)])
+            source: .associated(media))])
         try library.save(task)
         try library.queue.start(taskID: task.id)
         library.handleScenePhaseChange(to: .background)
@@ -81,8 +81,8 @@ struct IOSProcessingTests {
         let parameters = TaskParameters(transcription: .init(modelID: TranscriptionSettings.whisperKitBaseline.modelID,
             languageMode: .specified, languageCode: "en"))
         let task = ProcessingTask(title: "Native iOS", items: [
-            .init(title: "Missing access", kind: .audio, source: .localFile(fileName: identity.fileName), media: identity),
-            .init(title: "Native extraction", kind: .audio, source: .localFile(fileName: identity.fileName), media: identity)
+            .init(title: "Missing access", kind: .audio, source: .associated(identity)),
+            .init(title: "Native extraction", kind: .audio, source: .associated(identity))
         ], parameters: parameters)
         try await bookmarks.save(mediaID: task.items[1].id, identity: identity, url: url)
         let library = IOSTaskLibrary(directory: root.appendingPathComponent("tasks"), pipeline: pipeline,
@@ -150,9 +150,9 @@ struct IOSRealSampleTests {
             modelStore: WhisperModelStore(directory: models), evidenceDirectory: root.appendingPathComponent("evidence"))
         let library = IOSTaskLibrary(directory: root.appendingPathComponent("tasks"), pipeline: pipeline)
         let task = ProcessingTask(title: "iOS real S001", items: [
-            .init(title: "Missing bookmark", kind: .video, source: .localFile(fileName: videoIdentity.fileName), media: videoIdentity),
-            .init(title: "S001 video", kind: .video, source: .localFile(fileName: videoIdentity.fileName), media: videoIdentity),
-            .init(title: "S001 audio", kind: .audio, source: .localFile(fileName: audioIdentity.fileName), media: audioIdentity)
+            .init(title: "Missing bookmark", kind: .video, source: .associated(videoIdentity)),
+            .init(title: "S001 video", kind: .video, source: .associated(videoIdentity)),
+            .init(title: "S001 audio", kind: .audio, source: .associated(audioIdentity))
         ], parameters: .init(transcription: .init(modelID: TranscriptionSettings.whisperKitBaseline.modelID,
             languageMode: .specified, languageCode: "en")))
         try await bookmarks.save(mediaID: task.items[1].id, identity: videoIdentity, url: video)

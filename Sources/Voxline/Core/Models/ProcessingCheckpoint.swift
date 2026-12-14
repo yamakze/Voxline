@@ -18,14 +18,10 @@ public struct TranscriptionChunkRange: Codable, Hashable, Sendable {
 }
 
 /// Completed work is durable through its range, source and the item's editable cues.
-public struct TranscriptionCompletion: Codable, Equatable, Sendable {
-    public let sourceID: UUID
-}
-
 public struct TranscriptionChunkCheckpoint: Codable, Equatable, Identifiable, Sendable {
     public enum State: Codable, Equatable, Sendable {
         case pending, running(sourceID: UUID), interrupted
-        case completed(TranscriptionCompletion)
+        case completed(sourceID: UUID)
         case failed(reason: String, evidence: TranscriptionEvidence?)
         case cancelled(evidence: TranscriptionEvidence?)
     }
@@ -125,7 +121,20 @@ public struct TranslationCheckpointIndex: Sendable {
     }
 }
 
-public struct MediaProcessingCheckpoint: Codable, Equatable, Sendable {
+extension MediaProcessingCheckpoint: DecodableWithConfiguration {
+    public init(from decoder: any Decoder, configuration: TaskParameters) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        media = try values.decode(MediaIdentity.self, forKey: .media)
+        parameters = configuration
+        extractionComplete = try values.decode(Bool.self, forKey: .extractionComplete)
+        chunks = try values.decode([TranscriptionChunkCheckpoint].self, forKey: .chunks)
+        translationBatches = try values.decode([TranslationBatchCheckpoint].self, forKey: .translationBatches)
+    }
+}
+
+public struct MediaProcessingCheckpoint: Encodable, Equatable, Sendable {
+    private enum CodingKeys: CodingKey { case media, extractionComplete, chunks, translationBatches }
+
     public let media: MediaIdentity
     public internal(set) var parameters: TaskParameters
     // A committed prefix cannot stand for the full source.
@@ -156,8 +165,8 @@ public struct MediaProcessingCheckpoint: Codable, Equatable, Sendable {
                 guard sourceIDs.insert(sourceID).inserted, status == .running(stage: .transcription) else {
                     throw CheckpointError.invalidRecord
                 }
-            case .completed(let result):
-                guard sourceIDs.insert(result.sourceID).inserted else { throw CheckpointError.invalidRecord }
+            case .completed(let sourceID):
+                guard sourceIDs.insert(sourceID).inserted else { throw CheckpointError.invalidRecord }
             case .failed(let reason, let evidence):
                 guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CheckpointError.invalidRecord }
                 if let evidence { try validateEvidence(evidence, range: chunk.range) }
@@ -317,7 +326,7 @@ public extension TaskMediaItem {
         var record = try requiredCheckpoint()
         let index = try validatedChunkIndex(chunkID, in: record, at: position)
         if case .completed(let committed) = record.chunks[index].state {
-            guard committed.sourceID == result.sourceID else { throw CheckpointError.alreadyCommitted }
+            guard committed == result.sourceID else { throw CheckpointError.alreadyCommitted }
             return
         }
         guard case .running(let sourceID) = record.chunks[index].state, sourceID == result.sourceID else {
@@ -337,7 +346,7 @@ public extension TaskMediaItem {
         if let previousStart, let incomingStart = incoming.first?.startMilliseconds, incomingStart < previousStart {
             updated.cues.sort { $0.startMilliseconds < $1.startMilliseconds }
         }
-        record.chunks[index].state = .completed(.init(sourceID: result.sourceID))
+        record.chunks[index].state = .completed(sourceID: result.sourceID)
         updated.checkpoint = record
         try updated.settleProcessingStatus()
         self = updated

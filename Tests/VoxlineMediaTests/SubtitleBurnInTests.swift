@@ -65,8 +65,7 @@ struct SubtitleBurnInTests {
         let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.last).id)
         var cue = try SubtitleCue(id: UUID(), startMilliseconds: 1000, endMilliseconds: 2000, sourceText: "Hello\nVoxline")
         cue.translation = .succeeded(text: "你好\n字幕", sourceRevision: cue.sourceRevision)
-        let item = TaskMediaItem(title: "Burn-in test", kind: .video, source: .localFile(fileName: identity.fileName),
-                                 media: identity, status: .completed, cues: [cue])
+        let item = TaskMediaItem(title: "Burn-in test", kind: .video, source: .associated(identity), status: .completed, cues: [cue])
         try await store.save(mediaID: item.id, identity: identity, url: url)
         return item
     }
@@ -223,7 +222,7 @@ struct SubtitleBurnInTests {
             try await SubtitleBurnInExporter.export(plan, to: hardlink, codec: options.codec, quality: options.quality, allowOverwrite: true) { _ in }
         }
         #expect(try Data(contentsOf: hardlink) == Data(contentsOf: plan.sourceURL))
-        item = TaskMediaItem(title: item.title, kind: .audio, source: item.source, media: item.media, cues: item.cues)
+        item = TaskMediaItem(title: item.title, kind: .audio, source: item.source, cues: item.cues)
         await #expect(throws: BurnInError.videoRequired) {
             _ = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store, inspector: inspector)
         }
@@ -272,8 +271,7 @@ struct SubtitleBurnInTests {
             .first { $0.trackID == identity.audioTrackID })
         let inputAudioRange = try await inputAudio.load(.timeRange)
         #expect(!cues.isEmpty && cues.allSatisfy(\.hasTranslation))
-        let item = TaskMediaItem(title: "S001 已校对短视频", kind: .video, source: .localFile(fileName: source.lastPathComponent),
-                                 media: identity, status: .completed, cues: cues)
+        let item = TaskMediaItem(title: "S001 已校对短视频", kind: .video, source: .associated(identity), status: .completed, cues: cues)
         let store = LocalMediaStore(directory: directory.appendingPathComponent("access"))
         try await store.save(mediaID: item.id, identity: identity, url: source)
         var results: [[String: String]] = []

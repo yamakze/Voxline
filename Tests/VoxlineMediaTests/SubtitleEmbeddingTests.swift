@@ -90,8 +90,7 @@ struct SubtitleEmbeddingTests {
         let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.last).id)
         var cue = try SubtitleCue(id: UUID(), startMilliseconds: 100, endMilliseconds: 600, sourceText: "Hello\nVoxline")
         cue.translation = .succeeded(text: "你好\n字幕", sourceRevision: cue.sourceRevision)
-        let item = TaskMediaItem(title: "Embedded test", kind: .video, source: .localFile(fileName: identity.fileName),
-            media: identity, status: .completed, cues: [cue])
+        let item = TaskMediaItem(title: "Embedded test", kind: .video, source: .associated(identity), status: .completed, cues: [cue])
         try await store.save(mediaID: item.id, identity: identity, url: source)
         return (item, store, source)
     }

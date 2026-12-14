@@ -240,10 +240,27 @@ struct ProcessingCheckpointTests {
             modelID: "model", targetLanguage: "zh-Hans", serviceID: UUID()) : nil
         let parameters = TaskParameters(transcription: .whisperKitBaseline, translation: translation)
         var task = ProcessingTask(items: [.init(title: "Sample", kind: .video,
-            source: .localFile(fileName: media.fileName), media: media)], parameters: parameters)
+            source: .associated(media))], parameters: parameters)
         try task.recordStart()
         try task.items[0].initializeCheckpoint(parameters: parameters, ranges: ranges)
         return task
+    }
+
+    @Test func taskDocumentStoresOneConfigurationForAllCheckpoints() throws {
+        var value = try task(translates: true)
+        value.items.append(try task().items[0])
+        #expect(throws: CheckpointError.incompatibleContext) { try TaskDocumentCodec.encode(value) }
+        try value.updateParameters(value.parameters)
+        let data = try TaskDocumentCodec.encode(value)
+        let json = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let items = try #require(json["items"] as? [[String: Any]])
+        #expect(json["parameters"] != nil)
+        for item in items {
+            let checkpoint = try #require(item["checkpoint"] as? [String: Any])
+            #expect(checkpoint["parameters"] == nil)
+            #expect(item["media"] == nil)
+        }
+        #expect(try TaskDocumentCodec.decode(data) == value)
     }
 
     @Test func explicitCloudServiceRebindingPreservesCompletedRecognitionAndManualEdits() throws {
@@ -252,7 +269,7 @@ struct ProcessingCheckpointTests {
         let first = TranscriptionSettings(provider: .openAICompatible, modelID: "gemini-test",
             cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://first.example/v1")!, protocolKind: .geminiAudioChat))
         var task = ProcessingTask(items: [.init(title: "Sample", kind: .video,
-            source: .localFile(fileName: media.fileName), media: media)], parameters: .init(transcription: first))
+            source: .associated(media))], parameters: .init(transcription: first))
         try task.recordStart()
         try task.items[0].initializeCheckpoint(parameters: task.parameters, ranges: ranges)
         let chunk = task.items[0].checkpoint!.chunks[0]
@@ -479,7 +496,7 @@ struct ProcessingCheckpointTests {
         let plan = try reopened.items[0].recoveryPlan(media: record.media, parameters: reopened.parameters, ranges: ranges)
         #expect(plan.transcriptionChunkIDs == [unfinished])
         #expect(reopened.items[0].cues == original.items[0].cues)
-        if case .completed(let saved) = record.chunks[0].state { #expect(saved.sourceID == result.sourceID) }
+        if case .completed(let saved) = record.chunks[0].state { #expect(saved == result.sourceID) }
         else { Issue.record("Committed source missing") }
         try reopened.items[0].commitTranscriptionChunk(record.chunks[0].id, result: result)
         #expect(reopened.items[0].cues == original.items[0].cues)
@@ -729,7 +746,7 @@ struct ProcessingCheckpointTests {
         let first = try #require(inputs.first)
         let parameters = TaskParameters(transcription: first.settings)
         var task = ProcessingTask(items: [.init(title: "S001", kind: .video,
-            source: .localFile(fileName: manifest.identity.fileName), media: manifest.identity)], parameters: parameters)
+            source: .associated(manifest.identity))], parameters: parameters)
         try task.recordStart()
         try task.items[0].initializeCheckpoint(parameters: parameters, ranges: declaredRanges)
         let url = directory.appendingPathComponent("sample.voxline")

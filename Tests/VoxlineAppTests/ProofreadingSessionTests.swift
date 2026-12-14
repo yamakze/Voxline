@@ -137,7 +137,7 @@ struct ProofreadingSessionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let media = try MediaIdentity(fileName: "clip.mp4", byteCount: 123,
             fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 1000, audioTrackID: 1)
-        let item = TaskMediaItem(title: "clip", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        let item = TaskMediaItem(title: "clip", kind: .video, source: .associated(media))
         let task = ProcessingTask(items: [item])
         let library = TaskLibrary(tasksDirectory: root)
         try library.save(task)

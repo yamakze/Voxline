@@ -137,8 +137,8 @@ struct SyncPropertyTests {
         let trackID = try #require(inspection.audioTracks.first?.id)
         let identity = try inspection.identity(audioTrackID: trackID)
 
-        let foreignItem = TaskMediaItem(title: "Foreign First", kind: .video, source: .localFile(fileName: identity.fileName), media: identity)
-        let localItem = TaskMediaItem(title: "Local Second", kind: .video, source: .localFile(fileName: identity.fileName), media: identity)
+        let foreignItem = TaskMediaItem(title: "Foreign First", kind: .video, source: .associated(identity))
+        let localItem = TaskMediaItem(title: "Local Second", kind: .video, source: .associated(identity))
         let task = ProcessingTask(title: "Shared Source", items: [foreignItem, localItem])
 
         let store = LocalMediaStore(directory: root.appendingPathComponent("bookmarks", isDirectory: true))
@@ -181,8 +181,8 @@ struct SyncPropertyTests {
                                               mediaStore: store, inspector: inspector)
         try await coordinator.enable(folder: root.appendingPathComponent("cloud", isDirectory: true), originals: true)
 
-        let itemA = TaskMediaItem(title: "A", kind: .video, source: .localFile(fileName: idA.fileName), media: idA)
-        let itemB = TaskMediaItem(title: "B", kind: .video, source: .localFile(fileName: idB.fileName), media: idB)
+        let itemA = TaskMediaItem(title: "A", kind: .video, source: .associated(idA))
+        let itemB = TaskMediaItem(title: "B", kind: .video, source: .associated(idB))
         try await store.save(mediaID: itemA.id, identity: idA, url: copyA)
         try await store.save(mediaID: itemB.id, identity: idB, url: copyB)
 

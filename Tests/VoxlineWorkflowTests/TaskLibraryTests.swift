@@ -269,7 +269,7 @@ struct TaskLibraryTests {
         let library = TaskLibrary(tasksDirectory: directory)
         let media = try MediaIdentity(fileName: "sample.wav", byteCount: 42, fingerprint: String(repeating: "a", count: 64),
             durationMilliseconds: 5000, audioTrackID: 1)
-        var task = ProcessingTask(items: [.init(title: "Sample", kind: .audio, source: .localFile(fileName: media.fileName), media: media)])
+        var task = ProcessingTask(items: [.init(title: "Sample", kind: .audio, source: .associated(media))])
         try task.recordStart()
         try task.items[0].initializeCheckpoint(parameters: task.parameters, ranges: [
             .init(sourceStartMilliseconds: 0, durationMilliseconds: 2000),
@@ -318,7 +318,7 @@ struct TaskLibraryTests {
         #expect(reopened.items[0].cues[0].sourceText == "Saved manual correction")
         #expect(reopened.items[0].cues[0].sourceRevision == 2)
         if case .completed(let original) = reopened.items[0].checkpoint?.chunks[0].state {
-            #expect(original.sourceID == first.sourceID)
+            #expect(original == first.sourceID)
         } else { Issue.record("Committed source was lost") }
         #expect(TaskLibrary(tasksDirectory: directory).task(for: task.id)?.items[0] == reopened.items[0])
         #expect(throws: CheckpointError.taskUnavailable) {

@@ -35,7 +35,7 @@ struct MediaPlaybackControllerTests {
         var last = try SubtitleCue(id: UUID(), startMilliseconds: 400, endMilliseconds: 1000, sourceText: "Second test subtitle")
         last.translation = .succeeded(text: "第二条测试字幕", sourceRevision: last.sourceRevision)
         return TaskMediaItem(title: "VXL-015 原生播放验证样本", kind: inspection.kind,
-                             source: .localFile(fileName: identity.fileName), media: identity,
+                             source: .associated(identity),
                              status: .completed, cues: [first, last])
     }
 

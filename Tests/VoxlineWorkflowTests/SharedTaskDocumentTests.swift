@@ -228,7 +228,7 @@ struct SharedTaskDocumentTests {
         let inspector = MediaInspector()
         let inspection = try await inspector.inspect(source)
         let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.first?.id))
-        let item = TaskMediaItem(title: "Original", kind: .video, source: .localFile(fileName: identity.fileName), media: identity)
+        let item = TaskMediaItem(title: "Original", kind: .video, source: .associated(identity))
         let task = ProcessingTask(items: [item])
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
         try library.save(task)
@@ -260,7 +260,7 @@ struct SharedTaskDocumentTests {
         let tracks = inspection.audioTracks.filter(\.isDecodable)
         #expect(tracks.count >= 2)
         let identities = try tracks.map { try inspection.identity(audioTrackID: $0.id) }
-        let items = identities.map { TaskMediaItem(title: "Track \($0.audioTrackID)", kind: .video, source: .localFile(fileName: $0.fileName), media: $0) }
+        let items = identities.map { TaskMediaItem(title: "Track \($0.audioTrackID)", kind: .video, source: .associated($0)) }
         let mediaStore = LocalMediaStore(directory: root.appendingPathComponent("associations"))
         for item in items { try await mediaStore.save(mediaID: item.id, identity: try #require(item.media), url: fixture) }
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))

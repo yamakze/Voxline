@@ -198,7 +198,7 @@ struct CorePropertyTests {
         )
 
         for _ in 0..<60 {
-            var item = TaskMediaItem(title: "sample", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+            var item = TaskMediaItem(title: "sample", kind: .video, source: .associated(media))
             var t: Int64 = 1_000
             for i in 0..<12 {
                 item.cues.append(try SubtitleCue(id: UUID(), startMilliseconds: t, endMilliseconds: t + 2_000, sourceText: "Cue \(i)"))
@@ -273,7 +273,7 @@ struct CorePropertyTests {
 
         // Invariant: .needsTranslation requires startedAt != nil AND item.media != nil.
         let media = try MediaIdentity(fileName: "clip.mp4", byteCount: 100, fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 5_000, audioTrackID: 1)
-        var unstartedItem = TaskMediaItem(title: "clip", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        var unstartedItem = TaskMediaItem(title: "clip", kind: .video, source: .associated(media))
         unstartedItem.status = .needsTranslation
         let unstartedTask = ProcessingTask(items: [unstartedItem])
         #expect(throws: TaskValidationError.workBeforeStart(unstartedItem.id)) { try unstartedTask.validate() }
@@ -287,7 +287,7 @@ struct CorePropertyTests {
         // Invariant: associateMedia resets zero-progress checkpoint & failed status, preserves partial progress on foreign relink,
         // and allows same-content relink during partial transcription.
         let media2 = try MediaIdentity(fileName: "clip2.mp4", byteCount: 200, fingerprint: String(repeating: "b", count: 64), durationMilliseconds: 8_000, audioTrackID: 2)
-        var zeroProgressItem = TaskMediaItem(title: "clip", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        var zeroProgressItem = TaskMediaItem(title: "clip", kind: .video, source: .associated(media))
         try zeroProgressItem.initializeCheckpoint(parameters: .baseline, ranges: [.init(sourceStartMilliseconds: 0, durationMilliseconds: 5_000)])
         zeroProgressItem.status = .failed(reason: "network error")
         try zeroProgressItem.associateMedia(media2)
@@ -297,7 +297,7 @@ struct CorePropertyTests {
         #expect(zeroProgressItem.canResumeProcessing)
 
         // Partial transcription: chunk 0 completed with cue, chunk 1 still pending.
-        var partialItem = TaskMediaItem(title: "partial", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        var partialItem = TaskMediaItem(title: "partial", kind: .video, source: .associated(media))
         try partialItem.initializeCheckpoint(parameters: .baseline, ranges: [
             .init(sourceStartMilliseconds: 0, durationMilliseconds: 2_500),
             .init(sourceStartMilliseconds: 2_500, durationMilliseconds: 2_500)

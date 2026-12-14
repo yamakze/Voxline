@@ -16,7 +16,7 @@ struct TaskProcessingQueueTests {
         let media = try MediaIdentity(fileName: "fixture.wav", byteCount: 42, fingerprint: String(repeating: "a", count: 64),
             durationMilliseconds: 4000, audioTrackID: 1)
         let task = ProcessingTask(items: (0..<count).map { index in
-            .init(title: "Item \(index)", kind: .audio, source: .localFile(fileName: media.fileName), media: media)
+            .init(title: "Item \(index)", kind: .audio, source: .associated(media))
         })
         try library.save(task)
         return (directory, library, task)
@@ -30,7 +30,7 @@ struct TaskProcessingQueueTests {
         try queue.start(taskID: task.id)
         await queue.waitUntilIdle()
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
-        #expect(saved.formatVersion == 8)
+        #expect(saved.formatVersion == 9)
         #expect(saved.items[0].cues.count == 1)
         #expect(saved.items[0].checkpoint?.extractionComplete == false)
         #expect(!saved.items[0].hasSourceSubtitles)
@@ -113,7 +113,7 @@ struct TaskProcessingQueueTests {
             : TranscriptionSettings(modelID: "new-local-model", languageMode: .specified, languageCode: "en")
         let media = try await MediaInspector.shared.inspect(url).identity(audioTrackID: 1)
         var task = ProcessingTask(items: [.init(title: "Speech", kind: .audio,
-            source: .localFile(fileName: media.fileName), media: media)], parameters: .init(transcription: first))
+            source: .associated(media))], parameters: .init(transcription: first))
         let library = TaskLibrary(tasksDirectory: directory.appendingPathComponent("tasks"))
         try library.save(task)
         let pipeline = ControlledPipeline(failFirstChunkOf: task.items[0].id, audioURL: url,
@@ -1008,9 +1008,9 @@ struct TaskProcessingQueueTests {
         let parameters = TaskParameters(transcription: TranscriptionSettings(modelID: TranscriptionSettings.whisperKitBaseline.modelID,
             languageMode: .specified, languageCode: "en"))
         let task = ProcessingTask(title: "Native mixed queue validation", items: [
-            .init(title: "Missing bookmark", kind: .video, source: .localFile(fileName: videoIdentity.fileName), media: videoIdentity),
-            .init(title: "Native video", kind: .video, source: .localFile(fileName: videoIdentity.fileName), media: videoIdentity),
-            .init(title: "Native audio", kind: .audio, source: .localFile(fileName: audioIdentity.fileName), media: audioIdentity)
+            .init(title: "Missing bookmark", kind: .video, source: .associated(videoIdentity)),
+            .init(title: "Native video", kind: .video, source: .associated(videoIdentity)),
+            .init(title: "Native audio", kind: .audio, source: .associated(audioIdentity))
         ], parameters: parameters)
         try await bookmarks.save(mediaID: task.items[1].id, identity: videoIdentity, url: video)
         try await bookmarks.save(mediaID: task.items[2].id, identity: audioIdentity, url: audio)

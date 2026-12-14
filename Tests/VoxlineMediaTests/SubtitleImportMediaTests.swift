@@ -17,7 +17,7 @@ struct SubtitleImportMediaTests {
         let media = try inspected.identity(audioTrackID: #require(inspected.audioTracks.first).id)
         let cues = try [SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 800, sourceText: "First 第一"),
                         SubtitleCue(id: UUID(), startMilliseconds: 200, endMilliseconds: 600, sourceText: "Second 第二")]
-        let item = TaskMediaItem(title: "overlap", kind: .video, source: .localFile(fileName: media.fileName), media: media, cues: cues)
+        let item = TaskMediaItem(title: "overlap", kind: .video, source: .associated(media), cues: cues)
         let store = LocalMediaStore(directory: directory.appendingPathComponent("bookmarks"))
         try await store.save(mediaID: item.id, identity: media, url: source)
         let output = directory.appendingPathComponent("overlap.mp4")

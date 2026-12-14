@@ -12,7 +12,7 @@ struct ImportedSubtitleQueueTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let media = try MediaIdentity(fileName: "source.mp4", byteCount: 123, fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 5000, audioTrackID: 1)
-        let item = TaskMediaItem(title: "source", kind: .video, source: .localFile(fileName: media.fileName), media: media)
+        let item = TaskMediaItem(title: "source", kind: .video, source: .associated(media))
         let settings = try TranslationSettings(baseURL: URL(string: "https://test.example/v1")!, modelID: "model", targetLanguage: "zh-Hans", serviceID: UUID(), batchSize: 1)
         var task = ProcessingTask(items: [item], parameters: .init(transcription: .whisperKitBaseline, translation: settings))
         let original = try SubtitleImporter.parse("1\n00:00:00,000 --> 00:00:02,000\nFirst\n\n2\n00:00:01,000 --> 00:00:03,000\nSecond", format: .srt)
