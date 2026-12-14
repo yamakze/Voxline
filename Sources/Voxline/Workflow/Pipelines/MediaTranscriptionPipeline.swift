@@ -133,19 +133,17 @@ extension MediaTranscriptionPipeline {
             try Task.checkCancellation()
         }
         do {
-            if let target {
-                let inputs = try await extract(item: item, progress: progress)
-                guard let source = inputs.first(where: {
-                    $0.sourceStartMilliseconds <= target.sourceStartMilliseconds &&
-                    $0.sourceStartMilliseconds + $0.durationMilliseconds >= target.sourceStartMilliseconds + target.durationMilliseconds
-                }) else { throw CheckpointError.invalidRange }
-                let slice = try TranscriptionAudioSlicer.slice(source, range: target)
-                try await send([slice])
-                output.finish()
-                return
-            }
             let settledRanges = item.checkpoint?.chunks.filter(\.isSettled).map(\.range) ?? []
             try await extractBatches(item: item, progress: progress) { extracted in
+                // Rebuild evicted PCM with the same 30 s opening block used for the original run.
+                if let target {
+                    guard let source = extracted.first(where: {
+                        $0.sourceStartMilliseconds <= target.sourceStartMilliseconds &&
+                        $0.sourceStartMilliseconds + $0.durationMilliseconds >= target.sourceStartMilliseconds + target.durationMilliseconds
+                    }) else { return }
+                    try await send([TranscriptionAudioSlicer.slice(source, range: target)])
+                    return
+                }
                 let pending = extracted.filter { input in
                     !settledRanges.contains { $0.sourceStartMilliseconds <= input.sourceStartMilliseconds &&
                         $0.sourceStartMilliseconds + $0.durationMilliseconds >= input.sourceStartMilliseconds + input.durationMilliseconds }

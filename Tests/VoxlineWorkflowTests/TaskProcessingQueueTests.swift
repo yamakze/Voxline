@@ -41,6 +41,43 @@ struct TaskProcessingQueueTests {
         #expect(await pipeline.events.filter { $0.hasPrefix("decode:") }.count == 2)
     }
 
+    @Test func targetedRetryRebuildsTheOriginalStreamingRangeWithoutCachedPCM() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("long.wav")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16_000))
+        buffer.frameLength = buffer.frameCapacity
+        try autoreleasepool {
+            let file = try AVAudioFile(forWriting: source, settings: format.settings)
+            let samples = try #require(buffer.floatChannelData?[0])
+            for second in 0..<241 {
+                samples.update(repeating: Float(second) / 256, count: 16_000)
+                try file.write(from: buffer)
+            }
+        }
+        let identity = try await MediaInspector.shared.inspect(source).identity(audioTrackID: 1)
+        let item = TaskMediaItem(title: "Long", kind: .audio, source: .associated(identity))
+        let bookmarks = LocalMediaStore(directory: directory.appendingPathComponent("bookmarks"))
+        try await bookmarks.save(mediaID: item.id, identity: identity, url: source)
+        let pipeline = ConfiguredMediaTranscriptionPipeline(mediaStore: bookmarks, extractor: AudioExtractor(directory: directory))
+        let (stream, output) = AudioBatchStream.makeStream()
+        let target = TranscriptionChunkRange(sourceStartMilliseconds: 30_000, durationMilliseconds: 120_000)
+        async let producer: Void = pipeline.produceAudio(item: item, settings: .whisperKitBaseline, target: target, output: output) { _ in }
+        var delivered: [TranscriptionAudio] = []
+        for try await (batch, accepted) in stream {
+            accepted.finish()
+            delivered += batch
+        }
+        await producer
+        #expect(delivered.map(\.sourceStartMilliseconds) == [30_000])
+        let file = try AVAudioFile(forReading: #require(delivered.first).localURL)
+        #expect(file.length == 120 * 16_000)
+        try file.read(into: buffer)
+        #expect(try #require(buffer.floatChannelData?[0][0]) == 30.0 / 256)
+    }
+
     @Test func skippingFailedRangePersistsGapTranslatesRemainingCuesAndAllowsRepair() async throws {
         let (directory, library, initial) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }

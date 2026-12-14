@@ -263,6 +263,7 @@ public final class TaskProcessingQueue {
             do {
                 guard let (batch, accepted) = try await iterator.next() else {
                     try Task.checkCancellation()
+                    if firstBlock, target != nil { throw CheckpointError.invalidRange }
                     break
                 }
                 accepted.finish()
