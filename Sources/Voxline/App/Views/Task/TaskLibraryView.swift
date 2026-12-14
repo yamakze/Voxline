@@ -9,6 +9,7 @@ public struct TaskLibraryView: View {
     @State private var deletingEntry: TaskLibrary.Entry?
     @State private var conflictResolutionTaskID: UUID?
     @State private var errorMessage: String?
+    @State private var keyboardSelection: String?
     @State private var isEditing = false
     var onSelectTask: ((ProcessingTask) -> Void)?
     var onNewTask: (() -> Void)?
@@ -42,12 +43,14 @@ public struct TaskLibraryView: View {
                                 isFirst: library.entries.first?.id == entry.id,
                                 isLast: library.entries.last?.id == entry.id,
                                 hasConflict: entry.url.map { fileStates[$0.standardizedFileURL] == .conflict } ?? false,
-                                onSelectTask: { onSelectTask?($0) },
+                                onOpen: { open(entry) },
                                 onDelete: { deletingEntry = entry },
                                 onMove: { move(entry: entry, offset: $0) },
                                 onDownload: requestDownload,
                                 onResolveConflict: { conflictResolutionTaskID = entry.taskID }
                             )
+                            .background(keyboardSelection == entry.id ? Color.voxlineActiveCueBackground : .clear)
+                            .id(entry.id)
                             if entry.id != library.entries.last?.id { Divider().padding(.horizontal, 16) }
                         }
                     }
@@ -56,6 +59,7 @@ public struct TaskLibraryView: View {
             }
             .frame(maxWidth: 960).padding(28).frame(maxWidth: .infinity)
         }
+        .modifier(TaskListNavigation(rows: isEditing ? [] : library.entries, selection: $keyboardSelection, open: open))
         .toolbar {
             ToolbarItem(placement: .navigation) { Text(L("全部任务")).font(.headline) }
             ToolbarItem(placement: .principal) { Color.clear.frame(width: 1, height: 1) }
@@ -63,7 +67,7 @@ public struct TaskLibraryView: View {
                 if !library.entries.isEmpty {
                     Button { withAnimation(.easeInOut(duration: 0.2)) { isEditing.toggle() } } label: {
                         Text(isEditing ? L("完成") : L("编辑")).fontWeight(isEditing ? .semibold : .regular)
-                    }
+                    }.keyboardShortcut("e")
                 }
             }
         }
@@ -92,6 +96,11 @@ public struct TaskLibraryView: View {
         }
     }
 
+    private func open(_ entry: TaskLibrary.Entry) {
+        if let task = entry.task { onSelectTask?(task) }
+        else if let url = entry.url { requestDownload(url) }
+    }
+
     private func requestDownload(_ url: URL) {
         do { try syncSettings.requestDownload(url) } catch { errorMessage = error.localizedDescription }
     }
@@ -106,13 +115,44 @@ public struct TaskLibraryView: View {
     }
 }
 
+struct TaskListNavigation<Row: Identifiable>: ViewModifier {
+    let rows: [Row]
+    @Binding var selection: Row.ID?
+    let open: (Row) -> Void
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        ScrollViewReader { proxy in
+            content
+                .focusable(!rows.isEmpty).focusEffectDisabled().focused($focused)
+                .onChange(of: rows.isEmpty, initial: true) { _, empty in focused = !empty }
+                .onChange(of: focused) { _, focused in if !focused { selection = nil } }
+                .onKeyPress(keys: [.upArrow, .downArrow, .return, .space]) { press in
+                    guard focused, press.modifiers.subtracting(.numericPad).isEmpty, !rows.isEmpty else { return .ignored }
+                    let index = rows.firstIndex { $0.id == selection }
+                    if press.key == .return || press.key == .space {
+                        guard let index else { return .ignored }
+                        if press.phase == .down { open(rows[index]) }
+                    } else {
+                        let down = press.key == .downArrow
+                        let next = index.map { $0 + (down ? 1 : -1) } ?? (down ? 0 : rows.count - 1)
+                        guard rows.indices.contains(next) else { return .handled }
+                        selection = rows[next].id
+                        proxy.scrollTo(rows[next].id)
+                    }
+                    return .handled
+                }
+        }
+    }
+}
+
 private struct TaskLibraryRow: View {
     let entry: TaskLibrary.Entry
     let isEditing: Bool
     let isFirst: Bool
     let isLast: Bool
     let hasConflict: Bool
-    let onSelectTask: (ProcessingTask) -> Void
+    let onOpen: () -> Void
     let onDelete: () -> Void
     let onMove: (Int) -> Void
     let onDownload: (URL) -> Void
@@ -123,8 +163,7 @@ private struct TaskLibraryRow: View {
 
     private func activateRow() {
         guard !isEditing else { return }
-        if let task = entry.task { onSelectTask(task) }
-        else if let url = entry.url { onDownload(url) }
+        onOpen()
     }
 
     var body: some View {
@@ -181,11 +220,6 @@ private struct TaskLibraryRow: View {
         .hoverSurface(cornerRadius: 8)
         .contentShape(Rectangle())
         .onTapGesture { activateRow() }
-        .focusable(!isEditing, interactions: .activate)
-        .onKeyPress(keys: [.space, .return]) { _ in
-            guard !isEditing, entry.task != nil || entry.url != nil else { return .ignored }
-            activateRow(); return .handled
-        }
         .accessibilityElement(children: isEditing ? .contain : .ignore)
         .accessibilityLabel(entry.title).accessibilityValue(accessibilityValue)
         .accessibilityAddTraits(!isEditing ? .isButton : [])

@@ -7,6 +7,7 @@ public struct TaskDetailView: View {
     let task: ProcessingTask
     let onOpen: (TaskMediaItem) -> Void
 
+    @State private var keyboardSelection: UUID?
     @State private var queue = TaskProcessingQueue.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
     @State private var showConflictSheet = false
@@ -53,6 +54,8 @@ public struct TaskDetailView: View {
                                 provider: task.parameters.transcription.provider,
                                 onOpen: { onOpen(item) }, onError: { errorMessage = $0 }
                             )
+                            .background(keyboardSelection == item.id ? Color.voxlineActiveCueBackground : .clear)
+                            .id(item.id)
                             if index < task.items.count - 1 { Divider().padding(.leading, 44).padding(.trailing, 12) }
                         }
                     }
@@ -61,6 +64,7 @@ public struct TaskDetailView: View {
             }
             .frame(maxWidth: 960).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
         }
+        .modifier(TaskListNavigation(rows: task.items, selection: $keyboardSelection, open: onOpen))
         .sheet(isPresented: $showConflictSheet) {
             TaskConflictResolutionSheet(taskID: task.id, draftTask: task) { syncSettings.refresh() }
         }

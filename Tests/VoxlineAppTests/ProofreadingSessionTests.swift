@@ -6,6 +6,38 @@ import VoxlineWorkflow
 
 @Suite("Proofreading commits", .serialized) @MainActor
 struct ProofreadingSessionTests {
+    @Test func advanceUsesFilteredOrderButMergeKeepsPhysicalNeighbor() async throws {
+        var cues = try (0..<4).map { index -> SubtitleCue in
+            let start = Int64(index * 1000)
+            return try SubtitleCue(id: UUID(), startMilliseconds: start, endMilliseconds: start + 500,
+                            sourceText: index == 3 ? "Other" : "Match \(index)")
+        }
+        cues[1].translation = .failed(reason: "offline")
+        let item = TaskMediaItem(title: "Test", kind: .audio, source: .unassociated, cues: cues)
+        let session = ProofreadingSession(item: item)
+        session.filter = .failed
+        #expect(session.transcriptRows.map(\.cue) == [cues[1]])
+        session.searchQuery = "match"
+        await session.refreshSearchResults()
+        session.filter = .pending
+        #expect(session.pendingCount == 3 && session.failedCount == 1)
+        #expect(session.transcriptRows.map(\.cue) == [cues[0], cues[2]])
+        #expect(session.transcriptRows.first?.nextCue == cues[1])
+        #expect(session.adjacentCue(to: nil, at: 1700, forward: false) == cues[0])
+        session.beginEditing(cues[0])
+        session.translationDraft = "Done"
+        #expect(throws: CheckpointError.self) {
+            try session.saveEditing(in: item, advance: true) { _, _ in throw CheckpointError.editedCue }
+        }
+        #expect(session.editingSnapshot == cues[0] && session.translationDraft == "Done")
+        var saved = item
+        try session.saveEditing(in: item, advance: true) { saved = $0; #expect($1 == item) }
+        #expect(session.editingSnapshot == cues[2] && session.translationDraft.isEmpty)
+        #expect(session.pendingCount == 2 && saved.cues[0].hasTranslation)
+        try session.saveEditing(in: saved, advance: true) { _, _ in }
+        #expect(session.editingSnapshot == nil)
+    }
+
     @Test func failedSaveRetainsDraftAndRetryUsesTheSameEditingSession() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

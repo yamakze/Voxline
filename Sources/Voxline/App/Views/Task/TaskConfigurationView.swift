@@ -170,6 +170,7 @@ public struct TaskConfigurationView: View {
                 if totalCount > 0 { Text("(\(totalCount))").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 Button { showMediaImporter = true } label: { Label(L("添加…"), systemImage: "plus") }
+                    .keyboardShortcut("i")
                     .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting)
             }
             .padding(.horizontal, 16).padding(.vertical, 10).background(Color.voxlineControlBackground)

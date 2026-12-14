@@ -65,7 +65,14 @@ struct MediaPlaybackControllerTests {
         let dimensions = try await Self.videoFrameSize(url: videoURL)
         #expect(dimensions.width > 0 && dimensions.height > 0)
 
+        controller.setLoop(item.cues[0])
+        try await waitFor { controller.isPlaying && controller.currentTimeSeconds > 0.2 }
+        try await waitFor { controller.currentTimeSeconds < 0.15 && controller.isPlaying }
+        #expect(controller.activeSubtitle == item.cues[0])
+        controller.pause()
         controller.seek(to: 0.4, isScrubbing: true)
+        #expect(controller.loopedCue == nil)
+        #expect(player.currentItem?.forwardPlaybackEndTime.isValid == false)
         try await waitFor { abs(controller.currentTimeSeconds - 0.4) < 0.1 }
         #expect(controller.pausedVideoFrame == nil)
         controller.seek(toMilliseconds: 400)

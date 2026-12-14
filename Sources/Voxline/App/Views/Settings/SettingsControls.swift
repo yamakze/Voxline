@@ -66,7 +66,7 @@ struct ServiceListScaffold<Service: Identifiable, CardContent: View>: View {
                     } description: {
                         Text(emptyDescription)
                     } actions: {
-                        Button(action: onAdd) { Label(addButtonTitle, systemImage: "plus") }
+                        Button(action: onAdd) { Label(addButtonTitle, systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
                             .buttonStyle(.borderedProminent).disabled(isLoading || isSaving)
                     }
                     .padding(.vertical, 60).frame(maxWidth: .infinity)
@@ -74,7 +74,7 @@ struct ServiceListScaffold<Service: Identifiable, CardContent: View>: View {
                     HStack {
                         Text(L("已配置服务")).font(.headline).foregroundStyle(.secondary)
                         Spacer()
-                        Button(action: onAdd) { Label(L("添加服务"), systemImage: "plus") }
+                        Button(action: onAdd) { Label(L("添加服务"), systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
                             .buttonStyle(.borderedProminent).controlSize(.small).disabled(isLoading || isSaving)
                     }
                     VStack(spacing: 12) { ForEach(services) { card($0) } }

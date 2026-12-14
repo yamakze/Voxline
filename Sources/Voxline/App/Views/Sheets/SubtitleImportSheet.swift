@@ -73,11 +73,11 @@ public struct SubtitleImportSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(L("取消")) { dismiss() }.accessibilityLabel(L("取消导入"))
+                    Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction).accessibilityLabel(L("取消导入"))
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(L("完成")) { saveImportedSubtitles(replacingExisting: true) }
-                        .disabled(!canCommit).accessibilityLabel(L("完成"))
+                        .keyboardShortcut(.defaultAction).disabled(!canCommit).accessibilityLabel(L("完成"))
                 }
             }
             .fileImporter(
@@ -120,7 +120,7 @@ public struct SubtitleImportSheet: View {
                 Text(L("SRT · VTT")).font(.subheadline).foregroundStyle(.secondary)
             }
             Button { showFilePicker = true } label: { Label(L("选择文件…"), systemImage: "folder") }
-                .buttonStyle(.borderedProminent).accessibilityLabel(L("选择本地字幕文件")).padding(.top, 4)
+                .buttonStyle(.borderedProminent).keyboardShortcut("i").accessibilityLabel(L("选择本地字幕文件")).padding(.top, 4)
             Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).padding(24)
@@ -138,7 +138,7 @@ public struct SubtitleImportSheet: View {
             Spacer()
             if !resumingUnmatched {
                 Button(L("更换文件…")) { showFilePicker = true }
-                    .buttonStyle(.bordered).controlSize(.small).accessibilityLabel(L("选择本地字幕文件"))
+                    .buttonStyle(.bordered).controlSize(.small).keyboardShortcut("i").accessibilityLabel(L("选择本地字幕文件"))
             }
         }
         .padding(.horizontal, 16).padding(.vertical, 10).background(Color.voxlineControlBackground)

@@ -36,6 +36,7 @@ public final class MediaPlaybackController {
     public private(set) var playbackRate: Float = 1
     public private(set) var volume: Float = 1.0
     public private(set) var isMuted: Bool = false
+    public private(set) var loopedCue: SubtitleCue?
     public var activeSubtitle: SubtitleCue? { activeSubtitles.last }
     public private(set) var activeSubtitles: [SubtitleCue] = []
     public private(set) var completedSubtitleEndMilliseconds: Int64 = 0
@@ -198,6 +199,10 @@ public final class MediaPlaybackController {
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == loadID else { return }
+                    if let cue = self.loopedCue {
+                        self.seek(to: Double(cue.startMilliseconds) / 1000, resumePlayback: true)
+                        return
+                    }
                     self.isPlaying = false
                     self.updatePlaybackTime(self.durationSeconds, immediateProgress: true)
                 }
@@ -258,6 +263,7 @@ public final class MediaPlaybackController {
         elapsedWholeSeconds = 0
         nextProgressUpdate = .now
         subtitles = []
+        loopedCue = nil
         activeSubtitles = []
         activeCueIndices = nil
         subtitleTimeline = SubtitleTimeline(cues: [])
@@ -281,9 +287,18 @@ public final class MediaPlaybackController {
         if isSeeking { seek(to: currentTimeSeconds) }
     }
 
+    public func setLoop(_ cue: SubtitleCue?) {
+        loopedCue = cue
+        player?.currentItem?.forwardPlaybackEndTime = cue.map { CMTime(value: $0.endMilliseconds, timescale: 1000) } ?? .invalid
+        if let cue { seek(to: Double(cue.startMilliseconds) / 1000, resumePlayback: true) }
+    }
+
     public func seek(to seconds: Double, resumePlayback: Bool = false, isScrubbing: Bool = false) {
         guard isReady, let player, seconds.isFinite else { return }
         let clamped = max(0, min(seconds, durationSeconds))
+        if let cue = loopedCue, clamped < Double(cue.startMilliseconds) / 1000 || clamped >= Double(cue.endMilliseconds) / 1000 {
+            setLoop(nil)
+        }
         let loadID = generation
         let requestID = UUID()
         let resumeIntentID = playbackIntentID
@@ -382,6 +397,7 @@ public final class MediaPlaybackController {
     }
 
     public func updateSubtitles(_ cues: [SubtitleCue]) {
+        if let cue = loopedCue, !cues.contains(cue) { setLoop(nil) }
         subtitles = cues
         subtitleTimeline = SubtitleTimeline(cues: cues)
         subtitleEndTimes = cues.map(\.endMilliseconds).sorted()

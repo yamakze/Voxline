@@ -11,6 +11,10 @@ struct ProofreadingCueRow: View {
     let nextCue: SubtitleCue?
     @Bindable var session: ProofreadingSession
     let isActive: Bool
+    #if os(macOS)
+    private enum Field { case source, translation }
+    @FocusState private var field: Field?
+    #endif
     @State private var isHovered = false
     var isPast = false
     let canRetranslate: Bool
@@ -40,24 +44,33 @@ struct ProofreadingCueRow: View {
                 }
                 .buttonStyle(.plain).accessibilityLabel(selected ? L("取消选择") : L("选择")).padding(.top, 2)
             }
+            #if os(macOS)
+            timestamp.frame(width: 86, alignment: .leading).padding(.top, 3)
+            textContent.frame(maxWidth: .infinity, alignment: .leading)
+            actions
+            #else
             VStack(alignment: .leading, spacing: 6) {
-                topBar
+                HStack { timestamp; Spacer(); actions }
                 textContent
             }
+            #endif
         }
+        #if os(macOS)
+        .padding(.horizontal, 10).padding(.vertical, session.readingMode ? 10 : 5)
+        #else
         .padding(.horizontal, 14).padding(.vertical, 10)
+        #endif
         .background {
             if isActive { RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.voxlineActiveCueBackground) }
             else if isHovered { RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.06)) }
         }
-        .overlay { RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(isActive ? Color.voxlineActiveCueBorder : .clear, lineWidth: 1) }
         .overlay(alignment: .leading) {
             if isActive {
                 Capsule().fill(Color.voxlineAccent).frame(width: 3.5).padding(.vertical, 6).padding(.leading, 3)
                     .transition(reduceMotion ? .identity : .opacity)
             }
         }
-        .opacity(isActive ? 1.0 : (isHovered ? 0.95 : (isPast ? 0.40 : 0.70)))
+        .opacity(isPast && !isActive && !isHovered && !isEditing ? 0.8 : 1)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isActive)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isHovered)
         #if os(macOS)
@@ -66,37 +79,31 @@ struct ProofreadingCueRow: View {
         .contextMenu { actionMenuItems }
     }
 
-    private var topBar: some View {
-        HStack(spacing: 8) {
-            Button { onSeek(cue.startMilliseconds) } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: isActive ? "speaker.wave.2.fill" : "play.fill").font(.system(size: 8, weight: .bold))
-                    Text(formatCueTimestamp(cue.startMilliseconds)).font(.system(size: 11, weight: .medium, design: .monospaced))
-                }
-                .padding(.horizontal, 7).padding(.vertical, 3.5)
-                .background(isActive ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.10), in: .capsule)
-                .overlay(Capsule().strokeBorder(isActive ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.06), lineWidth: 0.8))
+    private var timestamp: some View {
+        Button { onSeek(cue.startMilliseconds) } label: {
+            Text(formatCueTimestamp(cue.startMilliseconds))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .foregroundStyle(isActive ? Color.accentColor : Color.secondary)
-            }
-            .buttonStyle(.plain)
+        }
+        .buttonStyle(.plain)
+    }
 
-            Spacer()
-
-            if isEditing {
-                Button(L("取消")) { session.cancelEditing() }.buttonStyle(.plain).font(.caption)
-                if let onSaveEdit {
-                    Button(action: onSaveEdit) { Image(systemName: "checkmark.circle.fill").font(.caption) }
-                        .buttonStyle(.plain).foregroundStyle(.tint).accessibilityLabel(L("保存")).help(L("保存"))
-                }
-            } else if !session.isSelecting {
-                Menu { actionMenuItems } label: {
-                    Image(systemName: "ellipsis").font(.caption).frame(width: 20, height: 20).contentShape(Rectangle())
-                }
-                #if os(macOS)
-                .menuStyle(.borderlessButton)
-                #endif
-                .menuIndicator(.hidden).buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(L("更多操作"))
+    @ViewBuilder private var actions: some View {
+        if isEditing {
+            Button(L("取消")) { session.cancelEditing() }.keyboardShortcut(.cancelAction).buttonStyle(.plain).font(.caption)
+            if let onSaveEdit {
+                Button(action: onSaveEdit) { Image(systemName: "checkmark.circle.fill").font(.caption) }
+                    .buttonStyle(.plain).foregroundStyle(.tint).accessibilityLabel(L("保存")).help(L("保存"))
             }
+        } else if !session.isSelecting {
+            Menu { actionMenuItems } label: {
+                Image(systemName: "ellipsis").font(.caption).frame(width: 20, height: 20).contentShape(Rectangle())
+            }
+            #if os(macOS)
+            .menuStyle(.borderlessButton).fixedSize()
+            .opacity(isActive || isHovered ? 1 : 0)
+            #endif
+            .menuIndicator(.hidden).buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel(L("更多操作"))
         }
     }
 
@@ -104,16 +111,22 @@ struct ProofreadingCueRow: View {
         VStack(alignment: .leading, spacing: 6) {
             if isEditing {
                 inlineField(L("原文内容"), text: $session.sourceDraft, font: .system(size: 15, weight: .medium), border: Color.voxlineAccent.opacity(0.5))
+                    #if os(macOS)
+                    .focused($field, equals: .source)
+                    #endif
                 inlineField(L("译文内容"), text: $session.translationDraft, font: .system(size: 14), border: Color.voxlineTranslationText.opacity(0.4))
+                    #if os(macOS)
+                    .focused($field, equals: .translation)
+                    #endif
             } else {
                 if session.previewKind != .translation {
-                    Text(cue.sourceText).font(.system(size: 16, weight: isActive ? .semibold : .medium)).lineSpacing(3)
+                    Text(cue.sourceText).font(.system(size: session.readingMode ? 19 : 16, weight: isActive ? .semibold : .medium)).lineSpacing(3)
                         .contentShape(Rectangle()).onTapGesture { onSeek(cue.startMilliseconds) }
                 }
                 if session.previewKind != .source {
                     switch cue.translation {
                     case .succeeded(let trans, _):
-                        Text(trans).font(.system(size: 14, weight: isActive ? .semibold : .regular))
+                        Text(trans).font(.system(size: session.readingMode ? 17 : 14, weight: isActive ? .semibold : .regular))
                             .foregroundStyle(session.previewKind == .bilingual ? Color.voxlineTranslationText : .primary)
                             .lineSpacing(2).contentShape(Rectangle()).onTapGesture { onSeek(cue.startMilliseconds) }
                     case .failed(let reason): Text(L("翻译失败：\(reason)")).font(.caption).foregroundStyle(.red)
@@ -122,6 +135,14 @@ struct ProofreadingCueRow: View {
                 }
             }
         }
+        #if os(macOS)
+        .onChange(of: isEditing, initial: true) { _, editing in if editing { field = .source } }
+        .onKeyPress(keys: [.tab]) { press in
+            guard isEditing, press.modifiers.subtracting(.shift).isEmpty else { return .ignored }
+            field = field == .source ? .translation : .source
+            return .handled
+        }
+        #endif
     }
 
     private func inlineField(_ title: String, text: Binding<String>, font: Font, border: Color) -> some View {

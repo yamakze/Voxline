@@ -14,6 +14,10 @@ public struct MediaDetailProofreadingView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable private var session: ProofreadingSession
     @State private var playbackController = MediaPlaybackController()
+    @FocusState private var workspaceFocused: Bool
+    @State private var visibleIDs: [UUID] = []
+    @State private var offlineCueID: UUID?
+    @State private var scrollTarget: UUID?
     @State private var followsPlayback = true
     @State private var queue = TaskProcessingQueue.shared
     @FocusState private var isSearchFocused: Bool
@@ -38,13 +42,23 @@ public struct MediaDetailProofreadingView: View {
     public var body: some View {
         VStack(spacing: 0) {
             Divider()
-            HSplitView {
-                quickTimePlayerPane.frame(minWidth: 440, idealWidth: 540).frame(maxHeight: .infinity)
-                podcastsTranscriptPane.frame(minWidth: 460, idealWidth: 580).frame(maxHeight: .infinity)
+            GeometryReader { geometry in
+                HSplitView {
+                    quickTimePlayerPane.frame(minWidth: 360, idealWidth: geometry.size.width * (session.readingMode ? 0.55 : 0.44))
+                    podcastsTranscriptPane.frame(minWidth: 444, maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .id(session.readingMode)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .focusedSceneValue(\.findSubtitle, { isSearchFocused = true })
+        .focusable().focusEffectDisabled().focused($workspaceFocused)
+        .focusedValue(\.cueCommands, isSearchFocused || session.editingSnapshot != nil ? nil : cueCommands)
+        .focusedSceneValue(\.advanceEdit, session.editingSnapshot == nil ? nil : { saveEdit(advance: true) })
+        .focusedSceneValue(\.findSubtitle, session.editingSnapshot == nil ? { isSearchFocused = true } : nil)
+        .onChange(of: session.filter) { workspaceFocused = true }
+        .onChange(of: session.editingSnapshot?.id) { _, id in
+            if let id { scrollTarget = id } else { workspaceFocused = true }
+        }
         .toolbar { toolbarItems }
         .errorAlert(L("无法完成操作"), message: $session.errorMessage)
         .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
@@ -52,7 +66,7 @@ public struct MediaDetailProofreadingView: View {
         }
         .onChange(of: item.cues) { _, cues in session.updateSubtitles(cues); playbackController.updateSubtitles(cues) }
         .onChange(of: playbackController.errorMessage) { _, message in if playbackController.isReady, let message { session.errorMessage = message } }
-        .onAppear { session.updateSubtitles(item.cues) }
+        .onAppear { session.updateSubtitles(item.cues); workspaceFocused = true }
         .task(id: session.searchQuery) { await session.refreshSearchResults() }
         .onDisappear { playbackController.releaseMedia() }
         .sheet(isPresented: $showTimeOffsetSheet) {
@@ -93,21 +107,21 @@ public struct MediaDetailProofreadingView: View {
     @ToolbarContentBuilder
     private var toolbarItems: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            Button(action: onBack) { Image(systemName: "chevron.left") }.help(L("返回任务队列"))
+            Button(action: onBack) { Image(systemName: "chevron.left") }.keyboardShortcut("[").help(L("返回任务队列 (⌘[)"))
         }
         ToolbarItem(placement: .principal) { Text(item.title).font(.headline).lineLimit(1) }
         ToolbarItemGroup(placement: .primaryAction) {
             if queue.taskID == taskID, queue.mediaID == item.id {
-                Text(queue.progressText ?? L("处理中")).font(.caption)
                 Button(queue.isCancelling ? L("正在取消…") : L("取消处理")) {
                     do { try queue.cancel(mediaID: item.id) } catch { session.errorMessage = error.localizedDescription }
                 }
-                .disabled(queue.isCancelling)
+                .keyboardShortcut(".", modifiers: [.command, .shift]).disabled(queue.isCancelling)
             }
             TranscriptionRecoveryMenu(taskID: taskID, item: item, queue: queue, playback: playbackController, session: session)
             Button(L("添加字幕…"), systemImage: "plus") { structureState.insert(at: playbackController.currentTimeSeconds) }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil).help(L("添加字幕"))
-            if session.editingSnapshot == nil {
+            if session.editingSnapshot == nil && !isSearchFocused {
                 Button(L("撤销"), systemImage: "arrow.uturn.backward") {
                     do { try session.undo(in: item, onCommit: onCommit) } catch { session.errorMessage = error.localizedDescription }
                 }
@@ -129,11 +143,11 @@ public struct MediaDetailProofreadingView: View {
                 .menuIndicator(.hidden).help(L("校对与媒体工具"))
 
             Menu {
-                Section(L("字幕文件")) { Button(L("导出字幕文件…"), systemImage: "doc.text") { showSRTExportSheet = true } }
+                Section(L("字幕文件")) { Button(L("导出字幕文件…"), systemImage: "doc.text") { showSRTExportSheet = true }.keyboardShortcut("e", modifiers: [.command, .shift]) }
                 if item.kind == .video {
                     Section(L("视频内嵌")) {
-                        Button(L("内封软字幕…"), systemImage: "captions.bubble") { showEmbeddingSheet = true }
-                        Button(L("烧录硬字幕…"), systemImage: "film.stack") { showBurnInSheet = true }
+                        Button(L("内封软字幕…"), systemImage: "captions.bubble") { showEmbeddingSheet = true }.keyboardShortcut("e", modifiers: [.command, .option])
+                        Button(L("烧录硬字幕…"), systemImage: "film.stack") { showBurnInSheet = true }.keyboardShortcut("b", modifiers: [.command, .shift])
                     }
                 }
             } label: { Label(L("导出"), systemImage: "square.and.arrow.up") }
@@ -170,28 +184,12 @@ public struct MediaDetailProofreadingView: View {
                     mediaUnavailablePlaceholder
                 }
 
-                VStack {
-                    HStack(spacing: 8) {
-                        Label(item.kind == .video ? L("视频") : L("音频"), systemImage: item.kind == .video ? "film" : "waveform")
-                        if let media = item.media {
-                            Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds)).font(.caption2.monospacedDigit())
-                            Text(L("轨 \(media.audioTrackID)"))
-                        }
-                        Text(L("\(item.cues.count) 句字幕"))
-                        MediaStatusBadge(status: item.status)
-                    }
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .padding(.horizontal, 10).padding(.vertical, 5).liquidGlassCapsule().padding(12)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    Spacer()
-                }
-
                 if playbackController.isReady, !playbackController.activeSubtitles.isEmpty {
                     activeSubtitleOverlay
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            ProofreadingPlayerControls(playback: playbackController, style: .docked)
+            ProofreadingPlayerControls(playback: playbackController, style: .docked, audioTrackID: item.media?.audioTrackID)
         }
     }
 
@@ -255,6 +253,59 @@ public struct MediaDetailProofreadingView: View {
         .transition(reduceMotion ? .identity : .opacity)
     }
 
+    private var cueCommands: CueCommands {
+        let player = playbackController
+        let active = player.activeSubtitle
+        let currentID = player.isReady ? active?.id : offlineCueID
+        let current = player.isReady && session.filter == .all && session.searchQuery.isEmpty
+            ? active : currentID.flatMap { id in session.transcriptRows.first { $0.id == id }?.cue }
+        return CueCommands(
+            play: player.isReady ? { player.togglePlayPause() } : nil,
+            move: { forward in
+                let ms = Int64(player.currentTimeSeconds * 1000)
+                if let cue = session.adjacentCue(to: currentID, at: ms, forward: forward) {
+                    scrollTarget = cue.id
+                    selectCue(cue)
+                }
+            },
+            edit: current.map { cue in { session.beginEditing(cue) } },
+            replay: active.map { cue in { player.seek(to: Double(cue.startMilliseconds) / 1000, resumePlayback: true) } },
+            loop: active.map { cue in { player.setLoop(player.loopedCue == nil ? cue : nil) } }
+        )
+    }
+
+    private func selectCue(_ cue: SubtitleCue) {
+        followsPlayback = true
+        if playbackController.isReady { playbackController.seek(toMilliseconds: cue.startMilliseconds) }
+        else { offlineCueID = cue.id }
+    }
+
+    private func saveEdit(advance: Bool = false) {
+        do {
+            try session.saveEditing(in: item, advance: advance, onCommit: onCommit)
+            if let next = session.editingSnapshot { selectCue(next) }
+        } catch { session.errorMessage = error.localizedDescription }
+    }
+
+    private var transcriptSummary: some View {
+        HStack(spacing: 10) {
+            if queue.taskID == taskID, queue.mediaID == item.id {
+                Text(queue.progressText ?? L("处理中")).lineLimit(1)
+            } else { MediaStatusBadge(status: item.status) }
+            Text(L("\(item.cues.count) 句字幕"))
+            Text(L("已翻译 \(item.cues.count - session.pendingCount - session.failedCount)"))
+            Spacer(minLength: 0)
+            Picker(L("筛选字幕"), selection: $session.filter) {
+                Text(L("全部")).tag(ProofreadingSession.Filter.all)
+                Text(L("未翻译 \(session.pendingCount)")).tag(ProofreadingSession.Filter.pending)
+                Text(L("翻译失败 \(session.failedCount)")).tag(ProofreadingSession.Filter.failed)
+            }
+            .labelsHidden().fixedSize().disabled(session.editingSnapshot != nil)
+        }
+        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        .padding(.horizontal, 16).padding(.vertical, 6)
+    }
+
     private var podcastsTranscriptPane: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
@@ -263,11 +314,18 @@ public struct MediaDetailProofreadingView: View {
                     Text(L("译文")).tag(SRTOutputKind.translation)
                     Text(L("双语")).tag(SRTOutputKind.bilingual)
                 }
-                .pickerStyle(.segmented).frame(width: 180)
+                .pickerStyle(.segmented).frame(width: 170)
+                Button { session.readingMode.toggle(); workspaceFocused = true } label: {
+                    Image(systemName: session.readingMode ? "text.alignleft" : "textformat.size.larger")
+                }
+                .buttonStyle(.plain).help(session.readingMode ? L("双语校对布局") : L("沉浸跟读布局"))
+                .disabled(session.editingSnapshot != nil)
                 Spacer()
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)
                     TextField(L("在字幕中搜索…"), text: $session.searchQuery).focused($isSearchFocused).textFieldStyle(.plain).font(.caption)
+                        .onExitCommand { session.searchQuery = ""; workspaceFocused = true }
+                        .onSubmit { workspaceFocused = true }
                     if !session.searchQuery.isEmpty {
                         Button { session.searchQuery = "" } label: { Image(systemName: "xmark.circle.fill").font(.caption).foregroundStyle(.secondary) }.buttonStyle(.plain)
                     }
@@ -275,12 +333,13 @@ public struct MediaDetailProofreadingView: View {
                 .padding(.horizontal, 9).padding(.vertical, 4.5)
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isSearchFocused ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: 1))
-                .frame(width: 180)
+                .frame(maxWidth: 200).disabled(session.editingSnapshot != nil)
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
             .background(.regularMaterial, ignoresSafeAreaEdges: [])
             .overlay(alignment: .bottom) { Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1) }
 
+            transcriptSummary
             if item.cues.isEmpty {
                 ContentUnavailableView {
                     Label(L("暂无逐句字幕"), systemImage: "quote.bubble")
@@ -296,22 +355,19 @@ public struct MediaDetailProofreadingView: View {
                     let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
                     let canRetranslate = queue.taskID == nil && item.canRetranslate
                     ScrollView {
-                        LazyVStack(spacing: 16) {
+                        LazyVStack(spacing: session.readingMode ? 8 : 4) {
                             ForEach(session.transcriptRows) { row in
                                 ProofreadingCueRow(
                                     cue: row.cue, nextCue: row.nextCue, session: session,
-                                    isActive: activeIDs.contains(row.cue.id),
+                                    isActive: playbackController.isReady ? activeIDs.contains(row.cue.id) : offlineCueID == row.cue.id,
                                     isPast: row.cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
                                     canRetranslate: canRetranslate, isTaskRunning: queue.taskID == taskID,
-                                    onSeek: { followsPlayback = true; playbackController.seek(toMilliseconds: $0) },
+                                    onSeek: { _ in workspaceFocused = true; selectCue(row.cue) },
                                     onRetranslate: { cue in
                                         do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: [cue.id]) }
                                         catch { session.errorMessage = error.localizedDescription }
                                     },
-                                    onSaveEdit: {
-                                        do { try session.saveEditing(in: item, onCommit: onCommit) }
-                                        catch { session.errorMessage = error.localizedDescription }
-                                    },
+                                    onSaveEdit: { saveEdit() },
                                     onAdjustTiming: { structureState.presentation = .timing($0) },
                                     onSplit: { structureState.presentation = .splitting($0) },
                                     onMerge: { structureState.presentation = .merging($0) },
@@ -320,14 +376,37 @@ public struct MediaDetailProofreadingView: View {
                                 .id(row.cue.id)
                             }
                         }
-                        .padding(.vertical, 40).padding(.horizontal, 24)
+                        .scrollTargetLayout()
+                        .padding(.vertical, 18).padding(.horizontal, 10)
                     }
                     .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
-                    .onChange(of: playbackController.isPlaying) { _, playing in if playing { followsPlayback = true } }
-                    .onChange(of: playbackController.activeSubtitle?.id) { _, id in
-                        if let id, followsPlayback, session.searchQuery.isEmpty, session.editingSnapshot == nil, !session.isSelecting {
-                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.3)) { proxy.scrollTo(id, anchor: .center) }
+                    .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.1) { visibleIDs = $0 }
+                    .overlay {
+                        if session.transcriptRows.isEmpty { ContentUnavailableView.search }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if let cue = playbackController.activeSubtitle, !visibleIDs.contains(cue.id),
+                           session.filter == .all, session.searchQuery.isEmpty, session.editingSnapshot == nil {
+                            Button {
+                                followsPlayback = true
+                                workspaceFocused = true
+                                scrollTarget = cue.id
+                            } label: {
+                                Label(L("回到当前句 · \(TimecodeFormatter.formatDuration(milliseconds: cue.startMilliseconds))"),
+                                      systemImage: "scope")
+                            }
+                            .buttonStyle(.borderedProminent).padding(.bottom, 10)
                         }
+                    }
+                    .onChange(of: playbackController.activeSubtitle?.id) { _, id in
+                        if followsPlayback, session.searchQuery.isEmpty, session.filter == .all, session.editingSnapshot == nil {
+                            scrollTarget = id
+                        }
+                    }
+                    .onChange(of: scrollTarget) { _, id in
+                        guard let id else { return }
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+                        scrollTarget = nil
                     }
                 }
             }

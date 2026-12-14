@@ -14,7 +14,12 @@ final class ProofreadingSession {
     var previewKind: SRTOutputKind
     var searchQuery = ""
     private(set) var transcriptRows: [TranscriptRow] = []
-    private(set) var hasUntranslatedCues = false
+    enum Filter { case all, pending, failed }
+    var filter = Filter.all { didSet { filterTranscriptRows() } }
+    private(set) var pendingCount = 0
+    private(set) var failedCount = 0
+    var hasUntranslatedCues: Bool { pendingCount + failedCount > 0 }
+    var readingMode = false
     @ObservationIgnored private var allTranscriptRows: [TranscriptRow] = []
     var errorMessage: String?
     var editingSnapshot: SubtitleCue?
@@ -40,7 +45,8 @@ final class ProofreadingSession {
         allTranscriptRows = cues.indices.map { index in
             TranscriptRow(cue: cues[index], nextCue: index + 1 < cues.count ? cues[index + 1] : nil)
         }
-        hasUntranslatedCues = cues.contains { !$0.hasTranslation }
+        pendingCount = cues.count { $0.translation == .pending }
+        failedCount = cues.count { if case .failed = $0.translation { true } else { false } }
         filterTranscriptRows()
     }
 
@@ -56,11 +62,26 @@ final class ProofreadingSession {
     }
 
     private func filterTranscriptRows() {
-        transcriptRows = searchQuery.isEmpty ? allTranscriptRows : allTranscriptRows.filter { row in
+        if searchQuery.isEmpty && filter == .all { transcriptRows = allTranscriptRows; return }
+        transcriptRows = allTranscriptRows.filter { row in
+            switch (filter, row.cue.translation) {
+            case (.all, _), (.pending, .pending), (.failed, .failed): break
+            default: return false
+            }
+            if searchQuery.isEmpty { return true }
             if row.cue.sourceText.localizedCaseInsensitiveContains(searchQuery) { return true }
             if case .succeeded(let text, _) = row.cue.translation { return text.localizedCaseInsensitiveContains(searchQuery) }
             return false
         }
+    }
+
+    func adjacentCue(to id: UUID?, at milliseconds: Int64, forward: Bool) -> SubtitleCue? {
+        if let index = transcriptRows.firstIndex(where: { $0.id == id }) {
+            let next = index + (forward ? 1 : -1)
+            return transcriptRows.indices.contains(next) ? transcriptRows[next].cue : nil
+        }
+        return forward ? transcriptRows.first { $0.cue.startMilliseconds >= milliseconds }?.cue
+            : transcriptRows.last { $0.cue.startMilliseconds < milliseconds }?.cue
     }
 
     func beginEditing(_ cue: SubtitleCue) {
@@ -72,12 +93,14 @@ final class ProofreadingSession {
 
     func cancelEditing() { editingSnapshot = nil }
 
-    func saveEditing(in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
+    func saveEditing(in item: TaskMediaItem, advance: Bool = false, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
         guard let snapshot = editingSnapshot else { throw CheckpointError.editedCue }
+        let next = advance ? adjacentCue(to: snapshot.id, at: snapshot.endMilliseconds, forward: true) : nil
         var updated = item
         try updated.editSubtitle(comparedTo: snapshot, sourceText: sourceDraft, translationText: translationDraft)
         try saveChanges(updated, comparedTo: item, onCommit: onCommit)
         editingSnapshot = nil
+        if let next, let row = transcriptRows.first(where: { $0.id == next.id }) { beginEditing(row.cue) }
     }
 
     func saveChanges(_ updated: TaskMediaItem, comparedTo original: TaskMediaItem,

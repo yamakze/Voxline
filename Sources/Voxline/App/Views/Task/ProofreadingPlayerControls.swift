@@ -7,9 +7,11 @@ import AppKit
 struct PlaybackRateMenu: View {
     let playback: MediaPlaybackController
     var compact = false
+    var audioTrackID: Int32?
 
     var body: some View {
         Menu {
+            if let audioTrackID { Text(L("轨 \(audioTrackID)")); Divider() }
             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { speed in
                 Button(speed == 1.0 && !compact ? L("1.0x (正常)") : String(format: "%.2gx", speed)) { playback.setRate(speed) }
             }
@@ -32,6 +34,7 @@ struct PlaybackRateMenu: View {
 struct ProofreadingPlayerControls: View {
     @Bindable var playback: MediaPlaybackController
     var style: Style = .card
+    var audioTrackID: Int32?
 
     enum Style {
         case card
@@ -81,7 +84,7 @@ struct ProofreadingPlayerControls: View {
                 dockedTransport
                 dockedTime.fixedSize()
                 dockedProgress.frame(minWidth: 70)
-                PlaybackRateMenu(playback: playback)
+                PlaybackRateMenu(playback: playback, audioTrackID: audioTrackID)
                 volumeControl
                 fullscreenButton
             }
@@ -94,7 +97,7 @@ struct ProofreadingPlayerControls: View {
                 HStack(spacing: 8) {
                     dockedTransport
                     Spacer(minLength: 4)
-                    PlaybackRateMenu(playback: playback)
+                    PlaybackRateMenu(playback: playback, audioTrackID: audioTrackID)
                     volumeControl
                     fullscreenButton
                 }
@@ -108,6 +111,10 @@ struct ProofreadingPlayerControls: View {
 
     private var dockedTransport: some View {
         HStack(spacing: 10) {
+            Button { playback.setLoop(playback.loopedCue == nil ? playback.activeSubtitle : nil) } label: {
+                Image(systemName: "repeat.1").foregroundStyle(playback.loopedCue == nil ? Color.secondary : Color.accentColor)
+            }
+            .buttonStyle(.plain).help(L("切换单句循环")).disabled(playback.activeSubtitle == nil && playback.loopedCue == nil)
             Button { playback.seekRelative(by: -5) } label: { Image(systemName: "gobackward.5").font(.system(size: 13, weight: .medium)).foregroundStyle(.secondary) }
                 .buttonStyle(.plain).accessibilityLabel(L("快退 5 秒")).help(L("快退 5 秒"))
             Button { playback.togglePlayPause() } label: {

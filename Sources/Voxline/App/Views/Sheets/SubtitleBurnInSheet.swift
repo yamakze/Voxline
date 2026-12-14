@@ -46,7 +46,7 @@ struct SubtitleBurnInSheet: View {
         } footerTrailing: {
             #if os(macOS)
             VideoExportDismissButton(export: .burnIn(session)).disabled(session.isPreparing || isChoosingDestination)
-            Button(L("烧录并导出"), action: startExport)
+            Button(L("烧录并导出"), action: startExport).keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(session.previewImage == nil || isBusy)
             #else

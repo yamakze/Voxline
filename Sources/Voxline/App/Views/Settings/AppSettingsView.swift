@@ -2,7 +2,7 @@
 import SwiftUI
 
 struct AppSettingsView: View {
-    private enum Tab { case appearance, models, sync, updates }
+    enum Tab { case appearance, models, sync, updates }
     @State private var selectedTab = Tab.appearance
 
     var body: some View {
@@ -27,6 +27,7 @@ struct AppSettingsView: View {
                 .frame(width: 520)
             }
         }
+        .focusedSceneValue(\.settingsTab, $selectedTab)
         .navigationTitle(L("设置"))
     }
 }

@@ -8,7 +8,6 @@ import UIKit
 public extension Color {
     static let voxlineAccent = Color.accentColor
     static let voxlineActiveCueBackground = Color.accentColor.opacity(0.12)
-    static let voxlineActiveCueBorder = Color.accentColor.opacity(0.25)
 
     static let voxlineTranslationText: Color = {
         #if os(macOS)

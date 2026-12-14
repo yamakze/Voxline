@@ -38,7 +38,7 @@ public struct MainWindowView: View {
         .modifier(VideoExportBar())
         .tint(Color.voxlineAccent)
         .frame(minWidth: 1100, minHeight: 700)
-        .focusedSceneValue(\.workspaceFiles, WorkspaceFileActions(createTask: createTask, openTask: openTask))
+        .focusedSceneValue(\.workspaceFiles, WorkspaceFileActions(createTask: createTask, openTask: openTask, navigate: selectNavigation))
         .fileImporter(isPresented: $isOpeningFile, allowedContentTypes: [.voxlineTask]) { result in
             switch result {
             case .success(let url): openTaskFile(at: url)
@@ -132,7 +132,7 @@ public struct MainWindowView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .navigation) {
-                    Button { selectedTab = .allTasks } label: { Image(systemName: "chevron.left") }.help(L("返回全部任务"))
+                    Button { selectedTab = .allTasks } label: { Image(systemName: "chevron.left") }.keyboardShortcut("[").help(L("返回全部任务 (⌘[)"))
                 }
                 ToolbarItem(placement: .principal) { Text(task.title).font(.headline).lineLimit(1) }
                 ToolbarItemGroup(placement: .primaryAction) {
@@ -140,16 +140,17 @@ public struct MainWindowView: View {
                         Button(TaskProcessingQueue.shared.isCancelling ? L("正在取消…") : L("取消任务"), systemImage: "stop.fill") {
                             do { try TaskProcessingQueue.shared.cancel() } catch { errorMessage = error.localizedDescription }
                         }
+                        .keyboardShortcut(".", modifiers: [.command, .shift])
                         .disabled(TaskProcessingQueue.shared.isCancelling)
                     } else {
                         Button(task.startedAt == nil ? L("开始处理") : L("继续处理"), systemImage: "play.fill") {
                             do { try TaskProcessingQueue.shared.start(taskID: task.id) } catch { errorMessage = error.localizedDescription }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .keyboardShortcut("r").buttonStyle(.borderedProminent)
                         .disabled(TaskProcessingQueue.shared.taskID != nil || task.items.isEmpty || task.status == .completed)
                     }
                     if TaskProcessingQueue.shared.taskID != task.id {
-                        Button(L("调整参数"), systemImage: "slider.horizontal.3") { configurationTask = task }
+                        Button(L("调整参数"), systemImage: "slider.horizontal.3") { configurationTask = task }.keyboardShortcut("e")
                     }
                 }
             }
