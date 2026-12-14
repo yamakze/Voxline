@@ -150,25 +150,6 @@ public final class TaskSyncCoordinator {
         } catch { errorMessage = error.localizedDescription; throw error }
     }
 
-    public func disable() throws {
-        cancelOriginalMediaUpload()
-        guard library.protectedTaskID == nil else { throw SharedDocumentError.busy }
-        try library.publishSharedCheckpoints()
-        // Downloaded complete copies are required before revoking directory access.
-        for entry in library.entries where entry.url.map({ library.sharedDocuments?.contains($0) == true }) == true {
-            guard let task = entry.task, entry.error == nil else { throw SharedDocumentError.downloadRequired }
-            guard let url = entry.url, let documents = library.sharedDocuments else { throw SharedDocumentError.missingFolder }
-            var current = try documents.readTask(url, recordSnapshot: false)
-            current.interruptRunningItems()
-            guard current == task else { throw SharedDocumentError.changed }
-            try Self.restoreLocalTaskAndBackups(task: task, tasksDirectory: library.tasksDirectory, backupsDirectory: library.backupsDirectory)
-        }
-        if FileManager.default.fileExists(atPath: storageURL.path) { try FileManager.default.removeItem(at: storageURL) }
-        stopObserving()
-        try library.connectSharedDocuments(nil)
-        clearSyncState()
-    }
-
     public func disableAsync() async throws {
         guard library.protectedTaskID == nil else { throw SharedDocumentError.busy }
         let wasChanging = isChanging
@@ -288,36 +269,6 @@ public final class TaskSyncCoordinator {
     public func requestDownload(_ url: URL) throws {
         try SharedTaskDocuments.requestDownload(url)
         scheduleRefresh(changed: [url])
-    }
-
-    /// A downloaded original is associated only after checking its content and selected track.
-    public func associateOriginal(for item: TaskMediaItem) async throws {
-        guard let folderURL, let identity = item.media else { throw SharedDocumentError.missingFolder }
-        let url = Self.originalURL(identity, folder: folderURL)
-        try SharedTaskDocuments.requestDownload(url)
-        switch UbiquitousPath.presence(of: url) {
-        case .placeholder:
-            throw SharedDocumentError.downloadRequired
-        case .missing:
-            throw MediaAccessError.missingFile(identity.fileName)
-        case .downloaded:
-            break
-        }
-        let actual = try await inspector.inspect(url).identity(audioTrackID: identity.audioTrackID)
-        guard identity.matchesContent(of: actual) else { throw MediaAccessError.fileChanged }
-        try await mediaStore.save(mediaID: item.id, identity: identity, url: url)
-    }
-
-    /// The user retry publishes pending documents, then rereads actual system state.
-    public func retryPublication() throws {
-        do {
-            try library.publishSharedCheckpoints()
-            refresh()
-        } catch {
-            refresh()
-            errorMessage = error.localizedDescription
-            throw error
-        }
     }
 
     public func retryPublicationAsync() async throws {

@@ -58,7 +58,11 @@ public final class TaskLibrary {
         self.resourceCleanup = resourceCleanup
         self.sharedPublicationInterval = sharedPublicationInterval
         self.asyncPublication = asyncPublication
-        refreshImmediately()
+        let local = Self.localDocuments(tasksDirectory: tasksDirectory, recentURLs: recentDocumentURLs(),
+                                        skipping: [], skippingURLs: [])
+        orderedEntryIDs = local.order ?? []
+        libraryError = local.error
+        entries = sortedEntries(local.entries)
     }
 
     public func task(for id: UUID) -> ProcessingTask? {
@@ -223,19 +227,6 @@ public final class TaskLibrary {
         immediatePublicationWork = nil
     }
 
-    /// Flushes actual pending documents; a failure leaves local recovery intact and visible.
-    public func publishSharedCheckpoints() throws {
-        guard let documents = sharedDocuments else { return }
-        cancelPendingPublications()
-        var firstFailure: (any Error)?
-        for url in documents.pendingURLs {
-            do { try documents.publishCheckpoint(at: url) }
-            catch { if firstFailure == nil { firstFailure = error } }
-        }
-        // Each document retains its own error and recovery record; finish independent work first.
-        if let firstFailure { throw firstFailure }
-    }
-
     /// Off-main-actor publication used by UI saves, timers, and processing queues.
     public func publishSharedCheckpointsAsync() async throws {
         guard let documents = sharedDocuments else { return }
@@ -277,11 +268,6 @@ public final class TaskLibrary {
             do { try await self.publishSharedCheckpointsAsync() }
             catch { return } // publishSharedCheckpointsAsync exposes the error; recovery is retained.
         }
-    }
-
-    public func delete(taskID: UUID) throws {
-        guard let entry = entries.first(where: { $0.taskID == taskID }) else { throw CheckpointError.taskUnavailable }
-        try delete(entryID: entry.id)
     }
 
     nonisolated private static func scanOtherTasks(
@@ -332,38 +318,6 @@ public final class TaskLibrary {
         openTasks[entry.taskID] = nil
         entries.removeAll { $0.id == entry.id }
         forgetRecentDocument(url)
-    }
-
-    public func delete(entryID: String) throws {
-        let (entry, url) = try deletionTarget(entryID: entryID)
-        let access = url.startAccessingSecurityScopedResource()
-        defer { if access { url.stopAccessingSecurityScopedResource() } }
-        if let sharedDocuments, sharedDocuments.contains(url), let task = entry.task {
-            try sharedDocuments.publishCheckpoint(at: url)
-            var current = try sharedDocuments.readTask(url, recordSnapshot: false)
-            current.interruptRunningItems()
-            guard current == task else { throw SharedDocumentError.changed }
-        }
-        var retainedTasks = entries.filter { $0.id != entryID }.compactMap(\.task)
-        var cleanupWarnings: [String] = []
-        var hasUndownloadedCloudTask = false
-        if entry.task != nil {
-            let scanned = try Self.scanOtherTasks(
-                excluding: url, tasksDirectory: tasksDirectory, sharedDirectory: sharedDocuments?.directory,
-                knownURLs: entries.compactMap(\.url) + recentDocumentURLs())
-            retainedTasks.append(contentsOf: scanned.tasks)
-            cleanupWarnings = scanned.warnings
-            hasUndownloadedCloudTask = scanned.hasUndownloadedCloudTask
-        }
-        let remainingOrder = orderedEntryIDs.filter { $0 != entry.id }
-        try JSONEncoder().encode(remainingOrder).write(to: orderURL, options: .atomic)
-        if let sharedDocuments, sharedDocuments.contains(url) { try sharedDocuments.remove(url) }
-        else { try FileManager.default.removeItem(at: url) }
-        finishDeletionState(entry: entry, url: url, remainingOrder: remainingOrder)
-        if let task = entry.task, cleanupWarnings.isEmpty, !hasUndownloadedCloudTask {
-            cleanupWarnings = resourceCleanup.removeResources(of: task, retaining: retainedTasks)
-        }
-        if !cleanupWarnings.isEmpty { libraryError = TaskDeletionError.cleanupFailed(cleanupWarnings).localizedDescription }
     }
 
     public func deleteAsync(taskID: UUID) async throws {
@@ -451,20 +405,9 @@ public final class TaskLibrary {
         return (documents, url)
     }
 
-    public func conflictVersions(taskID: UUID) throws -> [SharedTaskDocuments.Version] {
-        let (documents, url) = try sharedTarget(for: taskID)
-        return try documents.versions(at: url)
-    }
-
     public func conflictVersionsAsync(taskID: UUID) async throws -> [SharedTaskDocuments.Version] {
         let (documents, url) = try sharedTarget(for: taskID)
         return try await documents.versionsAsync(at: url)
-    }
-
-    public func keepConflictVersion(_ versionID: UUID, taskID: UUID) throws {
-        let (documents, url) = try sharedTarget(for: taskID)
-        register(try documents.keepVersion(versionID, at: url), at: url)
-        refreshImmediately()
     }
 
     public func keepConflictVersionAsync(_ versionID: UUID, taskID: UUID) async throws {
@@ -542,19 +485,6 @@ public final class TaskLibrary {
             forgottenURLs.insert(url)
         }
         return (archivedURLs, forgottenURLs)
-    }
-
-    public func connectSharedDocuments(_ documents: SharedTaskDocuments?) throws {
-        var archived: Set<URL> = [], forgotten: Set<URL> = []
-        if let documents {
-            let knownURLs = Set(openTasks.values.compactMap(\.url) + recentDocumentURLs())
-            (archived, forgotten) = try Self.archiveDuplicatedLocalTasks(
-                sharedDirectory: documents.directory, pendingNames: documents.pendingURLs.map(\.lastPathComponent),
-                tasksDirectory: tasksDirectory, backupsDirectory: backupsDirectory, knownURLs: knownURLs)
-        }
-        attachSharedDocuments(documents, archivedURLs: archived, forgottenURLs: forgotten)
-        refreshImmediately()
-        scheduleSharedPublication()
     }
 
     /// Only native-notified shared files are reloaded concurrently off the main actor.
@@ -698,58 +628,6 @@ public final class TaskLibrary {
             }
         }
         return result
-    }
-
-    private func refreshImmediately() {
-        refreshGeneration = UUID()
-        libraryError = nil
-        var foundEntries: [Entry] = []
-        var seenIDs = Set<UUID>()
-
-        // Shared documents are reread on native change notifications; a local worker keeps its snapshot.
-        if let sharedDocuments {
-            let previousEntries = entries
-            openTasks = openTasks.filter { id, entry in
-                id == protectedTaskID || entry.url.map { !sharedDocuments.contains($0) } ?? true
-            }
-            do {
-                let files = try FileManager.default.contentsOfDirectory(at: sharedDocuments.directory, includingPropertiesForKeys: nil)
-                    .map(UbiquitousPath.logicalURL(for:))
-                for url in Set(files + sharedDocuments.discoveredURLs + sharedDocuments.pendingURLs) where url.pathExtension == "voxline" {
-                    if let protected = openTasks.values.first(where: { $0.url?.standardizedFileURL == url.standardizedFileURL && $0.taskID == protectedTaskID }) {
-                        seenIDs.insert(protected.taskID); foundEntries.append(protected); continue
-                    }
-                    do {
-                        var task = try sharedDocuments.readTask(url)
-                        task.interruptRunningItems()
-                        openTasks[task.id] = nil
-                        guard seenIDs.insert(task.id).inserted else { continue }
-                        foundEntries.append(Entry(id: task.id.uuidString, taskID: task.id, url: url, task: task, error: nil))
-                    } catch {
-                        let previous = previousEntries.first { $0.url?.standardizedFileURL == url.standardizedFileURL }
-                        let id = previous?.taskID ?? UUID()
-                        seenIDs.insert(id)
-                        foundEntries.append(Entry(id: previous?.id ?? url.absoluteString, taskID: id, url: url,
-                            task: previous?.task, error: error.localizedDescription))
-                    }
-                }
-            } catch { libraryError = error.localizedDescription }
-        }
-
-        // 1. In-memory open tasks
-        for (id, entry) in openTasks {
-            guard !seenIDs.contains(id) else { continue }
-            seenIDs.insert(id)
-            foundEntries.append(entry)
-        }
-
-        let local = Self.localDocuments(tasksDirectory: tasksDirectory, recentURLs: recentDocumentURLs(),
-            skipping: seenIDs, skippingURLs: Set(foundEntries.compactMap { $0.url?.standardizedFileURL }))
-        foundEntries.append(contentsOf: local.entries)
-        if let order = local.order { orderedEntryIDs = order }
-        if let error = local.error { libraryError = error }
-
-        entries = sortedEntries(foundEntries)
     }
 
     private func sortedEntries(_ candidates: [Entry]) -> [Entry] {

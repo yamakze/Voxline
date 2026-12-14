@@ -138,27 +138,6 @@ public final class SharedTaskDocuments {
         Self.containsURL(url, in: directory)
     }
 
-    public func read(_ url: URL, recordSnapshot: Bool = true) throws -> Data {
-        if let checkpoint = pending[url.standardizedFileURL] { return checkpoint.data }
-        let data = try Self.coordinatedRead(url, presenter: presenterBox.value)
-        _ = try TaskDocumentCodec.decode(data)
-        if recordSnapshot { snapshots[url.standardizedFileURL] = data }
-        return data
-    }
-
-    /// Reads and decodes once, avoiding redundant JSON parsing across callers.
-    func readTask(_ url: URL, recordSnapshot: Bool = true) throws -> ProcessingTask {
-        let key = url.standardizedFileURL
-        let data: Data
-        if let checkpoint = pending[key] {
-            data = checkpoint.data
-        } else {
-            data = try Self.coordinatedRead(url, presenter: presenterBox.value)
-            if recordSnapshot { snapshots[key] = data }
-        }
-        return try TaskDocumentCodec.decode(data)
-    }
-
     /// Bounded concurrent loading for multi-document refreshes and directory scans.
     func loadTasks(_ urls: [URL], maxConcurrency: Int = 6) async -> [(url: URL, result: Result<ProcessingTask, any Error>)] {
         guard !urls.isEmpty else { return [] }
@@ -219,11 +198,6 @@ public final class SharedTaskDocuments {
             }
         }
         return ordered.compactMap { $0 }
-    }
-
-    public func write(_ data: Data, to url: URL) throws {
-        _ = try TaskDocumentCodec.decode(data)
-        try writeValidated(data, to: url)
     }
 
     func writeValidated(_ data: Data, to url: URL) throws {
@@ -397,19 +371,6 @@ public final class SharedTaskDocuments {
         }
     }
 
-    public func remove(_ url: URL) throws {
-        try publishCheckpoint(at: url)
-        let key = url.standardizedFileURL
-        let expected = snapshots[key]
-        try Self.coordinateWrite(url, options: .forDeleting, presenter: presenterBox.value) { coordinatedURL in
-            try Self.checkCurrentVersion(at: coordinatedURL, expected: expected)
-            try FileManager.default.removeItem(at: coordinatedURL)
-        }
-        snapshots[key] = nil
-        publicationErrors[key] = nil
-        onPublicationStateChanged?()
-    }
-
     public func removeAsync(_ url: URL) async throws {
         try await publishCheckpointAsync(at: url)
         let key = url.standardizedFileURL
@@ -464,12 +425,6 @@ public final class SharedTaskDocuments {
         let versions: [Version]
         let presented: [UUID: PresentedEntry]
         let readErrors: [String]
-    }
-
-    public func versions(at url: URL) throws -> [Version] {
-        let loaded = try Self.loadVersions(at: url, localData: pending[url.standardizedFileURL]?.data, presenter: presenterBox.value)
-        applyLoadedVersions(loaded)
-        return loaded.versions
     }
 
     public func versionsAsync(at url: URL) async throws -> [Version] {
@@ -592,14 +547,6 @@ public final class SharedTaskDocuments {
         presentedVersions = [:]
         versionReadErrors = []
         onPublicationStateChanged?()
-    }
-
-    /// Preserve every unselected complete version before resolving native conflict markers.
-    public func keepVersion(_ id: UUID, at url: URL) throws -> ProcessingTask {
-        let snapshot = try prepareResolution(id, at: url)
-        let extras = try Self.applyResolution(snapshot, at: url, presenter: presenterBox.value)
-        try finishResolution(url: url, chosenData: snapshot.encodedChosen, extraSnapshots: extras)
-        return snapshot.chosen
     }
 
     public func keepVersionAsync(_ id: UUID, at url: URL) async throws -> ProcessingTask {

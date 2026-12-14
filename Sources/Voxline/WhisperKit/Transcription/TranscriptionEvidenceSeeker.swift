@@ -175,28 +175,6 @@ final class TranscriptionEvidenceSeeker: SegmentSeeking, Sendable {
         return min(shape[1], frameCount / samplesPerColumn)
     }
 
-    static func validAudioColumns(_ weights: MLMultiArray, frameCount: Int) throws -> MLMultiArray {
-        let columns = try validAudioColumnCount(weights, frameCount: frameCount)
-        let shape = weights.shape.map(\.intValue)
-        let strides = weights.strides.map(\.intValue)
-        let elementSize: Int
-        switch weights.dataType {
-        case .float16: elementSize = MemoryLayout<UInt16>.stride // Raw 16-bit storage; Float16 is unavailable on Intel.
-        case .float32: elementSize = MemoryLayout<Float>.stride
-        case .double: elementSize = MemoryLayout<Double>.stride
-        default:
-            throw WhisperTranscriptionError.invalidAlignment(String(localized: "词对齐权重类型不支持。", bundle: voxlineLocalizationBundle))
-        }
-        let cropped = try MLMultiArray(shape: [shape[0], columns] as [NSNumber], dataType: weights.dataType)
-        let destinationStride = cropped.strides[0].intValue
-        for row in 0..<shape[0] {
-            memcpy(cropped.dataPointer.advanced(by: row * destinationStride * elementSize),
-                   weights.dataPointer.advanced(by: row * strides[0] * elementSize),
-                   columns * elementSize)
-        }
-        return cropped
-    }
-
     static func validate(_ segments: [RawTranscriptionSegment], lower: Double, upper: Double) throws {
         // Invalid confidence must not be hidden by recovering an earlier timing failure.
         for segment in segments {

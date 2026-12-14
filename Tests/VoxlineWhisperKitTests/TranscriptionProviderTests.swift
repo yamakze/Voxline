@@ -129,16 +129,13 @@ struct TranscriptionProviderTests {
     }
 
     @Test(arguments: [MLMultiArrayDataType.float16, .float32, .double])
-    func usesRealFramesBeforeAlignmentAndKeepsRows(dataType: MLMultiArrayDataType) throws {
+    func usesRealFramesBeforeAlignmentWithinMatrixBounds(dataType: MLMultiArrayDataType) throws {
         let weights = try MLMultiArray(shape: [2, 1500], dataType: dataType)
-        for row in 0..<2 {
-            for column in 0..<1500 { weights[[row, column] as [NSNumber]] = NSNumber(value: row * 1500 + column) }
+        #expect(try TranscriptionEvidenceSeeker.validAudioColumnCount(weights, frameCount: 344_000) == 1075)
+        #expect(try TranscriptionEvidenceSeeker.validAudioColumnCount(weights, frameCount: 500_000) == 1500)
+        #expect(throws: WhisperTranscriptionError.self) {
+            try TranscriptionEvidenceSeeker.validAudioColumnCount(weights, frameCount: 319)
         }
-        let cropped = try TranscriptionEvidenceSeeker.validAudioColumns(weights, frameCount: 344_000)
-        #expect(cropped.shape == [2, 1075])
-        #expect(cropped[[1, 1074] as [NSNumber]] == weights[[1, 1074] as [NSNumber]])
-        #expect(throws: (any Error).self) { try TranscriptionEvidenceSeeker.validAudioColumns(weights, frameCount: 1) }
-        #expect(cropped.dataType == dataType)
     }
 
     @Test func alignmentPathUsesLogicalRowsWithIOSurfacePadding() throws {

@@ -118,7 +118,7 @@ struct IOSProcessingTests {
         let native = try AVAudioFile(forReading: extracted.chunks[0].localURL)
         try native.read(into: buffer)
         #expect(abs(samples[0] - 0.125) < 0.001)
-        try reopened.storage.delete(taskID: task.id)
+        try await reopened.storage.deleteAsync(taskID: task.id)
         #expect(!FileManager.default.fileExists(atPath: files[0].path))
         #expect(!FileManager.default.fileExists(atPath: extracted.chunks[0].localURL.path))
         #expect(try await bookmarks.resolve(mediaID: task.items[1].id, identity: identity) == nil)

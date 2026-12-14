@@ -50,21 +50,21 @@ struct TaskLibraryTests {
         let untouched = root.appendingPathComponent("source.wav")
         try Data("Original source".utf8).write(to: untouched)
         try library.reorder(entryIDs: library.entries.map(\.id))
-        try library.delete(taskID: task.id)
+        try await library.deleteAsync(taskID: task.id)
         #expect(paths.allSatisfy { FileManager.default.fileExists(atPath: $0.path) })
         #expect(FileManager.default.fileExists(atPath: copy.path))
         let order = try JSONDecoder().decode([URL].self, from: Data(contentsOf: local.appendingPathComponent("task-order.json")))
         #expect(!order.contains(library.defaultURL(for: task.id)))
         await library.refresh()
         #expect(library.task(for: task.id) == task) // The separate copy still exists.
-        try library.delete(taskID: task.id)
+        try await library.deleteAsync(taskID: task.id)
         #expect(recent.isEmpty)
         #expect(paths.allSatisfy { !FileManager.default.fileExists(atPath: $0.path) })
         #expect(try Data(contentsOf: untouched) == Data("Original source".utf8))
         #expect(TaskLibrary(tasksDirectory: local, recentDocumentURLs: { recent }).entries.isEmpty)
     }
 
-    @Test func cacheCleanupFailureDoesNotRestoreDeletedTask() throws {
+    @Test func cacheCleanupFailureDoesNotRestoreDeletedTask() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let support = root.appendingPathComponent("support")
@@ -83,7 +83,7 @@ struct TaskLibraryTests {
         try Data("Blocked record".utf8).write(to: record)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: associations.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: associations.path) }
-        try library.delete(taskID: task.id)
+        try await library.deleteAsync(taskID: task.id)
         #expect(!FileManager.default.fileExists(atPath: audio.path))
         #expect(FileManager.default.fileExists(atPath: record.path))
         #expect(library.task(for: task.id) == nil)
@@ -107,7 +107,7 @@ struct TaskLibraryTests {
         let owned = transcription.appendingPathComponent(task.items[0].id.uuidString)
         try FileManager.default.createDirectory(at: owned, withIntermediateDirectories: true)
         try Data("broken owned evidence".utf8).write(to: owned.appendingPathComponent("record.json"))
-        try library.delete(taskID: task.id)
+        try await library.deleteAsync(taskID: task.id)
         #expect(!FileManager.default.fileExists(atPath: owned.path))
         #expect(FileManager.default.fileExists(atPath: historical.path))
 
@@ -118,7 +118,7 @@ struct TaskLibraryTests {
         await library.refresh()
         let retainedCache = transcription.appendingPathComponent(another.items[0].id.uuidString)
         try FileManager.default.createDirectory(at: retainedCache, withIntermediateDirectories: true)
-        try library.delete(taskID: another.id)
+        try await library.deleteAsync(taskID: another.id)
         #expect(library.task(for: another.id) == nil)
         #expect(FileManager.default.fileExists(atPath: retainedCache.path))
         #expect(library.errorMessage?.contains(brokenTask.path) == true)
@@ -142,7 +142,7 @@ struct TaskLibraryTests {
         let recent = library.defaultURL(for: second.id)
         let reopened = TaskLibrary(tasksDirectory: directory, recentDocumentURLs: { [recent] })
         #expect(reopened.entries.map(\.taskID) == [first.id, second.id])
-        try reopened.delete(taskID: second.id)
+        try await reopened.deleteAsync(taskID: second.id)
         await reopened.refresh()
         #expect(reopened.entries.map(\.taskID) == [first.id])
         #expect(try Data(contentsOf: media) == Data("Source stays".utf8))

@@ -372,10 +372,6 @@ public extension TaskMediaItem {
         self = updated
     }
 
-    mutating func prepareTranslationBatch(cueIDs: [UUID]) throws -> UUID {
-        try prepareTranslationBatches(cueIDBatches: [cueIDs])[0]
-    }
-
     /// Prepare a complete plan with one cue index and one recovery scan.
     mutating func prepareTranslationBatches(cueIDBatches: [[UUID]]) throws -> [UUID] {
         var record = try requiredCheckpoint()

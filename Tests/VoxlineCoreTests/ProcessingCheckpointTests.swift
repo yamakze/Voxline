@@ -772,3 +772,9 @@ struct ProcessingCheckpointTests {
 private extension TaskMediaStatus {
     var isFailedForTest: Bool { if case .failed = self { true } else { false } }
 }
+
+private extension TaskMediaItem {
+    mutating func prepareTranslationBatch(cueIDs: [UUID]) throws -> UUID {
+        try prepareTranslationBatches(cueIDBatches: [cueIDs])[0]
+    }
+}
