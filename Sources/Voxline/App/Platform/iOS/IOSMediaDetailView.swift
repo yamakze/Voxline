@@ -79,6 +79,7 @@ struct IOSMediaDetailView: View {
                             catch { session.errorMessage = error.localizedDescription }
                         } label: { Image(systemName: "arrow.uturn.backward") }
                             .disabled(!session.canUndo(in: item) || library.queue.taskID == taskID).accessibilityLabel(L("撤销"))
+                        TranscriptionRecoveryMenu(taskID: taskID, item: item, queue: library.queue, playback: playback, session: session)
                         mediaActionMenu(item)
                     }
                 }

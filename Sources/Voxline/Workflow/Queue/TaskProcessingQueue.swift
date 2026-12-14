@@ -16,6 +16,7 @@ public final class TaskProcessingQueue {
     private var mediaWork: Task<Void, any Error>?
     private var queuedIDs = Set<UUID>()
     private var cancelledIDs: Set<UUID> = []
+    private var forcedChunkID: UUID?
     private var stopRequested = false
     private var progressID: UUID?
     public private(set) var taskID: UUID?
@@ -67,6 +68,26 @@ public final class TaskProcessingQueue {
             if current.startedAt == nil { try current.recordStart() }
         }
         beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: ids)
+    }
+
+    public func skipTranscription(taskID: UUID, mediaID: UUID, chunk: TranscriptionChunkCheckpoint) throws {
+        guard worker == nil else { throw QueueError.busy }
+        let status = try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+            try $0.setTranscriptionSkipped(true, for: chunk)
+            return $0.status
+        }
+        if status == .needsTranslation || status == .pending { try start(taskID: taskID, mediaID: mediaID) }
+    }
+
+    public func retryTranscription(taskID: UUID, mediaID: UUID, chunk: TranscriptionChunkCheckpoint) throws {
+        guard worker == nil else { throw QueueError.busy }
+        guard let task = library.task(for: taskID) else { throw CheckpointError.taskUnavailable }
+        try updateMedia(taskID: taskID, mediaID: mediaID) {
+            try $0.setTranscriptionSkipped(false, for: chunk)
+            $0.status = .pending
+        }
+        forcedChunkID = chunk.id
+        beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: [mediaID])
     }
 
     public func isScheduled(mediaID: UUID) -> Bool {
@@ -194,6 +215,7 @@ public final class TaskProcessingQueue {
         self.taskID = nil
         library.protectedTaskID = nil
         worker = nil
+        forcedChunkID = nil
         queuedIDs = []
         cancelledIDs = []
         isCancelling = false
@@ -218,7 +240,8 @@ public final class TaskProcessingQueue {
         extractionFraction = nil
         // The producer may prepare one more PCM block while the current block is recognized.
         let (stream, output) = AudioBatchStream.makeStream()
-        async let producer: Void = pipeline.produceAudio(item: item, settings: parameters.transcription, output: output) { progress in
+        let target = forcedChunkID.flatMap { id in item.checkpoint?.chunks.first { $0.id == id } }
+        async let producer: Void = pipeline.produceAudio(item: item, settings: parameters.transcription, target: target?.range, output: output) { progress in
             Task { @MainActor in
                 guard self.progressID == extractionID else { return }
                 switch progress {
@@ -263,6 +286,11 @@ public final class TaskProcessingQueue {
                 progressText = String(localized: "正在准备转写", bundle: voxlineLocalizationBundle)
                 await warmup
             }
+            if let target {
+                guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, parameters: parameters,
+                                          work: [target], audio: audio, prefetched: [:]) else { return }
+                continue
+            }
             let ranges = audio.map { TranscriptionChunkRange(sourceStartMilliseconds: $0.sourceStartMilliseconds,
                                                               durationMilliseconds: $0.durationMilliseconds) }
             guard let last = ranges.last else { continue }
@@ -276,7 +304,7 @@ public final class TaskProcessingQueue {
             if let settings = parameters.translation, translationFailure == nil, planned.isEmpty,
                let current = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
                current.cues.count >= settings.batchSize, current.cues.count - settings.batchSize >= 2,
-               let record = current.checkpoint, record.chunks.first?.isCompleted == true {
+               let record = current.checkpoint, record.chunks.first?.isSettled == true {
                 let plan = try current.recoveryPlan(media: media, parameters: parameters, ranges: record.chunks.map(\.range))
                 // Pending snapshots from an interrupted run are revalidated by the final recovery pass.
                 let count = plan.untranslatedCueIDs.count / settings.batchSize * settings.batchSize
@@ -315,11 +343,12 @@ public final class TaskProcessingQueue {
                 throw CheckpointError.missingCheckpoint
             }
             let ids = Set(work.map(\.id))
-            planned += record.chunks.filter { ids.contains($0.id) && !$0.isCompleted }.map(\.range)
+            planned += record.chunks.filter { ids.contains($0.id) && !$0.isSettled }.map(\.range)
         }
         await producer
         try await updateMedia(taskID: taskID, mediaID: mediaID) {
-            try $0.finishExtraction(ranges: planned)
+            if target != nil { try $0.settleProcessingStatus() }
+            else { try $0.finishExtraction(ranges: planned) }
             if let translationFailure, planned.isEmpty { $0.status = translationFailure }
         }
         if let translation = parameters.translation, translationFailure == nil {
@@ -391,7 +420,7 @@ public final class TaskProcessingQueue {
             progressText = String(localized: "正在转写 \(percent)%", bundle: voxlineLocalizationBundle)
             let evidence: TranscriptionEvidence
             do {
-                if let savedRecognition, let recovered = try pipeline.recoverRecognition(savedRecognition) {
+                if chunkID != forcedChunkID, let savedRecognition, let recovered = try pipeline.recoverRecognition(savedRecognition) {
                     evidence = recovered
                 } else {
                     let report: @Sendable (TranscriptionProgress) -> Void = { progress in
@@ -429,7 +458,7 @@ public final class TaskProcessingQueue {
                         evidence = try response.get()
                     } else {
                         evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription,
-                            retrying: savedRecognition != nil, progress: report)
+                            retrying: savedRecognition != nil || chunkID == forcedChunkID, progress: report)
                     }
                 }
             } catch {
@@ -486,7 +515,7 @@ public final class TaskProcessingQueue {
     private func translateMedia(taskID: UUID, mediaID: UUID, settings: TranslationSettings) async throws {
         guard let item = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
               let checkpoint = item.checkpoint else { throw CheckpointError.missingCheckpoint }
-        guard checkpoint.allTranscribed else { return }
+        guard checkpoint.transcriptionSettled else { return }
         if Task.isCancelled {
             try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
             return

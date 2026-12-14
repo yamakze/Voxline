@@ -1,6 +1,7 @@
 import SwiftUI
 import VoxlineCore
 import VoxlineWorkflow
+import VoxlineMedia
 
 public struct MediaStatusBadge: View {
     public let status: TaskMediaStatus
@@ -88,10 +89,68 @@ struct TaskFailureDisclosure: View {
     }
 }
 
-struct MediaFailureDisclosure: View {
-    let status: TaskMediaStatus
+private extension TranscriptionChunkCheckpoint {
+    var timeRange: String {
+        let start = range.sourceStartMilliseconds
+        return TimecodeFormatter.formatTimestamp(milliseconds: start) + " – " +
+            TimecodeFormatter.formatTimestamp(milliseconds: start + range.durationMilliseconds)
+    }
+}
+
+struct TranscriptionRecoveryMenu: View {
+    let taskID: UUID
+    let item: TaskMediaItem
+    let queue: TaskProcessingQueue
+    let playback: MediaPlaybackController
+    let session: ProofreadingSession
+    @State private var pendingSkip: TranscriptionChunkCheckpoint?
+
     var body: some View {
-        switch status {
+        let ranges = item.checkpoint?.chunks.filter {
+            if case .failed = $0.state { return true }
+            return $0.isSkipped
+        } ?? []
+        if !ranges.isEmpty {
+            Menu {
+                ForEach(ranges) { chunk in
+                    Section(chunk.timeRange) {
+                        Button(L("定位到片段"), systemImage: "scope") {
+                            playback.seek(toMilliseconds: chunk.range.sourceStartMilliseconds)
+                        }.disabled(!playback.isReady)
+                        Button(L("重新识别此片段"), systemImage: "arrow.clockwise") {
+                            do { try queue.retryTranscription(taskID: taskID, mediaID: item.id, chunk: chunk) }
+                            catch { session.errorMessage = error.localizedDescription }
+                        }.disabled(queue.taskID != nil || session.editingSnapshot != nil)
+                        if !chunk.isSkipped {
+                            Button(L("跳过此片段…"), systemImage: "forward.end", role: .destructive) { pendingSkip = chunk }
+                                .disabled(queue.taskID != nil || session.editingSnapshot != nil)
+                        }
+                    }
+                }
+            } label: { Label(L("转写缺失片段"), systemImage: "exclamationmark.triangle") }
+            .help(L("转写缺失片段"))
+            .alert(L("跳过此片段？"), isPresented: Binding(get: { pendingSkip != nil }, set: { if !$0 { pendingSkip = nil } }),
+                   presenting: pendingSkip) { chunk in
+                Button(L("跳过并继续"), role: .destructive) {
+                    do { try queue.skipTranscription(taskID: taskID, mediaID: item.id, chunk: chunk) }
+                    catch { session.errorMessage = error.localizedDescription }
+                }
+                Button(L("取消"), role: .cancel) {}
+            } message: { chunk in
+                Text(chunk.timeRange + "\n" + L("此范围将缺少转写字幕。任务会保留缺失标记，之后可重新识别。"))
+            }
+        }
+    }
+}
+
+struct MediaFailureDisclosure: View {
+    let item: TaskMediaItem
+    var body: some View {
+        ForEach(item.checkpoint?.chunks.filter(\.isSkipped) ?? []) { chunk in
+            Label(L("已跳过转写") + " · " + chunk.timeRange, systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+        }
+        switch item.status {
         case .failed(let reason): TaskFailureDisclosure(message: reason, tint: .red)
         case .translationPaused(let reason): TaskFailureDisclosure(message: L("翻译暂停：\(reason)"), tint: .orange)
         default: EmptyView()

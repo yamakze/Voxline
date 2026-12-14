@@ -138,7 +138,7 @@ private struct TaskMediaRow: View {
                 TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: queue)
                     .padding(.leading, 44).padding(.trailing, 12).padding(.bottom, 12)
             }
-            MediaFailureDisclosure(status: item.status).padding(.horizontal, 12).padding(.bottom, 10)
+            MediaFailureDisclosure(item: item).padding(.horizontal, 12).padding(.bottom, 10)
         }
     }
 }

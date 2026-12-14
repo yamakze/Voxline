@@ -23,11 +23,14 @@ public struct TranscriptionChunkCheckpoint: Codable, Equatable, Identifiable, Se
         case pending, running(sourceID: UUID), interrupted
         case completed(sourceID: UUID)
         case failed(reason: String, evidence: TranscriptionEvidence?)
+        case skipped(reason: String, evidence: TranscriptionEvidence?)
         case cancelled(evidence: TranscriptionEvidence?)
     }
     public let id: UUID
     public let range: TranscriptionChunkRange
     public internal(set) var state: State
+    public var isSkipped: Bool { if case .skipped = state { true } else { false } }
+    public var isSettled: Bool { isCompleted || isSkipped }
     public var isCompleted: Bool { if case .completed = state { true } else { false } }
 }
 
@@ -139,7 +142,7 @@ public struct MediaProcessingCheckpoint: Encodable, Equatable, Sendable {
     public internal(set) var parameters: TaskParameters
     // A committed prefix cannot stand for the full source.
     public internal(set) var extractionComplete = true
-    public var allTranscribed: Bool { extractionComplete && chunks.allSatisfy(\.isCompleted) }
+    public var transcriptionSettled: Bool { extractionComplete && chunks.allSatisfy(\.isSettled) }
     public internal(set) var chunks: [TranscriptionChunkCheckpoint]
     public internal(set) var translationBatches: [TranslationBatchCheckpoint]
 
@@ -167,7 +170,7 @@ public struct MediaProcessingCheckpoint: Encodable, Equatable, Sendable {
                 }
             case .completed(let sourceID):
                 guard sourceIDs.insert(sourceID).inserted else { throw CheckpointError.invalidRecord }
-            case .failed(let reason, let evidence):
+            case .failed(let reason, let evidence), .skipped(let reason, let evidence):
                 guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CheckpointError.invalidRecord }
                 if let evidence { try validateEvidence(evidence, range: chunk.range) }
             case .cancelled(let evidence):
@@ -179,7 +182,7 @@ public struct MediaProcessingCheckpoint: Encodable, Equatable, Sendable {
         }
         // Recognition and translation snapshots describe past work, not the editable timeline.
         // Historical translation snapshots may outlive an edit or a later recognition failure.
-        let hasSource = allTranscribed || chunks.first?.isCompleted == true
+        let hasSource = transcriptionSettled || chunks.contains(where: \.isSettled)
         var batchIDs = Set<UUID>()
         var activeIDs = Set<UUID>()
         for batch in translationBatches {
@@ -214,7 +217,7 @@ public struct MediaProcessingCheckpoint: Encodable, Equatable, Sendable {
             }
         }
         if status == .completed {
-            guard allTranscribed,
+            guard transcriptionSettled,
                   parameters.translation == nil || cues.allSatisfy(\.hasTranslation) else { throw CheckpointError.incompleteWork }
         }
     }
@@ -261,10 +264,10 @@ public extension TaskMediaItem {
     mutating func reconcileTranscriptionChunks(ranges: [TranscriptionChunkRange]) throws {
         var record = try requiredCheckpoint()
         var unfinished: [TranscriptionChunkRange: TranscriptionChunkCheckpoint] = [:]
-        for chunk in record.chunks where !chunk.isCompleted {
+        for chunk in record.chunks where !chunk.isSettled {
             guard unfinished.updateValue(chunk, forKey: chunk.range) == nil else { throw CheckpointError.invalidRecord }
         }
-        record.chunks = record.chunks.filter(\.isCompleted) + ranges.map { range in
+        record.chunks = record.chunks.filter(\.isSettled) + ranges.map { range in
             unfinished[range] ?? .init(id: UUID(), range: range, state: .pending)
         }
         record.chunks.sort { $0.range.sourceStartMilliseconds < $1.range.sourceStartMilliseconds }
@@ -281,7 +284,7 @@ public extension TaskMediaItem {
             guard record.parameters == parameters, let media, record.media.matchesContent(of: media) else {
                 throw CheckpointError.incompatibleContext
             }
-            let retained = record.chunks.filter { !$0.isCompleted &&
+            let retained = record.chunks.filter { !$0.isSettled &&
                 ($0.range.sourceStartMilliseconds >= end ||
                  $0.range.sourceStartMilliseconds + $0.range.durationMilliseconds <= first.sourceStartMilliseconds) }
             try reconcileTranscriptionChunks(ranges: retained.map(\.range) + ranges)
@@ -290,7 +293,7 @@ public extension TaskMediaItem {
         }
         checkpoint?.extractionComplete = false
         let requested = Set(ranges)
-        return try requiredCheckpoint().chunks.filter { !$0.isCompleted && requested.contains($0.range) }
+        return try requiredCheckpoint().chunks.filter { !$0.isSettled && requested.contains($0.range) }
     }
 
     mutating func finishExtraction(ranges: [TranscriptionChunkRange]) throws {
@@ -310,10 +313,26 @@ public extension TaskMediaItem {
         inputs.allSatisfy { input in workIndex.cuePosition(input.cueID, in: cues).map { input.matches(cues[$0]) } == true }
     }
 
+    mutating func setTranscriptionSkipped(_ skipped: Bool, for chunk: TranscriptionChunkCheckpoint) throws {
+        var record = try requiredCheckpoint()
+        guard !isProcessing else { throw CheckpointError.workRunning }
+        guard let index = record.chunks.firstIndex(of: chunk) else { throw CheckpointError.staleResult }
+        switch (skipped, chunk.state) {
+        case (true, .failed(let reason, let evidence)):
+            record.chunks[index].state = .skipped(reason: reason, evidence: evidence)
+        case (false, .skipped(let reason, let evidence)):
+            record.chunks[index].state = .failed(reason: reason, evidence: evidence)
+        case (false, .failed): break
+        default: throw CheckpointError.unknownWork
+        }
+        checkpoint = record
+        try settleProcessingStatus()
+    }
+
     mutating func beginTranscriptionChunk(_ chunkID: UUID, at position: Int? = nil) throws -> UUID {
         var record = try requiredCheckpoint()
         let index = try validatedChunkIndex(chunkID, in: record, at: position)
-        guard !record.chunks[index].isCompleted else { throw CheckpointError.alreadyCommitted }
+        guard !record.chunks[index].isSettled else { throw CheckpointError.alreadyCommitted }
         guard !record.chunks.contains(where: { if case .running = $0.state { true } else { false } }) else { throw CheckpointError.workRunning }
         let sourceID = UUID()
         record.chunks[index].state = .running(sourceID: sourceID)
@@ -388,7 +407,7 @@ public extension TaskMediaItem {
         guard record.parameters.translation != nil else { throw CheckpointError.incompleteWork }
         let positions = try cuePositions()
         let plan = try recoveryPlan(media: record.media, parameters: record.parameters, ranges: record.chunks.map(\.range))
-        let stable = record.allTranscribed ? nil : Set(plan.untranslatedCueIDs)
+        let stable = record.transcriptionSettled ? nil : Set(plan.untranslatedCueIDs)
         let reusable = Set(plan.translationBatchIDs)
         var reserved = Set(record.translationBatches.filter { reusable.contains($0.id) }.flatMap { $0.inputs.map(\.cueID) })
         var requested = Set<UUID>()
@@ -484,7 +503,7 @@ public extension TaskMediaItem {
             case .cancelled: cancelled = true
             case .interrupted: interrupted = true
             case .pending, .running: unfinished = true
-            case .completed: break
+            case .completed, .skipped: break
             }
         }
         if let failure { status = .failed(reason: failure); return }
@@ -557,12 +576,12 @@ public extension TaskMediaItem {
         }
         // A failed or unplanned range ends the stable prefix. Keep two following cues for context.
         let eligible: ArraySlice<SubtitleCue>
-        if record.allTranscribed { eligible = cues[...] }
-        else if let last = record.chunks.prefix(while: { $0.isCompleted }).last {
+        if record.transcriptionSettled { eligible = cues[...] }
+        else if let last = record.chunks.prefix(while: \.isSettled).last {
             let end = last.range.sourceStartMilliseconds + last.range.durationMilliseconds
             eligible = cues.prefix(while: { $0.endMilliseconds <= end }).dropLast(2)
         } else { eligible = [] }
-        return MediaRecoveryPlan(transcriptionChunkIDs: record.chunks.filter { !$0.isCompleted }.map(\.id),
+        return MediaRecoveryPlan(transcriptionChunkIDs: record.chunks.filter { !$0.isSettled }.map(\.id),
             translationBatchIDs: reusable, outdatedTranslationBatchIDs: outdated,
             untranslatedCueIDs: parameters.translation != nil ?
                 eligible.filter { !$0.hasTranslation && !reserved.contains($0.id) }.map(\.id) : [])

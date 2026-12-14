@@ -41,6 +41,39 @@ struct TaskProcessingQueueTests {
         #expect(await pipeline.events.filter { $0.hasPrefix("decode:") }.count == 2)
     }
 
+    @Test func skippingFailedRangePersistsGapTranslatesRemainingCuesAndAllowsRepair() async throws {
+        let (directory, library, initial) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var task = initial
+        var parameters = task.parameters
+        parameters.translation = try .init(appleSourceLanguage: "en", targetLanguage: "zh")
+        try task.updateParameters(parameters)
+        try library.save(task)
+        let id = task.items[0].id
+        let pipeline = ControlledPipeline(failFirstChunkOf: id)
+        let queue = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: ControlledTranslationPipeline())
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        let failed = try #require(library.task(for: task.id)?.items[0].checkpoint?.chunks.first)
+        try queue.skipTranscription(taskID: task.id, mediaID: id, chunk: failed)
+        await queue.waitUntilIdle()
+
+        let reopened = TaskLibrary(tasksDirectory: directory)
+        let item = try #require(reopened.task(for: task.id)?.items.first)
+        let gap = try #require(item.checkpoint?.chunks.first)
+        #expect(gap.isSkipped && !gap.isCompleted && gap.range == failed.range)
+        #expect(!item.hasCompletedTranscription && item.status == .completed)
+        #expect(item.cues.count == 1 && item.cues.allSatisfy(\.hasTranslation))
+        let retry = TaskProcessingQueue(library: reopened, pipeline: pipeline, translationPipeline: ControlledTranslationPipeline())
+        #expect(throws: CheckpointError.staleResult) { try retry.skipTranscription(taskID: task.id, mediaID: id, chunk: failed) }
+        try retry.retryTranscription(taskID: task.id, mediaID: id, chunk: gap)
+        await retry.waitUntilIdle()
+        let restored = try TaskDocumentCodec.decode(Data(contentsOf: reopened.defaultURL(for: task.id))).items[0]
+        #expect(restored.hasCompletedTranscription && restored.status == .completed)
+        #expect(restored.cues.count == 2 && restored.cues.last == item.cues.last)
+        #expect(await pipeline.events.filter { $0.hasPrefix("decode:") } == ["decode:\(id):0", "decode:\(id):2000", "decode:\(id):0"])
+    }
+
     @Test func failuresContinueInOrderAndRetrySkipsCommittedChunksAndKeepsEdits() async throws {
         let (directory, library, task) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }

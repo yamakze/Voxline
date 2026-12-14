@@ -104,6 +104,7 @@ public struct MediaDetailProofreadingView: View {
                 }
                 .disabled(queue.isCancelling)
             }
+            TranscriptionRecoveryMenu(taskID: taskID, item: item, queue: queue, playback: playbackController, session: session)
             Button(L("添加字幕…"), systemImage: "plus") { structureState.insert(at: playbackController.currentTimeSeconds) }
                 .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil).help(L("添加字幕"))
             if session.editingSnapshot == nil {

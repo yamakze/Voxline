@@ -212,8 +212,8 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
         if let existing = updated.checkpoint,
            !existing.media.matchesContent(of: candidate),
            updated.importedSubtitleOrigin == nil,
-           !updated.hasCompletedTranscription {
-            guard updated.cues.isEmpty, !existing.chunks.contains(where: \.isCompleted) else {
+           !updated.hasSourceSubtitles {
+            guard updated.cues.isEmpty, !existing.chunks.contains(where: \.isSettled) else {
                 throw CheckpointError.existingResults
             }
             // Re-linking a different source or audio track before any chunk completes resets the empty checkpoint.
@@ -234,11 +234,11 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
 
     public var hasCompletedTranscription: Bool {
         guard let checkpoint else { return false }
-        return !checkpoint.chunks.isEmpty && checkpoint.allTranscribed
+        return !checkpoint.chunks.isEmpty && checkpoint.extractionComplete && checkpoint.chunks.allSatisfy(\.isCompleted)
     }
 
     public var hasSourceSubtitles: Bool {
-        checkpoint != nil && (importedSubtitleOrigin != nil || hasCompletedTranscription)
+        checkpoint?.transcriptionSettled == true
     }
 
     public var canRetranslate: Bool {
@@ -274,7 +274,7 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
         !translationEnabled || cues.allSatisfy(\.hasTranslation) ? .completed : .needsTranslation
     }
 
-    private var isProcessing: Bool {
+    var isProcessing: Bool {
         if case .running = status { return true }
         return false
     }

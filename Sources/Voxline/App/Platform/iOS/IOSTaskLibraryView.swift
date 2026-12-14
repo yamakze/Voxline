@@ -393,7 +393,7 @@ private struct IOSTaskMediaRow: View {
             if library.queue.taskID == taskID, library.queue.mediaID == item.id {
                 TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: library.queue).padding(.leading, 32)
             }
-            MediaFailureDisclosure(status: item.status)
+            MediaFailureDisclosure(item: item)
         }
         .padding(.vertical, 4)
         .sheet(isPresented: $showingDetails) {

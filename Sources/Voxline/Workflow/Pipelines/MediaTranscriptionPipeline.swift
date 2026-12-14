@@ -122,14 +122,32 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
 typealias AudioBatchStream = AsyncThrowingStream<([TranscriptionAudio], AsyncStream<Void>.Continuation), Error>
 
 extension MediaTranscriptionPipeline {
-    func produceAudio(item: TaskMediaItem, settings: TranscriptionSettings,
+    func produceAudio(item: TaskMediaItem, settings: TranscriptionSettings, target: TranscriptionChunkRange?,
         output: AudioBatchStream.Continuation,
         progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async {
+        @Sendable func send(_ batch: [TranscriptionAudio]) async throws {
+            let (accepted, signal) = AsyncStream<Void>.makeStream()
+            output.yield((batch, signal))
+            var iterator = accepted.makeAsyncIterator()
+            _ = await iterator.next()
+            try Task.checkCancellation()
+        }
         do {
-            let completedRanges = item.checkpoint?.chunks.filter(\.isCompleted).map(\.range) ?? []
+            if let target {
+                let inputs = try await extract(item: item, progress: progress)
+                guard let source = inputs.first(where: {
+                    $0.sourceStartMilliseconds <= target.sourceStartMilliseconds &&
+                    $0.sourceStartMilliseconds + $0.durationMilliseconds >= target.sourceStartMilliseconds + target.durationMilliseconds
+                }) else { throw CheckpointError.invalidRange }
+                let slice = try TranscriptionAudioSlicer.slice(source, range: target)
+                try await send([slice])
+                output.finish()
+                return
+            }
+            let settledRanges = item.checkpoint?.chunks.filter(\.isSettled).map(\.range) ?? []
             try await extractBatches(item: item, progress: progress) { extracted in
                 let pending = extracted.filter { input in
-                    !completedRanges.contains { $0.sourceStartMilliseconds <= input.sourceStartMilliseconds &&
+                    !settledRanges.contains { $0.sourceStartMilliseconds <= input.sourceStartMilliseconds &&
                         $0.sourceStartMilliseconds + $0.durationMilliseconds >= input.sourceStartMilliseconds + input.durationMilliseconds }
                 }
                 guard !pending.isEmpty else { return }
@@ -139,8 +157,8 @@ extension MediaTranscriptionPipeline {
                 for input in proposed {
                     let end = input.sourceStartMilliseconds + input.durationMilliseconds
                     var start = input.sourceStartMilliseconds
-                    while completedIndex < completedRanges.count {
-                        let completed = completedRanges[completedIndex]
+                    while completedIndex < settledRanges.count {
+                        let completed = settledRanges[completedIndex]
                         let completedEnd = completed.sourceStartMilliseconds + completed.durationMilliseconds
                         if completedEnd <= start { completedIndex += 1; continue }
                         if completed.sourceStartMilliseconds >= end { break }
@@ -157,11 +175,7 @@ extension MediaTranscriptionPipeline {
                     }
                 }
                 guard !remaining.isEmpty else { return }
-                let (accepted, signal) = AsyncStream<Void>.makeStream()
-                output.yield((remaining, signal))
-                var iterator = accepted.makeAsyncIterator()
-                _ = await iterator.next()
-                try Task.checkCancellation()
+                try await send(remaining)
             }
             output.finish()
         } catch { output.finish(throwing: error) }

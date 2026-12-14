@@ -20,8 +20,8 @@ public extension TaskMediaItem {
     }
 
     var transcriptionState: ProcessingStepState {
-        if let checkpoint, checkpoint.allTranscribed {
-            return .completed
+        if let checkpoint, checkpoint.transcriptionSettled {
+            return checkpoint.chunks.contains(where: \.isSkipped) ? .paused : .completed
         }
         switch status {
         case .pending: return .waiting
@@ -40,7 +40,7 @@ public extension TaskMediaItem {
     }
 
     var translationState: ProcessingStepState {
-        if status.isRetryable, checkpoint?.allTranscribed != true {
+        if status.isRetryable, checkpoint?.transcriptionSettled != true {
             return .waiting
         }
         switch status {
