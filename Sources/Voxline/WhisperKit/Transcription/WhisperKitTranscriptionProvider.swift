@@ -63,7 +63,10 @@ public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
         var evidence = original
         for index in evidence.windows.indices where evidence.windows[index].usesSegmentTimings != true {
             let window = evidence.windows[index]
-            guard let aligned = window.alignedSegments else { continue }
+            guard let aligned = window.alignedSegments else {
+                evidence.windows[index].usesSegmentTimings = true
+                continue
+            }
             evidence.windows[index].usesSegmentTimings = try TranscriptionEvidenceSeeker.requiresSegmentTimings(
                 original: window.segmentsBeforeAlignment, aligned: aligned,
                 lower: offset + Double(window.seekFrame) / 16_000,
@@ -80,10 +83,14 @@ public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
 
     /// Bounded input only. Local re-transcription must extract an explicit range first, preserving its source offset.
     public func transcribe(audio: TranscriptionAudio) async throws -> TranscriptionEvidence {
+        try await transcribe(audio: audio, splitWindows: false)
+    }
+
+    public func transcribe(audio: TranscriptionAudio, splitWindows: Bool) async throws -> TranscriptionEvidence {
         let seeker = TranscriptionEvidenceSeeker(sourceStartMilliseconds: audio.sourceStartMilliseconds)
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
         do {
-            let segments = try await store.transcribe(audio: audio, settings: settings, seeker: seeker, onProgress: onProgress)
+            let segments = try await store.transcribe(audio: audio, settings: settings, seeker: seeker, splitWindows: splitWindows, onProgress: onProgress)
             try Task.checkCancellation()
             evidence.windows = seeker.windows
             evidence.segments = segments

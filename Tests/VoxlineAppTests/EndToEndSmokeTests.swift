@@ -16,7 +16,7 @@ struct EndToEndSmokeTests {
             try await base.extract(item: item, progress: progress)
         }
 
-        func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+        func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
                         progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
             progress(.decoding(tokenCount: 2))
             var evidence = TranscriptionEvidence(settings: settings, audio: audio)

@@ -210,7 +210,8 @@ struct TaskProcessingQueueTests {
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: reopened.defaultURL(for: task.id))) == saved)
     }
 
-    @Test func savedLocalRecognitionRecoversShiftedWordsAndPreservesEditedCompletedChunk() async throws {
+    @Test(arguments: [0, 20, 40, 1000])
+    func savedLocalRecognitionRetriesOnlyOutOfWindowAudioAndPreservesEdits(overrunMS: Int) async throws {
         let (directory, library, initial) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }
         var task = initial
@@ -236,6 +237,14 @@ struct TaskProcessingQueueTests {
             evidence.windows = [.init(seekFrame: 0, frameCount: 32_000, decodedText: original.text,
                 decodedTokens: [1], language: "en", skippedAsNoSpeech: false, segmentsBeforeAlignment: [original],
                 alignedSegments: evidence.segments, usesSegmentTimings: false)]
+            if index == 1, overrunMS > 0 {
+                // Last nonempty segment is entirely in the decoder's padded tail (v12: +40 ms).
+                let tail = RawTranscriptionSegment(startSeconds: 4 + Double(overrunMS) / 1000,
+                    endSeconds: 5.12, text: "Outside", words: nil)
+                evidence.segments = [tail]
+                evidence.windows = [.init(seekFrame: 0, frameCount: 32_000, decodedText: tail.text,
+                    decodedTokens: [1], language: "en", skippedAsNoSpeech: false, segmentsBeforeAlignment: [tail])]
+            }
             try JSONEncoder().encode(evidence).write(to: diagnostics.appendingPathComponent("\(index).json"), options: .atomic)
             if index == 0 {
                 try task.items[0].commitTranscriptionChunk(chunk.id, result: SubtitleSegmenter.segment(evidence,
@@ -265,17 +274,21 @@ struct TaskProcessingQueueTests {
         let queue = TaskProcessingQueue(library: reopened, pipeline: pipeline, translationPipeline: TranslationNotExpected())
         try queue.start(taskID: task.id)
         await queue.waitUntilIdle()
-        #expect(await pipeline.events == ["extract:\(task.items[0].id)"])
+        let mediaID = task.items[0].id
+        let expected = ["extract:\(mediaID)"] + (overrunMS > 0 ? ["decode:\(mediaID):2000"] : [])
+        #expect(await pipeline.events == expected)
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: reopened.defaultURL(for: task.id)))
         #expect(saved.items[0].cues[0] == edited)
-        #expect(saved.items[0].cues[1].sourceText == "Saved recognition.")
-        #expect(saved.items[0].cues[1].endMilliseconds == 4000)
+        #expect(saved.items[0].checkpoint?.chunks.first == task.items[0].checkpoint?.chunks.first)
+        let recovered = try #require(saved.items[0].cues.dropFirst().first)
+        #expect(recovered.sourceText == (overrunMS > 0 ? "Keep." : "Saved recognition."))
+        #expect(recovered.endMilliseconds <= 4000)
         #expect(saved.items[0].checkpoint?.chunks.allSatisfy(\.isCompleted) == true)
         #expect(saved.items[0].status == .completed)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_RECOVERY_TASK_PATH"] != nil))
-    func realSavedTaskRecoversOnlyFailedAlignmentWithoutInference() async throws {
+    func realSavedTaskRecoversOnlyFailedAlignment() async throws {
         let source = try #require(ProcessInfo.processInfo.environment["VOXLINE_RECOVERY_TASK_PATH"])
         var task = try TaskDocumentCodec.decode(Data(contentsOf: URL(fileURLWithPath: source)))
         var parameters = task.parameters
@@ -283,10 +296,13 @@ struct TaskProcessingQueueTests {
         try task.updateParameters(parameters)
         let originalCues = task.items[0].cues
         let originalChunks = try #require(task.items[0].checkpoint).chunks
-        let root = URL(fileURLWithPath: "tmp/horror-recovery-validation", isDirectory: true)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let cache = ProcessInfo.processInfo.environment["VOXLINE_RECOVERY_PCM"].map { URL(fileURLWithPath: $0) }
+        let model = ProcessInfo.processInfo.environment["VOXLINE_MODEL_DIRECTORY"].map { URL(fileURLWithPath: $0) }
         let library = TaskLibrary(tasksDirectory: root)
         try library.save(task)
-        let pipeline = SavedRangesPipeline(ranges: originalChunks.map(\.range))
+        let pipeline = SavedRangesPipeline(ranges: originalChunks.map(\.range), cache: cache, model: model, diagnostics: root)
         let queue = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: TranslationNotExpected())
         try queue.start(taskID: task.id)
         await queue.waitUntilIdle()
@@ -297,13 +313,14 @@ struct TaskProcessingQueueTests {
             #expect(completed.first(where: { $0.id == chunk.id }) == chunk)
         }
         for cue in originalCues { #expect(saved.items[0].cues.first(where: { $0.id == cue.id }) == cue) }
-        #expect(await pipeline.requestCount == 0)
+        let requests = await pipeline.requests
+        #expect(requests == (cache == nil ? [] : originalChunks.filter { !$0.isCompleted }.map { $0.range.sourceStartMilliseconds }))
         #expect(saved.items[0].cues.count > originalCues.count)
         if let opening = originalChunks.first, !opening.isCompleted, opening.range.sourceStartMilliseconds == 0 {
             #expect(try #require(saved.items[0].cues.first).startMilliseconds < opening.range.durationMilliseconds)
         }
         #expect(saved.items[0].status == .completed)
-        print("SAVED_TASK_RECOVERY completed=\(completed.count) retainedCues=\(originalCues.count) totalCues=\(saved.items[0].cues.count) firstStart=\(saved.items[0].cues.first?.startMilliseconds ?? -1) providerRequests=0")
+        print("SAVED_TASK_RECOVERY completed=\(completed.count) retainedCues=\(originalCues.count) totalCues=\(saved.items[0].cues.count) firstStart=\(saved.items[0].cues.first?.startMilliseconds ?? -1) requests=\(requests)")
     }
 
     @Test func itemCancellationWaitsForOldInferenceAndContinuesOtherMedia() async throws {
@@ -1147,7 +1164,7 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
         return try await ConfiguredMediaTranscriptionPipeline().speechChunks(from: audio, settings: settings)
     }
 
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         let id = mediaID.uuidString
         events.append("decode:\(id):\(audio.sourceStartMilliseconds)")
@@ -1249,15 +1266,24 @@ private struct UnavailableServicePipeline: SubtitleTranslationPipeline {
 
 private actor SavedRangesPipeline: MediaTranscriptionPipeline {
     let ranges: [TranscriptionChunkRange]
-    private(set) var requestCount = 0
-    init(ranges: [TranscriptionChunkRange]) { self.ranges = ranges }
-    func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
-        try ranges.map { try .init(localURL: URL(fileURLWithPath: "/unused.wav"),
-            sourceStartMilliseconds: $0.sourceStartMilliseconds, durationMilliseconds: $0.durationMilliseconds) }
+    let cache: URL?
+    let live: ConfiguredMediaTranscriptionPipeline?
+    private(set) var requests: [Int64] = []
+    init(ranges: [TranscriptionChunkRange], cache: URL?, model: URL?, diagnostics: URL) {
+        self.ranges = ranges
+        self.cache = cache
+        live = model.map { ConfiguredMediaTranscriptionPipeline(modelStore: WhisperModelStore(directory: $0), evidenceDirectory: diagnostics) }
     }
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+    func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
+        try ranges.enumerated().map { index, range in
+            let url = cache?.appendingPathComponent(String(format: "%06d.wav", index)) ?? URL(fileURLWithPath: "/unused.wav")
+            return try .init(localURL: url, sourceStartMilliseconds: range.sourceStartMilliseconds, durationMilliseconds: range.durationMilliseconds)
+        }
+    }
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
-        requestCount += 1
-        throw QueueError.unavailable("Saved recognition must not request inference")
+        requests.append(audio.sourceStartMilliseconds)
+        guard cache != nil, let live else { throw QueueError.unavailable("Saved recognition must not request inference") }
+        return try await live.transcribe(mediaID: mediaID, audio: audio, settings: settings, retrying: retrying, progress: progress)
     }
 }

@@ -143,7 +143,7 @@ public actor WhisperModelStore {
     }
 
     func transcribe(audio: TranscriptionAudio, settings: TranscriptionSettings, seeker: TranscriptionEvidenceSeeker,
-                    onProgress: @escaping @Sendable (VoxlineCore.TranscriptionProgress) -> Void) async throws -> [RawTranscriptionSegment] {
+                    splitWindows: Bool, onProgress: @escaping @Sendable (VoxlineCore.TranscriptionProgress) -> Void) async throws -> [RawTranscriptionSegment] {
         guard !operating else { throw WhisperTranscriptionError.busy }
         operating = true
         defer { operating = false }
@@ -170,9 +170,20 @@ public actor WhisperModelStore {
             language = detected.language
         }
         try Task.checkCancellation()
+        // A retry resets the decoder at fresh boundaries while keeping one source timeline and checkpoint.
+        // An odd timestamp count lets WhisperKit use the exact PCM frame count for the final endpoint.
+        var clips: [Float] = []
+        if splitWindows, audioArray.count >= 16_000 {
+            clips = [0]
+            let step = min(480_000, audioArray.count / 2)
+            for frame in stride(from: step, through: audioArray.count - 8_000, by: step) {
+                let boundary = Float(frame) / 16_000
+                clips += [boundary, boundary]
+            }
+        }
         let options = DecodingOptions(language: language,
             detectLanguage: false, skipSpecialTokens: true, wordTimestamps: true,
-            windowClipTime: 0.02, concurrentWorkerCount: 1, chunkingStrategy: ChunkingStrategy.none)
+            clipTimestamps: clips, windowClipTime: 0.02, concurrentWorkerCount: 1, chunkingStrategy: ChunkingStrategy.none)
         // Array entry bypasses the SDK incremental/VAD loader and its partial-success result merger.
         // SDK progress is dispatched in detached tasks: cancellation must belong to the caller's operation.
         let results = try await withTaskCancellationHandler {

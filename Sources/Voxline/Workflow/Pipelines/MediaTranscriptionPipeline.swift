@@ -19,7 +19,7 @@ public protocol MediaTranscriptionPipeline: Sendable {
                         yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws
     func recoverRecognition(_ evidence: TranscriptionEvidence) throws -> TranscriptionEvidence?
     func speechChunks(from audio: [TranscriptionAudio], settings: TranscriptionSettings) async throws -> [TranscriptionAudio]
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence
 }
 
@@ -34,7 +34,8 @@ public extension MediaTranscriptionPipeline {
     func recoverRecognition(_ evidence: TranscriptionEvidence) throws -> TranscriptionEvidence? {
         if evidence.cloudResult != nil { return try CloudTranscriptionAlignment.completedEvidence(from: evidence) }
         guard WhisperKitTranscriptionProvider.hasCompleteRecognition(evidence) else { return nil }
-        return try WhisperKitTranscriptionProvider.recoverCompletedEvidence(evidence)
+        do { return try WhisperKitTranscriptionProvider.recoverCompletedEvidence(evidence) }
+        catch WhisperTranscriptionError.invalidTiming { return nil }
     }
 
     func speechChunks(from audio: [TranscriptionAudio], settings: TranscriptionSettings) async throws -> [TranscriptionAudio] { audio }
@@ -88,7 +89,7 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
         return try audio.flatMap { try SpeechAudioChunker.chunks(from: $0) }
     }
 
-    public func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+    public func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         let provider: any TranscriptionProvider
         if settings.provider == .openAICompatible {
@@ -102,8 +103,16 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
                     evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
             }
         } else {
-            provider = try WhisperKitTranscriptionProvider(settings: settings, store: modelStore,
+            let local = try WhisperKitTranscriptionProvider(settings: settings, store: modelStore,
                 evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
+            if retrying { return try await local.transcribe(audio: audio, splitWindows: true) }
+            do { return try await local.transcribe(audio: audio) }
+            catch let failure as TranscriptionFailure {
+                guard !failure.isCancelled, failure.storageError == nil,
+                      case .invalidTiming = failure.cause as? WhisperTranscriptionError else { throw failure }
+                try Task.checkCancellation()
+                return try await local.transcribe(audio: audio, splitWindows: true)
+            }
         }
         return try await provider.transcribe(audio: audio)
     }

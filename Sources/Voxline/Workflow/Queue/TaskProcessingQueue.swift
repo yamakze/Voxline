@@ -295,7 +295,7 @@ public final class TaskProcessingQueue {
                     }
                     let window = Self.inferenceWindow(work, audio: audio, from: 0, settings: parameters.transcription)
                     async let next = Self.requestWindow(window) { [pipeline] input in
-                        try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription) { _ in }
+                        try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription, retrying: false) { _ in }
                     }
                     try await translateBatches(taskID: taskID, mediaID: mediaID, settings: settings, batchIDs: ids)
                     progressText = String(localized: "正在转写", bundle: voxlineLocalizationBundle)
@@ -421,14 +421,15 @@ public final class TaskProcessingQueue {
                         let window = Self.inferenceWindow(work, audio: audio, from: position, settings: parameters.transcription)
                         if window.count > 1 {
                             responses = await Self.requestWindow(window) { [pipeline] input in
-                                try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription, progress: report)
+                                try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription, retrying: false, progress: report)
                             }
                         }
                     }
                     if let response = responses.removeValue(forKey: chunkID) {
                         evidence = try response.get()
                     } else {
-                        evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription, progress: report)
+                        evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription,
+                            retrying: savedRecognition != nil, progress: report)
                     }
                 }
             } catch {

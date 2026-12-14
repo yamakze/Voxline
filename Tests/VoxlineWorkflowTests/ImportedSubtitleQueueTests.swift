@@ -53,7 +53,7 @@ private actor ForbiddenRecognition: MediaTranscriptionPipeline {
     func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
         calls += 1; throw CheckpointError.incompleteWork
     }
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         calls += 1; throw CheckpointError.incompleteWork
     }
