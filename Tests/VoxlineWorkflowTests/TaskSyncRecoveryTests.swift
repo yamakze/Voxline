@@ -60,6 +60,7 @@ struct TaskSyncRecoveryTests {
         try draft.editSubtitle(comparedTo: cue, sourceText: "Local edit", translationText: "")
         try library.updateItem(draft, taskID: task.id, comparedTo: item)
         #expect(library.task(for: task.id)?.items[0] == draft)
+        await #expect(throws: SharedDocumentError.changed) { try await library.publishSharedCheckpointsAsync() }
         #expect(settings.fileStates[url.standardizedFileURL] == .conflict)
         #expect(library.errorMessage != nil)
         settings.refresh()
@@ -103,6 +104,7 @@ struct TaskSyncRecoveryTests {
         #expect(restarted.task(for: task.id) == nil)
         let recovering = ProcessingTask(title: "Recoverable")
         try library.save(recovering)
+        try await library.publishSharedCheckpointsAsync()
         let recoveryURL = try #require(library.url(for: recovering.id))
         try library.commitCheckpoint(taskID: recovering.id) { $0.title = "Unpublished work" }
         #expect(settings.fileStates[recoveryURL.standardizedFileURL] == .waitingForUpload)
@@ -151,7 +153,9 @@ struct TaskSyncRecoveryTests {
         let library = TaskLibrary(tasksDirectory: local)
         try await library.connectSharedDocumentsAsync(documents)
         let task = ProcessingTask(title: "Initial")
-        #expect(try library.save(task) == .published)
+        try library.save(task)
+        try await library.publishSharedCheckpointsAsync()
+        #expect(documents.pendingURLs.isEmpty)
         let url = try #require(library.url(for: task.id))
         try library.commitCheckpoint(taskID: task.id) { $0.title = "First local edit" }
         var remote = task
@@ -162,8 +166,10 @@ struct TaskSyncRecoveryTests {
         try library.commitCheckpoint(taskID: task.id) { $0.title = "Later local edit" }
         await #expect(throws: SharedDocumentError.changed) { try await library.keepConflictVersionAsync(selected.id, taskID: task.id) }
         #expect(library.task(for: task.id)?.title == "Later local edit")
-        let result = try library.save(try #require(library.task(for: task.id)))
-        if case .pendingPublication = result {} else { Issue.record("Cloud failure must report a pending publication") }
+        try library.save(try #require(library.task(for: task.id)))
+        await #expect(throws: SharedDocumentError.changed) { try await library.publishSharedCheckpointsAsync() }
+        #expect(documents.pendingURLs.contains(url.standardizedFileURL))
+        #expect(try await documents.readTaskAsync(url, recordSnapshot: false).title == "Later local edit")
         #expect(library.errorMessage != nil)
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == remote)
     }

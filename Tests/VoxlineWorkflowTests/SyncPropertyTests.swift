@@ -111,7 +111,7 @@ struct SyncPropertyTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let docs = try await SharedTaskDocuments.open(directory: sharedDir, recoveryDirectory: recoveryDir)
-        let library = TaskLibrary(tasksDirectory: tasksDir, asyncPublication: true)
+        let library = TaskLibrary(tasksDirectory: tasksDir)
         try await library.connectSharedDocumentsAsync(docs)
 
         let localTask = ProcessingTask(title: "Delete Me")
@@ -176,7 +176,7 @@ struct SyncPropertyTests {
         let idB = try inspB.identity(audioTrackID: #require(inspB.audioTracks.last?.id))
 
         let store = LocalMediaStore(directory: root.appendingPathComponent("bookmarks", isDirectory: true))
-        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local", isDirectory: true), asyncPublication: true)
+        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local", isDirectory: true))
         let coordinator = TaskSyncCoordinator(library: library, storageURL: root.appendingPathComponent("sync.json"),
                                               mediaStore: store, inspector: inspector)
         try await coordinator.enable(folder: root.appendingPathComponent("cloud", isDirectory: true), originals: true)

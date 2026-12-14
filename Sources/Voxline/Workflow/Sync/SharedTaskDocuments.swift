@@ -279,22 +279,6 @@ public final class SharedTaskDocuments {
             .write(to: folder.appendingPathComponent("metadata.json"), options: .atomic)
     }
 
-    public func publishCheckpoint(at url: URL) throws {
-        let key = url.standardizedFileURL
-        guard let checkpoint = pending[key], let recoveryDirectory else { return }
-        do {
-            try Self.performPublish(checkpoint: checkpoint, url: url, presenter: presenterBox.value)
-            snapshots[key] = checkpoint.data
-            try FileManager.default.removeItem(at: recoveryDirectory.appendingPathComponent(url.lastPathComponent).appendingPathExtension("checkpoint"))
-            pending[key] = nil
-            publicationErrors[key] = nil
-            onPublicationStateChanged?()
-        } catch {
-            recordPublicationError(error, for: key)
-            throw error
-        }
-    }
-
     /// Publishes a pending checkpoint off the main actor; coalesces concurrent publishes per URL.
     public func publishCheckpointAsync(at url: URL) async throws {
         let key = url.standardizedFileURL
@@ -326,14 +310,13 @@ public final class SharedTaskDocuments {
                     }
                 }
                 // A newer local edit arrived while publishing; advance baseline and loop to publish it.
-                if let newer = pending[key] {
+                if pending[key] != nil {
                     try await Task.detached(priority: .utility) {
                         try Self.updateBaselineFile(checkpoint.data, for: url, in: recoveryDirectory)
                     }.value
                     if let current = pending[key] {
                         pending[key] = LocalCheckpoint(url: key, expectedCloudData: checkpoint.data, data: current.data)
                     }
-                    _ = newer
                 }
                 publicationErrors[key] = nil
                 onPublicationStateChanged?()

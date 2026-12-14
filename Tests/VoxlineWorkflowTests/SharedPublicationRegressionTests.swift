@@ -14,6 +14,7 @@ struct SharedPublicationRegressionTests {
         try await library.connectSharedDocumentsAsync(documents)
         let tasks = [ProcessingTask(title: "A"), ProcessingTask(title: "B")]
         for task in tasks { try library.save(task) }
+        try await library.publishSharedCheckpointsAsync()
         for task in tasks { try library.commitCheckpoint(taskID: task.id) { $0.title += " local" } }
         let pending = documents.pendingURLs
         #expect(pending.count == 2)

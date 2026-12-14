@@ -13,9 +13,6 @@ public final class TaskLibrary {
         }
         return libraryError
     }
-    public enum SaveOutcome: Equatable {
-        case local, published, pendingPublication
-    }
     public private(set) var openTasks: [UUID: Entry] = [:]
 
     public struct Entry: Identifiable, Equatable, Sendable {
@@ -55,7 +52,6 @@ public final class TaskLibrary {
     private let forgetRecentDocument: @MainActor (URL) -> Void
     private let resourceCleanup: TaskResourceCleanup
     private let sharedPublicationInterval: Duration
-    private let asyncPublication: Bool
     @ObservationIgnored private var publicationWork: Task<Void, Never>?
     @ObservationIgnored private var immediatePublicationWork: Task<Void, Never>?
     @ObservationIgnored private var refreshGeneration = UUID()
@@ -63,15 +59,13 @@ public final class TaskLibrary {
     public init(tasksDirectory: URL, recentDocumentURLs: @escaping @MainActor () -> [URL] = { [] },
                 noteRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
                 forgetRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
-                resourceCleanup: TaskResourceCleanup = .init(), sharedPublicationInterval: Duration = .seconds(60),
-                asyncPublication: Bool = false) {
+                resourceCleanup: TaskResourceCleanup = .init(), sharedPublicationInterval: Duration = .seconds(60)) {
         self.tasksDirectory = tasksDirectory
         self.recentDocumentURLs = recentDocumentURLs
         self.noteRecentDocument = noteRecentDocument
         self.forgetRecentDocument = forgetRecentDocument
         self.resourceCleanup = resourceCleanup
         self.sharedPublicationInterval = sharedPublicationInterval
-        self.asyncPublication = asyncPublication
         let local = Self.localDocuments(tasksDirectory: tasksDirectory, recentURLs: recentDocumentURLs(),
                                         skipping: [], skippingURLs: [])
         orderedEntryIDs = local.order ?? []
@@ -107,32 +101,21 @@ public final class TaskLibrary {
         (sharedDocuments?.directory ?? tasksDirectory).appendingPathComponent(taskID.uuidString).appendingPathExtension("voxline")
     }
 
-    @discardableResult
-    public func save(_ task: ProcessingTask, at url: URL? = nil, publishingImmediately: Bool = true) throws -> SaveOutcome {
+    public func save(_ task: ProcessingTask, at url: URL? = nil, publishingImmediately: Bool = true) throws {
         let targetURL = url ?? self.url(for: task.id) ?? defaultURL(for: task.id)
         let previousMedia = self.task(for: task.id)?.items.map(\.media)
         try persist(TaskDocumentCodec.encode(task), to: targetURL)
-        return publishSavedTask(task, at: targetURL, previousMedia: previousMedia, publishingImmediately: publishingImmediately)
+        publishSavedTask(task, at: targetURL, previousMedia: previousMedia, publishingImmediately: publishingImmediately)
     }
 
     private func publishSavedTask(_ task: ProcessingTask, at targetURL: URL, previousMedia: [MediaIdentity?]?,
-                                  publishingImmediately: Bool) -> SaveOutcome {
+                                  publishingImmediately: Bool) {
         register(task, at: targetURL)
-        guard let documents = sharedDocuments, documents.contains(targetURL) else { return .local }
+        guard let documents = sharedDocuments, documents.contains(targetURL) else { return }
         if previousMedia != task.items.map(\.media) { onMediaSourcesSaved?(task) }
-        if publishingImmediately {
-            if asyncPublication && documents.savesCheckpointsLocally {
-                scheduleImmediatePublication()
-                return .pendingPublication
-            }
-            scheduleSharedPublication()
-            do { try documents.publishCheckpoint(at: targetURL) }
-            catch { return .pendingPublication }
-        } else {
-            scheduleSharedPublication()
-        }
-        return documents.pendingURLs.contains(targetURL.standardizedFileURL)
-            ? .pendingPublication : .published
+        guard documents.savesCheckpointsLocally else { return }
+        if publishingImmediately { scheduleImmediatePublication() }
+        else { scheduleSharedPublication() }
     }
 
     /// Triggers original media upload after a local re-association even when the document identity did not change.
@@ -214,8 +197,8 @@ public final class TaskLibrary {
                 // External and shared documents retain their scoped/coordinated commit semantics.
                 try persist(data, to: target)
             }
-            _ = publishSavedTask(current, at: target, previousMedia: original.items.map(\.media),
-                                 publishingImmediately: publishingImmediately)
+            publishSavedTask(current, at: target, previousMedia: original.items.map(\.media),
+                             publishingImmediately: publishingImmediately)
             return result
         }
         throw CheckpointError.taskUnavailable

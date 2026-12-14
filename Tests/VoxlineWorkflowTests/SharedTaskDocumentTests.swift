@@ -17,6 +17,7 @@ struct SharedTaskDocumentTests {
         try await library.connectSharedDocumentsAsync(documents)
         let initial = ProcessingTask(title: "Initial")
         try library.save(initial)
+        try await library.publishSharedCheckpointsAsync()
         let url = try #require(library.url(for: initial.id))
         try library.commitCheckpoint(taskID: initial.id) { $0.title = "First checkpoint" }
         let recoveryFolder = try #require(FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil).first)
@@ -62,6 +63,7 @@ struct SharedTaskDocumentTests {
         try await library.connectSharedDocumentsAsync(documents)
         let task = ProcessingTask(title: "Published")
         try library.save(task)
+        try await library.publishSharedCheckpointsAsync()
         try library.commitCheckpoint(taskID: task.id) { $0.title = "Saved locally" }
         let folder = try #require(FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil).first)
             .appendingPathComponent(task.id.uuidString + ".voxline.checkpoint")
@@ -88,6 +90,7 @@ struct SharedTaskDocumentTests {
         try await library.connectSharedDocumentsAsync(documents)
         let initial = ProcessingTask(title: "Initial")
         try library.save(initial)
+        try await library.publishSharedCheckpointsAsync()
         let url = try #require(library.url(for: initial.id))
         for i in 0..<20 { try library.commitCheckpoint(taskID: initial.id) { $0.title = "Checkpoint \(i)" } }
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == initial)
@@ -102,6 +105,11 @@ struct SharedTaskDocumentTests {
         var edit = try #require(library.task(for: initial.id))
         edit.title = "Proofread edit"
         try library.save(edit)
+        #expect(documents.pendingURLs.count == 1)
+        let editDeadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !documents.pendingURLs.isEmpty, ContinuousClock.now < editDeadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == edit)
         #expect(documents.pendingURLs.isEmpty)
     }
@@ -116,6 +124,7 @@ struct SharedTaskDocumentTests {
         try await library.connectSharedDocumentsAsync(documents)
         let initial = ProcessingTask(title: "Initial")
         try library.save(initial)
+        try await library.publishSharedCheckpointsAsync()
         let url = try #require(library.url(for: initial.id))
         try FileManager.default.removeItem(at: recovery)
         #expect(throws: (any Error).self) { try library.commitCheckpoint(taskID: initial.id) { $0.title = "Unsaved" } }
