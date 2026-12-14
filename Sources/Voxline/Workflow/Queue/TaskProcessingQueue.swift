@@ -3,7 +3,6 @@ import Observation
 import VoxlineCore
 import VoxlineMedia
 import VoxlineTranslation
-import VoxlineWhisperKit
 
 @Observable
 @MainActor
@@ -230,7 +229,7 @@ public final class TaskProcessingQueue {
                 }
             }
         }
-        async let warmup: Void = warmModel(parameters.transcription)
+        async let warmup: Void = pipeline.prewarm(parameters.transcription)
         var iterator = stream.makeAsyncIterator()
         var planned: [TranscriptionChunkRange] = []
         var firstBlock = true
@@ -246,7 +245,7 @@ public final class TaskProcessingQueue {
                 accepted.finish()
                 try Task.checkCancellation()
                 // Start immediately, then pair full-length uploads. Audio Chat already supplies many slices.
-                if !firstBlock, let cloud = parameters.transcription.cloud, !cloud.protocolKind.usesSpeechChunks,
+                if !firstBlock, parameters.transcription.scheduling.extractionBlocks == 2,
                    let (next, signal) = try await iterator.next() {
                     signal.finish()
                     audio = batch + next
@@ -328,12 +327,6 @@ public final class TaskProcessingQueue {
         }
     }
 
-    private func warmModel(_ settings: TranscriptionSettings) async {
-        guard settings.provider == .whisperKit, let configured = pipeline as? ConfiguredMediaTranscriptionPipeline else { return }
-        // This is speculative. The provider still loads on demand and records any failure with evidence.
-        try? await configured.modelStore.load(modelID: settings.modelID)
-    }
-
     /// A window owns only external calls. The queue remains the sole writer of durable state.
     nonisolated private static func requestWindow<Input: Sendable, Output: Sendable>(
         _ inputs: [(UUID, Input)], request: @escaping @Sendable (Input) async throws -> Output
@@ -355,7 +348,7 @@ public final class TaskProcessingQueue {
 
     private static func inferenceWindow(_ work: [TranscriptionChunkCheckpoint], audio: [TranscriptionAudio],
                                         from position: Int, settings: TranscriptionSettings) -> [(UUID, TranscriptionAudio)] {
-        let width = settings.cloud.map { $0.protocolKind.usesSpeechChunks ? 4 : 2 } ?? 1
+        let width = settings.scheduling.requests
         return work.indices.dropFirst(position).prefix(width).prefix { index in
             switch work[index].state {
             case .failed(_, .some), .cancelled(.some): return false
@@ -424,7 +417,7 @@ public final class TaskProcessingQueue {
                             if self.progressText != text { self.progressText = text }
                         }
                     }
-                    if responses.isEmpty, parameters.transcription.cloud != nil {
+                    if responses.isEmpty, parameters.transcription.scheduling.requests > 1 {
                         let window = Self.inferenceWindow(work, audio: audio, from: position, settings: parameters.transcription)
                         if window.count > 1 {
                             responses = await Self.requestWindow(window) { [pipeline] input in
@@ -524,14 +517,14 @@ public final class TaskProcessingQueue {
         var workIndex = try TranslationCheckpointIndex(item: initial)
         var pendingBatchIDs = batchIDs
         var splitChildren = Set<UUID>()
-        var responses: [UUID: Result<[TranslationBatchOutput], Error>] = [:]
+        var sent: [UUID: (request: SubtitleTranslationRequest, response: Result<[TranslationBatchOutput], Error>)] = [:]
         var batchPosition = 0
         batchLoop: while batchPosition < pendingBatchIDs.count {
             if Task.isCancelled {
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
                 return
             }
-            if responses.isEmpty, settings.api != nil, translationPipeline.supportsConcurrentRequests,
+            if sent.isEmpty, settings.api != nil, translationPipeline.supportsConcurrentRequests,
                batchPosition + 1 < pendingBatchIDs.count,
                let snapshot = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
                let batches = snapshot.checkpoint?.translationBatches {
@@ -547,8 +540,12 @@ public final class TaskProcessingQueue {
                 }
                 if requests.count == 2 {
                     progressText = String(localized: "正在翻译 \(snapshot.cues.filter(\.hasTranslation).count * 100 / max(1, snapshot.cues.count))%", bundle: voxlineLocalizationBundle)
-                    responses = await Self.requestWindow(requests) { [translationPipeline] request in
+                    let responses = await Self.requestWindow(requests) { [translationPipeline] request in
                         try await translationPipeline.translate(settings: settings, request: request)
+                    }
+                    for (id, request) in requests {
+                        guard let response = responses[id] else { throw CheckpointError.unknownWork }
+                        sent[id] = (request, response)
                     }
                     // Persist a successful sibling before entering backoff or splitting a failed request.
                     if case .failure = responses[pendingBatchIDs[batchPosition]],
@@ -558,10 +555,15 @@ public final class TaskProcessingQueue {
                 }
             }
             let batchID = pendingBatchIDs[batchPosition]
+            let dispatched = sent.removeValue(forKey: batchID)
             let request: SubtitleTranslationRequest
             do {
                 request = try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
                     let batch = try item.beginTranslationBatch(batchID, using: workIndex)
+                    if let dispatched {
+                        guard dispatched.request.inputs == batch.inputs else { throw CheckpointError.editedCue }
+                        return dispatched.request
+                    }
                     return try SubtitleTranslationRequest(inputs: batch.inputs, cues: item.cues,
                         cuePosition: { workIndex.cuePosition($0, in: item.cues) })
                 }
@@ -585,8 +587,8 @@ public final class TaskProcessingQueue {
                             throw CheckpointError.editedCue
                         }
                     }
-                    if let response = responses.removeValue(forKey: batchID) {
-                        outputs = try response.get()
+                    if let dispatched, retries == 0, responseRetries == 0 {
+                        outputs = try dispatched.response.get()
                     } else {
                         outputs = try await translationPipeline.translate(settings: settings, request: request)
                     }

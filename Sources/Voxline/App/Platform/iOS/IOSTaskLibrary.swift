@@ -27,9 +27,8 @@ final class IOSTaskLibrary {
 
     func load() async {
         await storage.refresh()
-        let downloadRequiredMessage = SharedDocumentError.downloadRequired.localizedDescription
         let failures = storage.entries.compactMap { entry -> String? in
-            guard let error = entry.error, error != downloadRequiredMessage else { return nil }
+            guard case .unreadable(let error) = entry.failure else { return nil }
             return "\(entry.title)：\(error)"
         }
         errorMessage = ([storage.errorMessage].compactMap { $0 } + failures).joined(separator: "\n")

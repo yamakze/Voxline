@@ -327,13 +327,14 @@ public extension TaskMediaItem {
         guard result.evidence.settings == record.parameters.transcription else { throw CheckpointError.staleResult }
         guard result.evidence.outcome == .completed else { throw SubtitleSegmentationError.incompleteTranscription }
         let recognized = result.evidence.segments.map(\.text).joined().precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
-        let subtitled = result.cues.map(\.sourceText).joined().precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
+        let incoming = result.cues
+        let subtitled = incoming.map(\.sourceText).joined().precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
         guard recognized == subtitled else { throw CheckpointError.invalidRecord }
         var updated = self
         let previousStart = updated.cues.last?.startMilliseconds
-        updated.cues.append(contentsOf: result.cues)
+        updated.cues.append(contentsOf: incoming)
         // Sequential chunks append directly; only a recovered earlier range needs reordering.
-        if let previousStart, let incomingStart = result.cues.first?.startMilliseconds, incomingStart < previousStart {
+        if let previousStart, let incomingStart = incoming.first?.startMilliseconds, incomingStart < previousStart {
             updated.cues.sort { $0.startMilliseconds < $1.startMilliseconds }
         }
         record.chunks[index].state = .completed(.init(sourceID: result.sourceID))

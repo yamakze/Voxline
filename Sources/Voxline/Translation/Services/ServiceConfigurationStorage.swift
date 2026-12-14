@@ -5,7 +5,7 @@ enum ServiceConfigurationStorage {
     static func load<Config: Identifiable & Codable & Sendable>(
         from storageURL: URL,
         vault: any TranslationCredentialVault,
-        validate: @Sendable (Config) throws -> Void = { _ in }
+        validate: @Sendable (Config) throws -> Void
     ) async throws -> (services: [Config], presence: [UUID: Bool]) where Config.ID == UUID {
         let services: [Config] = try await Task.detached(priority: .utility) {
             let data: Data

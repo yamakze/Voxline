@@ -15,7 +15,7 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
         try settings.validate()
         guard settings.provider == .openAICompatible, settings.cloud?.protocolKind == .audioTranscriptions else { throw CloudTranscriptionError.invalidConfiguration }
         self.settings = settings; self.apiKey = apiKey; self.session = session; self.onProgress = onProgress
-        self.evidenceDirectory = (evidenceDirectory ?? URL.cachesDirectory.appendingPathComponent("Voxline/Transcription"))
+        self.evidenceDirectory = (evidenceDirectory ?? URL.cachesDirectory.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath))
             .appendingPathComponent(mediaID.uuidString)
     }
 

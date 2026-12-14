@@ -112,7 +112,7 @@ public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
         if let evidenceDirectory { root = evidenceDirectory }
         else {
             root = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-                .appendingPathComponent("Voxline/Transcription", isDirectory: true)
+                .appendingPathComponent(TranscriptionEvidenceCodec.directoryPath, isDirectory: true)
         }
         // Device-local evidence belongs to the explicit queue media ID, never a guessed input path.
         let directory = mediaID.map { root.appendingPathComponent($0.uuidString, isDirectory: true) } ?? root

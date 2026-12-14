@@ -23,7 +23,21 @@ public final class TaskLibrary {
         public let taskID: UUID
         public let url: URL?
         public var task: ProcessingTask?
-        public let error: String?
+        public enum Failure: Equatable, Sendable {
+            case downloadRequired, unreadable(String)
+
+            init(_ error: any Error) {
+                self = (error as? SharedDocumentError) == .downloadRequired ? .downloadRequired : .unreadable(error.localizedDescription)
+            }
+        }
+        public let failure: Failure?
+        public var error: String? {
+            switch failure {
+            case .downloadRequired: SharedDocumentError.downloadRequired.localizedDescription
+            case .unreadable(let message): message
+            case nil: nil
+            }
+        }
         public var title: String { task?.title ?? url?.deletingPathExtension().lastPathComponent ?? String(localized: "未命名任务", bundle: voxlineLocalizationBundle) }
     }
 
@@ -82,7 +96,7 @@ public final class TaskLibrary {
         if sharedDocuments?.contains(fileURL) != true, openTasks[task.id]?.url != fileURL {
             noteRecentDocument(fileURL)
         }
-        let entry = Entry(id: task.id.uuidString, taskID: task.id, url: fileURL, task: task, error: nil)
+        let entry = Entry(id: task.id.uuidString, taskID: task.id, url: fileURL, task: task, failure: nil)
         openTasks[task.id] = entry
         let position = entries.firstIndex { $0.taskID == task.id || $0.url == fileURL } ?? 0
         entries.removeAll { $0.taskID == task.id || $0.url == fileURL }
@@ -512,14 +526,14 @@ public final class TaskLibrary {
             let entry: Entry
             switch loaded.result {
             case .success(let task):
-                entry = Entry(id: task.id.uuidString, taskID: task.id, url: loaded.url, task: task, error: nil)
+                entry = Entry(id: task.id.uuidString, taskID: task.id, url: loaded.url, task: task, failure: nil)
             case .failure(let error as CocoaError) where error.code == .fileReadNoSuchFile:
                 if let current { openTasks[current.taskID] = nil }
                 updated.removeAll { $0.url?.standardizedFileURL == key }
                 continue
             case .failure(let error):
                 entry = Entry(id: current?.id ?? loaded.url.absoluteString, taskID: current?.taskID ?? UUID(),
-                              url: loaded.url, task: current?.task, error: error.localizedDescription)
+                              url: loaded.url, task: current?.task, failure: .init(error))
             }
             guard entry != current else { continue }
             if let current { openTasks[current.taskID] = nil }
@@ -620,11 +634,11 @@ public final class TaskLibrary {
                 var task = try TaskDocumentCodec.decode(Data(contentsOf: url))
                 task.interruptRunningItems()
                 guard seenIDs.insert(task.id).inserted else { continue }
-                result.entries.append(Entry(id: task.id.uuidString, taskID: task.id, url: url, task: task, error: nil))
+                result.entries.append(Entry(id: task.id.uuidString, taskID: task.id, url: url, task: task, failure: nil))
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile && !localURLs.contains(url) {
                 continue // Deleted documents can remain in the system recent list.
             } catch {
-                result.entries.append(Entry(id: url.absoluteString, taskID: UUID(), url: url, task: nil, error: error.localizedDescription))
+                result.entries.append(Entry(id: url.absoluteString, taskID: UUID(), url: url, task: nil, failure: .init(error)))
             }
         }
         return result

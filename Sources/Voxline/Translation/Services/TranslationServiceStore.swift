@@ -17,17 +17,6 @@ public struct TranslationServiceConfig: Identifiable, Codable, Equatable, Sendab
         self.batchSize = batchSize; self.systemPrompt = systemPrompt
     }
 
-    private enum CodingKeys: String, CodingKey { case id, name, baseURL, modelID, batchSize, systemPrompt }
-
-    public init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        self.init(id: try values.decode(UUID.self, forKey: .id), name: try values.decode(String.self, forKey: .name),
-                  baseURL: try values.decode(URL.self, forKey: .baseURL), modelID: try values.decode(String.self, forKey: .modelID),
-                  batchSize: try values.decode(Int.self, forKey: .batchSize),
-                  systemPrompt: try values.decode(String.self, forKey: .systemPrompt))
-        try validate()
-    }
-
     public func validate() throws {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationServiceError.emptyName }
         _ = try TranslationSettings(baseURL: baseURL, modelID: modelID, targetLanguage: "zh-Hans", serviceID: id, batchSize: batchSize, systemPrompt: systemPrompt)
@@ -81,7 +70,7 @@ public final class TranslationServiceStore {
         defer { isLoading = false }
         do {
             let loaded: (services: [TranslationServiceConfig], presence: [UUID: Bool]) =
-                try await ServiceConfigurationStorage.load(from: storageURL, vault: vault)
+                try await ServiceConfigurationStorage.load(from: storageURL, vault: vault) { try $0.validate() }
             services = loaded.services
             credentialPresence = loaded.presence
             errorMessage = nil

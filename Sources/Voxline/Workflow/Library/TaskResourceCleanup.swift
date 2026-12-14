@@ -1,5 +1,6 @@
 import Foundation
 import VoxlineCore
+import VoxlineMedia
 
 /// Only device-owned records and derived data are addressed here; source and export URLs are never inputs.
 public struct TaskResourceCleanup: Sendable {
@@ -8,18 +9,25 @@ public struct TaskResourceCleanup: Sendable {
     private let transcription: URL
 
     public init(applicationSupport: URL = .applicationSupportDirectory, caches: URL = .cachesDirectory) {
-        associations = applicationSupport.appendingPathComponent("Voxline/MediaAssociations", isDirectory: true)
-        audio = caches.appendingPathComponent("Voxline/Audio", isDirectory: true)
-        transcription = caches.appendingPathComponent("Voxline/Transcription", isDirectory: true)
+        associations = applicationSupport.appendingPathComponent(LocalMediaStore.directoryPath, isDirectory: true)
+        audio = caches.appendingPathComponent(AudioExtractor.directoryPath, isDirectory: true)
+        transcription = caches.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath, isDirectory: true)
     }
 
     func removeResources(of task: ProcessingTask, retaining otherTasks: [ProcessingTask]) -> [String] {
         let retainedIDs = Set(otherTasks.flatMap { $0.items.map(\.id) })
         let removedItems = task.items.filter { !retainedIDs.contains($0.id) }
         var failures: [String] = []
-        let associationFiles = (try? FileManager.default.contentsOfDirectory(at: associations, includingPropertiesForKeys: nil)) ?? []
+        guard !removedItems.isEmpty else { return [] }
+        let associationFiles: [URL]
+        do { associationFiles = try FileManager.default.contentsOfDirectory(at: associations, includingPropertiesForKeys: nil) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { associationFiles = [] }
+        catch {
+            failures.append("\(associations.path)：\(error.localizedDescription)")
+            associationFiles = []
+        }
         for item in removedItems {
-            let prefix = "\(item.id.uuidString)-"
+            let prefix = LocalMediaStore.recordPrefix(item.id)
             var targets = [
                 audio.appendingPathComponent(item.id.uuidString, isDirectory: true),
                 transcription.appendingPathComponent(item.id.uuidString, isDirectory: true),

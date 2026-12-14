@@ -15,6 +15,7 @@ public struct ExtractedAudio: Sendable {
 
 /// Disk-backed PCM chunks keep both decoding and subsequent ASR inputs bounded.
 public actor AudioExtractor {
+    package static let directoryPath = "Voxline/Audio"
     public static let shared = AudioExtractor()
     private let directory: URL?
     private var extracting = Set<UUID>()
@@ -72,7 +73,7 @@ public actor AudioExtractor {
         else {
             base = try FileManager.default.url(for: .cachesDirectory, in: .userDomainMask,
                                                 appropriateFor: nil, create: true)
-                .appendingPathComponent("Voxline/Audio", isDirectory: true)
+                .appendingPathComponent(Self.directoryPath, isDirectory: true)
         }
         let root = base.appendingPathComponent(mediaID.uuidString, isDirectory: true)
         let manifestURL = root.appendingPathComponent("audio.json")

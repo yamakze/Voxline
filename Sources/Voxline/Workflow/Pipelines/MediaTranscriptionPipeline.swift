@@ -4,8 +4,16 @@ import VoxlineMedia
 import VoxlineWhisperKit
 import VoxlineTranslation
 
+extension TranscriptionSettings {
+    var scheduling: (extractionBlocks: Int, requests: Int) {
+        guard let cloud else { return (1, 1) }
+        return cloud.protocolKind.usesSpeechChunks ? (1, 4) : (2, 2)
+    }
+}
+
 /// External operations of a media run. Checkpoints remain owned by the queue.
 public protocol MediaTranscriptionPipeline: Sendable {
+    func prewarm(_ settings: TranscriptionSettings) async
     func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio]
     func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
                         yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws
@@ -16,6 +24,8 @@ public protocol MediaTranscriptionPipeline: Sendable {
 }
 
 public extension MediaTranscriptionPipeline {
+    func prewarm(_ settings: TranscriptionSettings) async {}
+
     func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
                         yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
         try await yield(extract(item: item, progress: progress))
@@ -42,6 +52,12 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
         self.extractor = extractor
         self.modelStore = modelStore
         self.evidenceDirectory = evidenceDirectory
+    }
+
+    public func prewarm(_ settings: TranscriptionSettings) async {
+        guard settings.provider == .whisperKit else { return }
+        // Speculative only. The provider retries on demand and records any failure with evidence.
+        try? await modelStore.load(modelID: settings.modelID)
     }
 
     public func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
