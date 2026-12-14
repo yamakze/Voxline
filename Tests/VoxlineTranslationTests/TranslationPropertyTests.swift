@@ -24,8 +24,7 @@ struct TranslationPropertyTests {
             let cueCount = rng.int(in: 2...25)
             var cues: [SubtitleCue] = []
             for i in 0..<cueCount {
-                // Deliberately include long context lines so naive context inclusion would exceed 12,000 bytes.
-                let repeats = rng.int(in: 1...35)
+                    let repeats = rng.int(in: 1...35)
                 let text = String(repeating: "Sentence \(i) context block. ", count: repeats)
                 cues.append(try SubtitleCue(
                     id: UUID(),
@@ -45,15 +44,11 @@ struct TranslationPropertyTests {
             let inputs = chosenIndices.prefix(subsetSize).map { TranslationBatchInput(cues[$0]) }
             let request = try SubtitleTranslationRequest(inputs: inputs, cues: cues)
 
-            // Check whether minimal payload (with no context) fits within 12,000 bytes.
-            let minimalPayload = try JSONEncoder().encode(["subtitles": inputs.map { ["id": $0.cueID.uuidString, "text": $0.sourceText] }])
-            if minimalPayload.count + 128 <= SubtitleTranslationBatchPlanner.maximumPayloadBytes {
-                let payload = try request.payload(targetLanguage: "zh-Hans")
-                #expect(payload.count <= SubtitleTranslationBatchPlanner.maximumPayloadBytes,
-                        "Trial \(trial): payload \(payload.count) exceeded \(SubtitleTranslationBatchPlanner.maximumPayloadBytes)")
-                let json = String(decoding: payload, as: UTF8.self)
-                #expect(json.contains(inputs[0].cueID.uuidString))
-            }
+            let payload = try request.payload(targetLanguage: "zh-Hans")
+            #expect(payload.count <= SubtitleTranslationBatchPlanner.maximumPayloadBytes, "Trial \(trial)")
+            let body = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+            let subtitles = try #require(body["subtitles"] as? [[String: String]])
+            #expect(subtitles.map { $0["id"] } == inputs.map { $0.cueID.uuidString })
         }
     }
 }

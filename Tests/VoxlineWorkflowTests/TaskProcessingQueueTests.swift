@@ -538,10 +538,23 @@ struct TaskProcessingQueueTests {
         try task.updateParameters(parameters)
         try library.save(task)
         let audio = ControlledPipeline(holdStartMilliseconds: 2000, cuesPerChunk: 4, streamBlocks: true)
-        let translation = ControlledTranslationPipeline(failCall: fail ? 1 : nil)
+        let translation = ControlledTranslationPipeline(failCall: fail ? 1 : nil, holdFirstCall: true)
         let queue = TaskProcessingQueue(library: library, pipeline: audio, translationPipeline: translation)
         try queue.start(taskID: task.id)
-        await audio.waitForHeldDecode()
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while ContinuousClock.now < deadline {
+            if await audio.isHoldingDecode, await translation.isHoldingRequest { break }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        guard await audio.isHoldingDecode, await translation.isHoldingRequest else {
+            Issue.record("Prefix translation and the next decode never overlapped")
+            try queue.cancel()
+            await audio.releaseDecode()
+            await translation.releaseRequest()
+            await queue.waitUntilIdle()
+            return
+        }
+        await translation.releaseRequest()
         for _ in 0..<100 {
             if let item = library.task(for: task.id)?.items.first,
                item.checkpoint?.translationBatches.first?.isCompleted == true || item.status.isRetryable { break }
@@ -1103,6 +1116,8 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
         } else { try await yield(audio) }
     }
 
+    var isHoldingDecode: Bool { held != nil }
+
     func waitForHeldDecode() async {
         if held != nil { return }
         await withCheckedContinuation { observer = $0 }
@@ -1178,6 +1193,8 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
         supportsConcurrentRequests = concurrent
         self.failCall = failCall; holdFirst = holdFirstCall; self.errors = errors
     }
+    var isHoldingRequest: Bool { held != nil }
+
     func waitForRequest() async {
         if held != nil { return }
         await withCheckedContinuation { observer = $0 }
@@ -1187,12 +1204,13 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
         settingsUsed.append(settings)
         contextAfter = request.contextAfter.map(\.id)
         requests.append(request.inputs.map(\.cueID))
+        let call = requests.count
         if holdFirst {
             holdFirst = false
             await withCheckedContinuation { held = $0; observer?.resume(); observer = nil }
         }
-        if let error = errors[requests.count] { throw error }
-        if failCall == requests.count { throw SubtitleTranslationError.httpFailure(400) }
+        if let error = errors[call] { throw error }
+        if failCall == call { throw SubtitleTranslationError.httpFailure(400) }
         return request.inputs.map { .init(cueID: $0.cueID, text: "Test-only translation") }
     }
 }

@@ -95,6 +95,21 @@ struct SubtitleTranslationTests {
         }
     }
 
+    @Test func payloadDropsContextAtTheExactByteLimit() throws {
+        let sample = try cues(count: 1, text: "x")
+        let base = try SubtitleTranslationRequest(inputs: sample.map(TranslationBatchInput.init), cues: sample)
+        let size = try base.payload(targetLanguage: "zh").count
+        let text = String(repeating: "x", count: 12_000 - size + 1)
+        let lines = try cues(count: 3, text: text)
+        let request = try SubtitleTranslationRequest(inputs: [TranslationBatchInput(lines[1])], cues: lines)
+        let payload = try request.payload(targetLanguage: "zh")
+        #expect(payload.count == 12_000)
+        let body = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
+        #expect((body["contextBefore"] as? [Any])?.isEmpty == true)
+        #expect((body["contextAfter"] as? [Any])?.isEmpty == true)
+        #expect((body["subtitles"] as? [[String: String]])?.first?["text"] == text)
+    }
+
     @Test func configurableCountRespectsCapacityAndRejectsInvalidOrOversizedClientInput() async throws {
         let cues = try cues(count: 65)
         for (limit, counts) in [(1, Array(repeating: 1, count: 65)), (7, Array(repeating: 7, count: 9) + [2]), (50, [50, 15])] {
@@ -116,8 +131,12 @@ struct SubtitleTranslationTests {
             Issue.record("Oversized input must fail before sending HTTP")
             throw URLError(.badURL)
         } }
-        await #expect(throws: SubtitleTranslationError.requestTooLarge) {
-            try await OpenAICompatibleTranslationClient(session: connection).translate(settings: settings, apiKey: "test-only", request: input)
+        let oversized = try self.cues(count: 1, text: String(repeating: "中", count: 4_000))
+        let single = try SubtitleTranslationRequest(inputs: oversized.map(TranslationBatchInput.init), cues: oversized)
+        for request in [input, single] {
+            await #expect(throws: SubtitleTranslationError.requestTooLarge) {
+                try await OpenAICompatibleTranslationClient(session: connection).translate(settings: settings, apiKey: "test-only", request: request)
+            }
         }
     }
 
