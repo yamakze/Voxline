@@ -20,7 +20,7 @@ public protocol CloudOriginalMediaResolver: Sendable {
 
 /// Device-local access records associate media with files on this device.
 public actor LocalMediaStore {
-    package static let directoryPath = "Voxline/MediaAssociations"
+    public static let directoryPath = "Voxline/MediaAssociations"
     public static let shared = LocalMediaStore()
     private let directory: URL?
     private var cloudResolver: (any CloudOriginalMediaResolver)?
@@ -108,7 +108,7 @@ public actor LocalMediaStore {
             .appendingPathComponent(Self.directoryPath, isDirectory: true)
     }
 
-    package static func recordPrefix(_ mediaID: UUID) -> String { mediaID.uuidString + "-" }
+    public static func recordPrefix(_ mediaID: UUID) -> String { mediaID.uuidString + "-" }
 
     private func scopedRecordURL(mediaID: UUID, identity: MediaIdentity) throws -> URL {
         try baseDirectory()
