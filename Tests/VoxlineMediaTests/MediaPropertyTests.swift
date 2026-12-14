@@ -127,81 +127,9 @@ struct MediaPropertyTests {
         }
     }
 
-    @Test func audioExtractorGapAlignmentMaintainsCacheMonotonicityAcross500RandomStreams() {
+    @Test func subMillisecondGapBridgesOnlyWhenRoundingWouldOverlap() {
         // Explicit counterexample from review: previous chunk ended at frame 1001, next packet starts at 1004.
         #expect(AudioExtractor.resolveGap(expectedFrame: 1001, packetStart: 1004, hasOpenChunk: true) == .bridgeSilence(3))
         #expect(AudioExtractor.resolveGap(expectedFrame: 1001, packetStart: 1008, hasOpenChunk: true) == .splitChunk)
-
-        var state: UInt64 = 0xA0D1_0001
-        func nextInt(_ range: ClosedRange<Int64>) -> Int64 {
-            state ^= state >> 12; state ^= state << 25; state ^= state >> 27
-            let v = state &* 2_685_821_657_736_338_717
-            return range.lowerBound + Int64(v % UInt64(range.upperBound - range.lowerBound + 1))
-        }
-
-        let maxChunkFrames: Int64 = 120 * 16_000
-        for _ in 0..<500 {
-            var chunks: [(start: Int64, count: Int64)] = []
-            var chunkStart: Int64 = 0
-            var chunkFrames: Int64 = 0
-            var hasOpen = false
-            var expectedFrame: Int64?
-            var cursor: Int64 = nextInt(0...31)
-
-            func finish() {
-                guard hasOpen, chunkFrames > 0 else { return }
-                chunks.append((chunkStart, chunkFrames))
-                chunkFrames = 0
-                hasOpen = false
-            }
-
-            let packetCount = Int(nextInt(5...40))
-            for _ in 0..<packetCount {
-                let gapKind = nextInt(0...5)
-                let gap: Int64 = switch gapKind {
-                case 0, 1: 0
-                case 2, 3: nextInt(2...15) // sub-millisecond jitter
-                case 4: nextInt(16...200)
-                default: nextInt(201...4000)
-                }
-                let packetStart = (expectedFrame ?? cursor) + gap
-                let playable = nextInt(1...4096)
-
-                if let expected = expectedFrame, packetStart > expected + 1 {
-                    switch AudioExtractor.resolveGap(expectedFrame: expected, packetStart: packetStart, hasOpenChunk: hasOpen) {
-                    case .bridgeSilence(let silence):
-                        chunkFrames += Int64(silence)
-                    case .splitChunk:
-                        finish()
-                    }
-                }
-                var offset: Int64 = 0
-                while offset < playable {
-                    if !hasOpen {
-                        let rawStart = packetStart + offset
-                        let lead = rawStart % 16
-                        chunkStart = rawStart - lead
-                        chunkFrames = lead
-                        hasOpen = true
-                    }
-                    let count = min(playable - offset, maxChunkFrames - chunkFrames)
-                    offset += count
-                    chunkFrames += count
-                    if chunkFrames == maxChunkFrames { finish() }
-                }
-                expectedFrame = packetStart + playable
-                cursor = packetStart + playable
-            }
-            finish()
-
-            // Verify AudioExtractor's exact cache invariant holds for every chunk.
-            var previousEnd: Int64 = 0
-            for chunk in chunks {
-                #expect(chunk.start % 16 == 0)
-                #expect(chunk.start >= previousEnd)
-                #expect(chunk.count > 0 && chunk.count <= maxChunkFrames)
-                previousEnd = chunk.start + chunk.count
-            }
-        }
     }
 }

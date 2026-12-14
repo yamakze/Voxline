@@ -123,7 +123,7 @@ struct AudioExtractionTests {
             let tracks = try await audioAsset.loadTracks(withMediaType: .audio)
             let source = try #require(tracks.first)
             let target = try #require(composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid))
-            for start in [2.25, 4.5] {
+            for start in [2.25, 4.5, 33.25, 153.25, 243.25] {
                 try target.insertTimeRange(CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 16000)),
                                            of: source, at: CMTime(seconds: start, preferredTimescale: 16000))
             }
@@ -134,20 +134,28 @@ struct AudioExtractionTests {
         let inspection = try await MediaInspector.shared.inspect(url)
         let track = try #require(inspection.audioTracks.last)
         let identity = try inspection.identity(audioTrackID: track.id)
-        let audio = try await AudioExtractor(directory: directory.appendingPathComponent("cache"))
-            .extract(mediaURL: url, mediaID: UUID(), identity: identity)
-        #expect(audio.chunks.map(\.sourceStartMilliseconds) == [2250])
-        #expect(audio.chunks.map(\.durationMilliseconds) == [3250])
-        let file = try AVAudioFile(forReading: try #require(audio.chunks.first).localURL)
-        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 100))
-        try file.read(into: buffer)
-        #expect(abs(try #require(buffer.floatChannelData?[0][0]) - 0.25) < 0.001)
-        file.framePosition = 18_000 // Inside the 1.25-second source gap.
-        try file.read(into: buffer)
-        #expect(abs(try #require(buffer.floatChannelData?[0][0])) < 0.001)
-        file.framePosition = 37_000 // After the source resumes at 4.5 seconds.
-        try file.read(into: buffer)
-        #expect(abs(try #require(buffer.floatChannelData?[0][0]) - 0.25) < 0.001)
+        let id = UUID()
+        let cache = directory.appendingPathComponent("cache")
+        let audio = try await AudioExtractor(directory: cache).extract(mediaURL: url, mediaID: id, identity: identity, onChunk: { _ in })
+        #expect(!audio.reusedCache)
+        let cached = try await AudioExtractor(directory: cache).extract(mediaURL: url, mediaID: id, identity: identity, onChunk: { _ in })
+        #expect(cached.reusedCache)
+        #expect(cached.chunks.map(\.localURL) == audio.chunks.map(\.localURL))
+        #expect(cached.chunks.map(\.sourceStartMilliseconds) == [2250, 32_250, 152_250])
+        #expect(cached.chunks.map(\.durationMilliseconds) == [30_000, 120_000, 92_000])
+        for chunk in cached.chunks {
+            let file = try AVAudioFile(forReading: chunk.localURL)
+            #expect(file.length == chunk.durationMilliseconds * 16)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 100))
+            // Check both sides of every streaming boundary, including silence and resumed signal.
+            for offset in [0, 500, 1125, 2250, chunk.durationMilliseconds - 250] {
+                file.framePosition = offset * 16
+                try file.read(into: buffer)
+                let ms = chunk.sourceStartMilliseconds + offset
+                let audible = [2250, 4500, 33_250, 153_250, 243_250].contains { ms >= $0 && ms < $0 + 1000 }
+                #expect(abs(try #require(buffer.floatChannelData?[0][0]) - (audible ? 0.25 : 0)) < 0.001)
+            }
+        }
     }
 
     @Test(arguments: ["m4a", "mp3", "wav"])

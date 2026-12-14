@@ -4,6 +4,29 @@ import Testing
 @testable import VoxlineMedia
 @testable import VoxlineWorkflow
 
+/// Hold the real coordinated write before its accessor can replace the destination.
+private final class WriteBarrier: NSObject, NSFilePresenter, Sendable {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue = OperationQueue()
+    let entered = DispatchSemaphore(value: 0)
+    let proceed = DispatchSemaphore(value: 0)
+
+    init(_ url: URL) { presentedItemURL = url }
+
+    func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+        entered.signal()
+        if proceed.wait(timeout: .now() + 15) == .timedOut { Issue.record("Timed out waiting for coordinated write") }
+        writer(nil)
+    }
+
+    func waitForWriter() async throws {
+        let arrived = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(returning: self.entered.wait(timeout: .now() + 5) == .success) }
+        }
+        try #require(arrived)
+    }
+}
+
 private struct SyncRNG {
     private var state: UInt64
     init(seed: UInt64) { state = seed }
@@ -55,21 +78,27 @@ struct SyncPropertyTests {
         var task = ProcessingTask(title: "v0")
         let url = sharedDir.appendingPathComponent(task.id.uuidString).appendingPathExtension("voxline")
 
-        // Interleave rapid local checkpoint saves with concurrent async publishes.
-        for version in 1...15 {
-            task.title = "v\(version)"
-            let data = try TaskDocumentCodec.encode(task)
-            try docs.saveCheckpoint(data, to: url)
-            async let pubA: Void = docs.publishCheckpointAsync(at: url)
-            if version % 2 == 0 {
-                task.title = "v\(version)-concurrent"
-                try docs.saveCheckpoint(try TaskDocumentCodec.encode(task), to: url)
-            }
-            try await pubA
-        }
-
-        // Flush any trailing pending edit.
-        try await docs.publishCheckpointAsync(at: url)
+        let first = try TaskDocumentCodec.encode(task)
+        try docs.saveCheckpoint(first, to: url)
+        let barrier = WriteBarrier(url)
+        NSFileCoordinator.addFilePresenter(barrier)
+        defer { barrier.proceed.signal(); NSFileCoordinator.removeFilePresenter(barrier) }
+        let publish = Task { try await docs.publishCheckpointAsync(at: url) }
+        try await barrier.waitForWriter()
+        task.title = "Edited while publishing"
+        let newer = try TaskDocumentCodec.encode(task)
+        try docs.saveCheckpoint(newer, to: url)
+        barrier.proceed.signal()
+        try await barrier.waitForWriter()
+        let scope = try #require(FileManager.default.contentsOfDirectory(at: recoveryDir, includingPropertiesForKeys: nil).first)
+        let checkpoint = scope.appendingPathComponent(url.lastPathComponent + ".checkpoint")
+        #expect(try Data(contentsOf: url) == first)
+        #expect(docs.pendingURLs == [url.standardizedFileURL])
+        #expect(try Data(contentsOf: checkpoint.appendingPathComponent("baseline.voxline")) == first)
+        #expect(try Data(contentsOf: checkpoint.appendingPathComponent("latest.voxline")) == newer)
+        barrier.proceed.signal()
+        try await publish.value
+        #expect(!FileManager.default.fileExists(atPath: checkpoint.path))
         #expect(docs.pendingURLs.isEmpty)
         #expect(docs.publicationErrors.isEmpty)
         let persisted = try await docs.readTaskAsync(url, recordSnapshot: false)
@@ -167,7 +196,10 @@ struct SyncPropertyTests {
         let copyB = root.appendingPathComponent("b.mov")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture, to: copyA)
-        try FileManager.default.copyItem(at: fixture, to: copyB)
+        // Append a valid empty QuickTime atom so the second upload has a distinct fingerprint.
+        var second = try Data(contentsOf: fixture)
+        second.append(contentsOf: [0, 0, 0, 8, 102, 114, 101, 101])
+        try second.write(to: copyB)
 
         let inspector = MediaInspector()
         let inspA = try await inspector.inspect(copyA)
@@ -186,15 +218,28 @@ struct SyncPropertyTests {
         try await store.save(mediaID: itemA.id, identity: idA, url: copyA)
         try await store.save(mediaID: itemB.id, identity: idB, url: copyB)
 
-        // Rapidly enqueue upload A then upload B, then cancel and disable sync immediately.
+        let targetA = try coordinator.originalMediaURL(for: idA)
+        let targetB = try coordinator.originalMediaURL(for: idB)
+        try #require(targetA != targetB)
+        let barrier = WriteBarrier(targetA)
+        NSFileCoordinator.addFilePresenter(barrier)
+        defer { barrier.proceed.signal(); NSFileCoordinator.removeFilePresenter(barrier) }
         let taskA = ProcessingTask(title: "Task A", items: [itemA])
         let taskB = ProcessingTask(title: "Task B", items: [itemB])
         try library.save(taskA)
         try library.save(taskB)
+        try await barrier.waitForWriter()
+        let media = targetA.deletingLastPathComponent()
+        let staged = try FileManager.default.contentsOfDirectory(at: media, includingPropertiesForKeys: nil)
+        #expect(staged.count == 1 && staged[0].lastPathComponent.hasSuffix(".partial.mov"))
         coordinator.cancelOriginalMediaUpload()
+        barrier.proceed.signal()
         try await library.publishSharedCheckpointsAsync()
         try await coordinator.disableAsync()
 
+        #expect(!FileManager.default.fileExists(atPath: targetA.path))
+        #expect(!FileManager.default.fileExists(atPath: targetB.path))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: media.path).isEmpty)
         #expect(coordinator.isEnabled == false)
         #expect(coordinator.isCopyingOriginalMedia == false)
         #expect(coordinator.errorMessage == nil)
