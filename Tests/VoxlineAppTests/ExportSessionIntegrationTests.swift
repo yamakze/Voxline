@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 import VoxlineCore
@@ -6,6 +7,42 @@ import VoxlineMedia
 
 @Suite("Export session integration", .serialized) @MainActor
 struct ExportSessionIntegrationTests {
+    @Test func minimizedExportFinishesWithPlayableVideoAndSubtitleTrack() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov")
+        let store = LocalMediaStore(directory: directory)
+        let inspection = try await MediaInspector.shared.inspect(source)
+        let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.first).id)
+        let cue = try SubtitleCue(id: UUID(), startMilliseconds: 100, endMilliseconds: 600, sourceText: "Caption")
+        let item = TaskMediaItem(title: "Sample", kind: .video, source: .associated(identity), status: .completed, cues: [cue])
+        try await store.save(mediaID: item.id, identity: identity, url: source)
+
+        let shelf = VideoExportShelf()
+        let session = SubtitleEmbeddingSession(item: item, task: nil, mediaStore: store)
+        let file = try TemporaryExportFile(fileName: session.fileName)
+        session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
+        try #require(session.isExporting)
+        shelf.dismiss(.embedding(session))
+        while session.isExporting { await Task.yield() }
+        #expect(session.errorMessage == nil)
+        let retained = try #require(shelf.exports.first)
+        #expect(retained.session === session)
+        shelf.reopen(retained)
+        let asset = AVURLAsset(url: try #require(session.exportedURL))
+        #expect(try await asset.load(.isPlayable))
+        #expect(try await !asset.loadTracks(withMediaType: .video).isEmpty)
+        #expect(try await !asset.loadTracks(withMediaType: .subtitle).isEmpty)
+
+        let burnIn = SubtitleBurnInSession(item: item, mediaStore: store)
+        burnIn.refreshPreview()
+        while burnIn.isPreparing { await Task.yield() }
+        try #require(burnIn.plan != nil && burnIn.previewImage != nil)
+        burnIn.close()
+        #expect(burnIn.plan == nil && burnIn.previewImage == nil)
+    }
+
     @Test func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {
         let shelf = VideoExportShelf()
         let item = TaskMediaItem(title: "Missing source", kind: .video, source: .unassociated)
@@ -18,7 +55,7 @@ struct ExportSessionIntegrationTests {
         #expect(shelf.exports.count == 1)
         let retained = try #require(shelf.exports.first)
         #expect(retained.session === session)
-        #expect(retained.session.errorMessage != nil)
+        #expect(retained.session.errorMessage == SubtitleEmbeddingError.missingMedia.localizedDescription)
         shelf.reopen(retained)
         #expect(shelf.exports.isEmpty)
     }
@@ -42,9 +79,6 @@ struct ExportSessionIntegrationTests {
         translatedSession.options.codec = .hevc
         #expect(translatedSession.exportedURL == nil)
         #expect(translatedSession.errorMessage == nil)
-
-        translatedSession.close()
-        #expect(translatedSession.plan == nil)
 
         let untranslatedCue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 1000, sourceText: "Only source")
         let sourceItem = TaskMediaItem(title: "Clip", kind: .video, source: .unassociated, cues: [untranslatedCue])

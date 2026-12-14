@@ -7,6 +7,7 @@ import VoxlineMedia
 @Observable @MainActor
 final class SubtitleEmbeddingSession: VideoExportSession {
     let item: TaskMediaItem
+    private let mediaStore: LocalMediaStore
     let missingTranslationCount: Int
     private let parameters: TaskParameters?
     var selectedKind: SRTOutputKind
@@ -18,8 +19,9 @@ final class SubtitleEmbeddingSession: VideoExportSession {
     private(set) var progress: Double = 0
     @ObservationIgnored private var exportTask: Task<Void, Never>?
 
-    init(item: TaskMediaItem, task: ProcessingTask?) {
+    init(item: TaskMediaItem, task: ProcessingTask?, mediaStore: LocalMediaStore = .shared) {
         self.item = item
+        self.mediaStore = mediaStore
         missingTranslationCount = item.cues.reduce(0) { $0 + ($1.hasTranslation ? 0 : 1) }
         parameters = task?.parameters
         selectedKind = missingTranslationCount == 0 ? .bilingual : .source
@@ -54,7 +56,7 @@ final class SubtitleEmbeddingSession: VideoExportSession {
             }
             do {
                 try await SubtitleEmbeddingExporter.export(item: item, kind: kind, to: destination,
-                    languageTag: tag, allowOverwrite: allowOverwrite, progress: { self.progress = $0 })
+                    languageTag: tag, allowOverwrite: allowOverwrite, mediaStore: mediaStore, progress: { self.progress = $0 })
                 try Task.checkCancellation()
                 temporaryExport = temporaryFile
                 exportedURL = destination

@@ -8,14 +8,13 @@ import VoxlineMedia
 @Observable @MainActor
 final class SubtitleBurnInSession: VideoExportSession {
     let item: TaskMediaItem
+    private let mediaStore: LocalMediaStore
     let previewOptions: BurnInPreviewOptions
     var options: BurnInOptions {
         didSet {
             guard options != oldValue else { return }
             if options.kind != oldValue.kind || options.fontSize != oldValue.fontSize {
-                plan?.releaseAccess()
-                plan = nil
-                previewImage = nil
+                discardPreview()
             }
             exportedURL = nil
             temporaryExport = nil
@@ -39,8 +38,9 @@ final class SubtitleBurnInSession: VideoExportSession {
     private(set) var progress: Double = 0
     @ObservationIgnored private var operation: Task<Void, Never>?
 
-    init(item: TaskMediaItem) {
+    init(item: TaskMediaItem, mediaStore: LocalMediaStore = .shared) {
         self.item = item
+        self.mediaStore = mediaStore
         previewOptions = BurnInPreviewOptions(cues: item.cues)
         var options = BurnInOptions()
         options.kind = item.cues.allSatisfy(\.hasTranslation) ? .bilingual : .source
@@ -50,7 +50,17 @@ final class SubtitleBurnInSession: VideoExportSession {
     }
 
     func cancel() { operation?.cancel() }
-    func close() { operation?.cancel(); plan?.releaseAccess(); temporaryExport = nil }
+    func close() {
+        operation?.cancel()
+        discardPreview()
+        temporaryExport = nil
+    }
+
+    private func discardPreview() {
+        plan?.releaseAccess()
+        plan = nil
+        previewImage = nil
+    }
 
     func refreshPreview() {
         operation?.cancel()
@@ -61,9 +71,15 @@ final class SubtitleBurnInSession: VideoExportSession {
         operation = Task { @MainActor in
             defer { isPreparing = false; operation = nil }
             do {
-                if plan == nil { plan = try await SubtitleBurnInExporter.composition(for: item, options: options) }
+                if plan == nil {
+                    let composed = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: mediaStore)
+                    if Task.isCancelled { composed.releaseAccess(); return }
+                    plan = composed
+                }
                 guard let plan else { throw BurnInError.invalidGeometry }
-                previewImage = try await plan.preview(atMilliseconds: previewTime, maximumSize: CGSize(width: 1280, height: 720))
+                let image = try await plan.preview(atMilliseconds: previewTime, maximumSize: CGSize(width: 1280, height: 720))
+                try Task.checkCancellation()
+                previewImage = image
             } catch {
                 previewImage = nil
                 errorMessage = error is CancellationError ? String(localized: "预览已取消。", bundle: appLocalizationBundle) : error.localizedDescription
@@ -89,7 +105,7 @@ final class SubtitleBurnInSession: VideoExportSession {
                 operation = nil
             }
             do {
-                if plan == nil { plan = try await SubtitleBurnInExporter.composition(for: item, options: options) }
+                if plan == nil { plan = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: mediaStore) }
                 guard let plan else { throw BurnInError.invalidGeometry }
                 try await SubtitleBurnInExporter.export(plan, to: destination, codec: options.codec,
                     quality: options.quality, allowOverwrite: allowOverwrite) { self.progress = $0 }
