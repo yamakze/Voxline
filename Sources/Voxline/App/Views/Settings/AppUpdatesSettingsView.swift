@@ -130,6 +130,7 @@ private struct MacAppUpdatesSettingsView: View {
 #if os(iOS)
 private struct IOSAppUpdatesSettingsView: View {
     @State private var session = ReleaseUpdateSession()
+    @State private var copiedSourceURL = false
     @Environment(\.openURL) private var openURL
 
     var body: some View {
@@ -144,12 +145,40 @@ private struct IOSAppUpdatesSettingsView: View {
                 .padding(16).nativeControlSurface(cornerRadius: 14)
 
                 statusCard
+                sourceCard
             }
             .padding(.horizontal, 16).padding(.vertical, 20)
         }
         .task { await session.check() }
         .navigationTitle(L("检查更新"))
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var sourceCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(L("订阅更新源")).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
+            Text(L("添加 SideStore 或 AltStore 源后，可直接接收并一键覆盖安装新版本。"))
+                .font(.caption).foregroundStyle(.secondary)
+            HStack(spacing: 10) {
+                Button { openURL(ReleaseUpdateSession.sideStoreSubscribeURL) } label: {
+                    Label("SideStore", systemImage: "plus.app")
+                }
+                .buttonStyle(.borderedProminent).controlSize(.small)
+                Button { openURL(ReleaseUpdateSession.altStoreSubscribeURL) } label: {
+                    Label("AltStore", systemImage: "plus.app")
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+                Spacer()
+                Button {
+                    UIPasteboard.general.string = ReleaseUpdateSession.altStoreSourceURL.absoluteString
+                    copiedSourceURL = true
+                } label: {
+                    Label(copiedSourceURL ? L("已复制") : L("复制源地址"), systemImage: copiedSourceURL ? "checkmark" : "doc.on.doc")
+                }
+                .buttonStyle(.bordered).controlSize(.small)
+            }
+        }
+        .padding(16).nativeControlSurface(cornerRadius: 14)
     }
 
     @ViewBuilder

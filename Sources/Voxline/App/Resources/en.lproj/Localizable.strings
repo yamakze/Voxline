@@ -549,6 +549,10 @@
 "下载 IPA" = "Download IPA";
 "版本详情" = "Release Details";
 "前往 GitHub" = "View on GitHub";
+"订阅更新源" = "Update Source";
+"添加 SideStore 或 AltStore 源后，可直接接收并一键覆盖安装新版本。" = "Add the SideStore or AltStore source to receive and install new releases in place.";
+"复制源地址" = "Copy Source URL";
+"已复制" = "Copied";
 
 
 "原文字幕未就绪或未启用翻译。" = "Source subtitles are unavailable or translation is disabled.";

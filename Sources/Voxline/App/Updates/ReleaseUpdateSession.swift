@@ -45,6 +45,9 @@ final class ReleaseUpdateSession {
     private(set) var state: State = .idle
     let currentVersion: String?
     let releasesURL = URL(string: "https://github.com/yamakze/Voxline/releases/latest")!
+    static let altStoreSourceURL = URL(string: "https://raw.githubusercontent.com/yamakze/Voxline/master/altstore-source.json")!
+    static let sideStoreSubscribeURL = URL(string: "sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyamakze%2FVoxline%2Fmaster%2Faltstore-source.json")!
+    static let altStoreSubscribeURL = URL(string: "altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyamakze%2FVoxline%2Fmaster%2Faltstore-source.json")!
     private let session: URLSession
     private let endpoint: URL
     private var requestTask: Task<Void, Never>?

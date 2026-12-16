@@ -90,11 +90,16 @@ brew upgrade --cask yamakze/voxline/voxline
 
 ### iOS / iPadOS
 
-每次发版均附带未签名的 `ipa`。使用您偏好的侧载工具配合个人 Apple ID 签名安装：
+订阅官方 AltStore / SideStore 更新源，可在设备端接收更新并一键覆盖安装：
 
-- [AltStore](https://altstore.io) / [SideStore](https://sidestore.io)
-- [Sideloadly](https://sideloadly.io)
-- Xcode
+```text
+https://raw.githubusercontent.com/yamakze/Voxline/master/altstore-source.json
+```
+
+- [添加到 SideStore](sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyamakze%2FVoxline%2Fmaster%2Faltstore-source.json)
+- [添加到 AltStore](altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyamakze%2FVoxline%2Fmaster%2Faltstore-source.json)
+
+每次发版也附带未签名 `ipa`，支持使用 [Sideloadly](https://sideloadly.io) 或 Xcode 手动签名安装。升级时保持同一 Apple ID 可保留本地任务与已下载模型。
 
 ## 构建与运行
 

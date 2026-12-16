@@ -89,11 +89,16 @@ Download from [Releases](https://github.com/yamakze/Voxline/releases/latest) and
 
 ### iOS / iPadOS
 
-Each release includes an unsigned `ipa`. Sideload with your preferred tool signed with your Apple ID:
+Subscribe to the official AltStore / SideStore source for automatic update alerts and in-place upgrades:
 
-- [AltStore](https://altstore.io) / [SideStore](https://sidestore.io)
-- [Sideloadly](https://sideloadly.io)
-- Xcode
+```text
+https://raw.githubusercontent.com/yamakze/Voxline/master/altstore-source.json
+```
+
+- [Add to SideStore](sidestore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyamakze%2FVoxline%2Fmaster%2Faltstore-source.json)
+- [Add to AltStore](altstore://source?url=https%3A%2F%2Fraw.githubusercontent.com%2Fyamakze%2FVoxline%2Fmaster%2Faltstore-source.json)
+
+Each release also includes an unsigned `ipa` for manual sideloading with [Sideloadly](https://sideloadly.io) or Xcode. Keep the same Apple ID when upgrading to preserve local tasks and models.
 
 ## Building
 
