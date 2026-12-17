@@ -58,7 +58,7 @@ struct TaskConfigurationSessionTests {
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("tasks"))
         let mediaStore = LocalMediaStore(directory: root.appendingPathComponent("associations"))
         let session = TaskConfigurationSession(task: task, mediaStore: mediaStore)
-        session.importMediaURLs([url, broken])
+        session.importMedia([url, broken].map { MediaImportSource(url: $0) })
         while session.isInspecting { try await Task.sleep(for: .milliseconds(10)) }
         let saved = try await session.commit(comparedTo: { task }) { try library.save($0) }
         let item = try #require(saved.items.first)

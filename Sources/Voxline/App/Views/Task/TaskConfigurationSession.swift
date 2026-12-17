@@ -79,7 +79,8 @@ final class TaskConfigurationSession {
         let id = UUID()
         let url: URL
         let kind: TaskMediaKind
-        var displayTitle: String?
+        let displayTitle: String?
+        let isManaged: Bool
         var inspection: MediaInspection?
         var trackID: Int32?
         var subtitle: SubtitleImportSelection?
@@ -88,7 +89,15 @@ final class TaskConfigurationSession {
 
     func cancelImport() { importTask?.cancel() }
 
+    func removeCandidate(_ candidate: ImportCandidate) {
+        guard !isSaving else { return }
+        candidates.removeAll { $0.id == candidate.id }
+        if candidate.isManaged { ManagedMediaStore.shared.discard([candidate.url]) }
+    }
+
     func releaseScopedResources() {
+        ManagedMediaStore.shared.discard(candidates.filter(\.isManaged).map(\.url))
+        candidates.removeAll()
         for url in scopedURLs { url.stopAccessingSecurityScopedResource() }
         scopedURLs.removeAll()
     }
@@ -140,6 +149,7 @@ final class TaskConfigurationSession {
                 discardingTranslations: Bool = false,
                 onCommit: (ProcessingTask) throws -> Void) async throws -> ProcessingTask {
         try Task.checkCancellation()
+        guard !isSaving, !isInspecting else { throw TaskConfigurationError.importInProgress }
         isSaving = true
         errorMessage = nil
         defer { isSaving = false }
@@ -198,7 +208,7 @@ final class TaskConfigurationSession {
         for candidate in candidates {
             try Task.checkCancellation()
             let title = candidate.displayTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedTitle = (title?.isEmpty == false ? title! : candidate.url.deletingPathExtension().lastPathComponent)
+            let resolvedTitle = title.flatMap { $0.isEmpty ? nil : $0 } ?? candidate.url.deletingPathExtension().lastPathComponent
             var item = TaskMediaItem(id: candidate.id, title: resolvedTitle,
                                      kind: candidate.kind, source: .localFile(fileName: candidate.url.lastPathComponent))
             if let failure = candidate.error {
@@ -229,12 +239,15 @@ final class TaskConfigurationSession {
         guard currentTask() == originalTask else { throw TaskValidationError.taskChanged }
         try updated.validate()
         try onCommit(updated)
+        let associated = Set(updated.items.filter { $0.media != nil }.map(\.id))
+        ManagedMediaStore.shared.discard(candidates.filter { $0.isManaged && !associated.contains($0.id) }.map(\.url))
+        candidates.removeAll()
         return updated
     }
 
-    func importMediaURLs(_ urls: [URL], titles: [URL: String] = [:],
-                         preloadedSubtitles: [URL: SubtitleImportSelection] = [:]) {
-        guard importTask == nil else {
+    func importMedia(_ sources: [MediaImportSource]) {
+        guard importTask == nil, !isSaving else {
+            ManagedMediaStore.shared.discard(sources.filter(\.isManaged).map(\.url))
             errorMessage = TaskConfigurationError.importInProgress.localizedDescription
             return
         }
@@ -244,18 +257,24 @@ final class TaskConfigurationSession {
 
             var seen = Set(candidates.map(\.url))
             let first = candidates.count
-            for url in urls where seen.insert(url).inserted {
+            for source in sources where seen.insert(source.url).inserted {
+                let url = source.url
+                if Task.isCancelled {
+                    if source.isManaged { ManagedMediaStore.shared.discard([url]) }
+                    continue
+                }
                 let access = url.startAccessingSecurityScopedResource()
                 if access { scopedURLs.append(url) }
 
                 let kind: TaskMediaKind
                 do { kind = try MediaInspector.kind(of: url) }
                 catch {
+                    if source.isManaged { ManagedMediaStore.shared.discard([url]) }
                     errorMessage = "\(url.lastPathComponent)：\(error.localizedDescription)"
                     continue
                 }
-                let candidate = ImportCandidate(url: url, kind: kind, displayTitle: titles[url],
-                                                subtitle: preloadedSubtitles[url])
+                let candidate = ImportCandidate(url: url, kind: kind, displayTitle: source.title,
+                                                isManaged: source.isManaged, subtitle: source.subtitle)
                 candidates.append(candidate)
             }
             let language = languageMode == .specified ? languageCode : nil

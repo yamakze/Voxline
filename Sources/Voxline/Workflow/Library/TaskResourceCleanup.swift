@@ -4,59 +4,23 @@ import VoxlineMedia
 
 /// Only device-owned records and derived data are addressed here; source and export URLs are never inputs.
 public struct TaskResourceCleanup: Sendable {
-    private let associations: URL
+    private let applicationSupport: URL
     private let audio: URL
     private let transcription: URL
-    private let managedMediaRoots: [URL]
 
     public init(applicationSupport: URL = .applicationSupportDirectory, caches: URL = .cachesDirectory) {
-        associations = applicationSupport.appendingPathComponent(LocalMediaStore.directoryPath, isDirectory: true)
+        self.applicationSupport = applicationSupport
         audio = caches.appendingPathComponent(AudioExtractor.directoryPath, isDirectory: true)
         transcription = caches.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath, isDirectory: true)
-        managedMediaRoots = [
-            applicationSupport.appendingPathComponent(RemoteMediaMaterializer.directoryPath, isDirectory: true),
-            applicationSupport.appendingPathComponent("Voxline/ImportedPhotos", isDirectory: true)
-        ]
     }
 
-    func removeResources(of task: ProcessingTask, retaining otherTasks: [ProcessingTask]) -> [String] {
-        let retainedIDs = Set(otherTasks.flatMap { $0.items.map(\.id) })
-        let removedItems = task.items.filter { !retainedIDs.contains($0.id) }
-        var failures: [String] = []
-        guard !removedItems.isEmpty else { return [] }
-        let associationFiles: [URL]
-        do { associationFiles = try FileManager.default.contentsOfDirectory(at: associations, includingPropertiesForKeys: nil) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { associationFiles = [] }
-        catch {
-            failures.append("\(associations.path)：\(error.localizedDescription)")
-            associationFiles = []
-        }
-        let retainedManagedDirs = Set(retainedIDs.flatMap { id -> [URL] in
-            let prefix = LocalMediaStore.recordPrefix(id)
-            let legacyName = "\(id.uuidString).json"
-            return associationFiles.compactMap { file in
-                guard file.pathExtension == "json",
-                      file.lastPathComponent == legacyName || file.lastPathComponent.hasPrefix(prefix) else { return nil }
-                return LocalMediaStore.managedContainerDirectory(inRecordFile: file, managedRoots: managedMediaRoots)
-            }
-        })
-        for item in removedItems {
-            let prefix = LocalMediaStore.recordPrefix(item.id)
-            let itemRecordFiles = associationFiles.filter {
-                $0.pathExtension == "json" && ($0.lastPathComponent == "\(item.id.uuidString).json" || $0.lastPathComponent.hasPrefix(prefix))
-            }
-            var targets = [
-                audio.appendingPathComponent(item.id.uuidString, isDirectory: true),
-                transcription.appendingPathComponent(item.id.uuidString, isDirectory: true),
-                associations.appendingPathComponent(item.id.uuidString).appendingPathExtension("json")
-            ]
-            for file in itemRecordFiles {
-                if let managedDir = LocalMediaStore.managedContainerDirectory(inRecordFile: file, managedRoots: managedMediaRoots),
-                   !retainedManagedDirs.contains(managedDir) {
-                    targets.append(managedDir)
-                }
-            }
-            targets.append(contentsOf: itemRecordFiles)
+    func removeResources(ids: Set<UUID>, retaining otherTasks: [ProcessingTask]) -> [String] {
+        let retained = otherTasks.flatMap(\.items).filter { ids.contains($0.id) }
+        let removable = ids.subtracting(retained.filter { $0.media == nil }.map(\.id))
+        guard !removable.isEmpty else { return [] }
+        var failures = LocalMediaStore.removeAssociations(ids: removable, applicationSupport: applicationSupport, retaining: retained)
+        for id in ids.subtracting(retained.map(\.id)) {
+            let targets = [audio, transcription].map { $0.appendingPathComponent(id.uuidString, isDirectory: true) }
             for target in targets {
                 do { try FileManager.default.removeItem(at: target) }
                 catch let error as CocoaError where error.code == .fileNoSuchFile { continue }

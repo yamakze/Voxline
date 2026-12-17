@@ -1,43 +1,73 @@
 import AVFoundation
 import Foundation
-import os
 import VoxlineCore
+
+public struct MediaImportSource: Sendable {
+    public let url: URL
+    public let title: String?
+    public let subtitle: SubtitleImportSelection?
+    public let isManaged: Bool
+
+    public init(url: URL, managed: Bool = false, title: String? = nil, subtitle: SubtitleImportSelection? = nil) {
+        self.url = url
+        self.isManaged = managed
+        self.title = title
+        self.subtitle = subtitle
+    }
+}
 
 /// Downloads resolved remote streams and subtitles into app-managed local files so the rest of the
 /// Voxline pipeline inspects, transcribes, plays back, and exports them identically to local media.
 public actor RemoteMediaMaterializer {
-    public static let directoryPath = "Voxline/ImportedMedia"
     public static let shared = RemoteMediaMaterializer()
 
-    private let baseDirectoryOverride: URL?
+    private let storage: ManagedMediaStore
     private let httpClient: any ResolverHTTPClient
 
-    public init(directory: URL? = nil, httpClient: any ResolverHTTPClient = URLSessionResolverHTTPClient()) {
-        self.baseDirectoryOverride = directory
+    public init(storage: ManagedMediaStore = .shared, httpClient: any ResolverHTTPClient = URLSessionResolverHTTPClient()) {
+        self.storage = storage
         self.httpClient = httpClient
     }
 
-    public func download(stream: ResolvedMediaStream, suggestedTitle: String,
+    public typealias Selection = (title: String, stream: ResolvedMediaStream, subtitle: ResolvedMediaSubtitle?)
+
+    public func materialize(_ selections: [Selection], progress: @escaping @Sendable (Int, Double?) -> Void) async throws -> [MediaImportSource] {
+        var files = [URL]()
+        do {
+            var sources = [MediaImportSource]()
+            for (index, selection) in selections.enumerated() {
+                try Task.checkCancellation()
+                progress(index, nil)
+                let url = try await download(stream: selection.stream, suggestedTitle: selection.title) { progress(index, $0) }
+                files.append(url)
+                var subtitle: SubtitleImportSelection?
+                if let selected = selection.subtitle { subtitle = try await downloadSubtitle(selected) }
+                sources.append(.init(url: url, managed: true, title: selection.title, subtitle: subtitle))
+            }
+            try Task.checkCancellation()
+            return sources
+        } catch {
+            storage.discard(files)
+            throw error
+        }
+    }
+
+    private func download(stream: ResolvedMediaStream, suggestedTitle: String,
                          onProgress: @escaping @Sendable (Double?) -> Void = { _ in }) async throws -> URL {
         guard let scheme = stream.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
-        let container = try makeContainerDirectory()
+        let container = try storage.createContainer()
         let baseName = Self.sanitizedFilename(suggestedTitle)
-        if stream.format == .hls {
-            do {
-                return try await exportHLS(stream: stream, baseName: baseName, container: container, onProgress: onProgress)
-            } catch {
-                try? FileManager.default.removeItem(at: container)
-                throw error
-            }
-        }
-        let destination = container.appendingPathComponent("\(baseName).\(stream.format.fileExtension)")
         do {
+            if stream.format == .hls {
+                return try await exportHLS(stream: stream, baseName: baseName, container: container, onProgress: onProgress)
+            }
+            let destination = container.appendingPathComponent("\(baseName).\(stream.format.fileExtension)")
             try await downloadDirectFile(stream: stream, to: destination, onProgress: onProgress)
             return destination
         } catch {
-            try? FileManager.default.removeItem(at: container)
+            try FileManager.default.removeItem(at: container)
             throw error
         }
     }
@@ -54,15 +84,6 @@ public actor RemoteMediaMaterializer {
         return SubtitleImportSelection(entries: entries, origin: .file(name: name))
     }
 
-    public nonisolated static func cleanup(_ urls: some Sequence<URL>) {
-        for url in urls {
-            let parent = url.deletingLastPathComponent()
-            guard parent.deletingLastPathComponent().lastPathComponent == "ImportedMedia"
-                    || parent.deletingLastPathComponent().lastPathComponent == "ImportedPhotos" else { continue }
-            try? FileManager.default.removeItem(at: parent)
-        }
-    }
-
     public nonisolated static func sanitizedFilename(_ raw: String) -> String {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         let stripped = trimmed.replacingOccurrences(of: #"[/\\:*?"<>|\r\n\t]+"#, with: " ", options: .regularExpression)
@@ -72,20 +93,6 @@ public actor RemoteMediaMaterializer {
         return bounded.isEmpty ? "media" : bounded
     }
 
-    private func makeContainerDirectory() throws -> URL {
-        let root: URL
-        if let baseDirectoryOverride {
-            root = baseDirectoryOverride
-        } else {
-            root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                               appropriateFor: nil, create: true)
-                .appendingPathComponent(Self.directoryPath, isDirectory: true)
-        }
-        let container = root.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
-        return container
-    }
-
     private func downloadDirectFile(stream: ResolvedMediaStream, to destination: URL,
                                     onProgress: @escaping @Sendable (Double?) -> Void) async throws {
         var request = URLRequest(url: stream.url)
@@ -93,20 +100,20 @@ public actor RemoteMediaMaterializer {
         for (key, value) in stream.headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        let delegate = DownloadDelegate(destination: destination, onProgress: onProgress)
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = 60
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
-        let task = session.downloadTask(with: request)
-
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                delegate.setContinuation(continuation)
-                task.resume()
-            }
-        } onCancel: {
-            task.cancel()
+        do {
+            let (file, response) = try await session.download(for: request, delegate: DownloadDelegate(onProgress))
+            defer { if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) } }
+            try Task.checkCancellation()
+            guard let http = response as? HTTPURLResponse else { throw MediaResolverError.downloadFailed("Non-HTTP response") }
+            guard (200..<300).contains(http.statusCode) else { throw MediaResolverError.downloadFailed("HTTP \(http.statusCode)") }
+            try FileManager.default.moveItem(at: file, to: destination)
+            onProgress(1)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         }
     }
 
@@ -161,35 +168,12 @@ public actor RemoteMediaMaterializer {
         }
     }
 
-    private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-        private let destination: URL
-        private let onProgress: @Sendable (Double?) -> Void
-        private struct State {
-            var continuation: CheckedContinuation<Void, any Error>?
-            var moveError: Error?
-            var finished = false
-        }
-        private let lock = OSAllocatedUnfairLock(initialState: State())
+    private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
+        let onProgress: @Sendable (Double?) -> Void
+        init(_ progress: @escaping @Sendable (Double?) -> Void) { onProgress = progress }
 
-        init(destination: URL, onProgress: @escaping @Sendable (Double?) -> Void) {
-            self.destination = destination
-            self.onProgress = onProgress
-        }
-
-        func setContinuation(_ continuation: CheckedContinuation<Void, any Error>) {
-            lock.withLock { $0.continuation = continuation }
-        }
-
-        private func finish(_ result: Result<Void, any Error>) {
-            let continuation = lock.withLock { state -> CheckedContinuation<Void, any Error>? in
-                guard !state.finished else { return nil }
-                state.finished = true
-                let cont = state.continuation
-                state.continuation = nil
-                return cont
-            }
-            continuation?.resume(with: result)
-        }
+        // The async URLSession API transfers the downloaded file to its caller.
+        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
 
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                         didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
@@ -198,39 +182,6 @@ public actor RemoteMediaMaterializer {
                 onProgress(min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))))
             } else {
                 onProgress(nil)
-            }
-        }
-
-        func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                        didFinishDownloadingTo location: URL) {
-            if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-                lock.withLock { $0.moveError = MediaResolverError.downloadFailed("HTTP \(http.statusCode)") }
-                return
-            }
-            do {
-                if FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
-                }
-                try FileManager.default.moveItem(at: location, to: destination)
-            } catch {
-                lock.withLock { $0.moveError = MediaResolverError.downloadFailed(error.localizedDescription) }
-            }
-        }
-
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
-            if let error {
-                if (error as NSError).code == NSURLErrorCancelled {
-                    finish(.failure(CancellationError()))
-                } else {
-                    finish(.failure(MediaResolverError.downloadFailed(error.localizedDescription)))
-                }
-                return
-            }
-            if let moveError = lock.withLock({ $0.moveError }) {
-                finish(.failure(moveError))
-            } else {
-                onProgress(1.0)
-                finish(.success(()))
             }
         }
     }

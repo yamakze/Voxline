@@ -224,18 +224,15 @@ public struct MediaRelinkSheet: View {
                 let candidate = try await MediaInspector.shared.confirm(inspection, audioTrackID: trackID)
                 let sameContent = original.media.map { candidate.matchesContent(of: $0) } ?? false
                 let needsStatusReset: Bool = if case .failed = original.status { true } else { false }
-                if sameContent && !needsStatusReset {
-                    try await LocalMediaStore.shared.save(mediaID: original.id, identity: original.media ?? candidate, url: inspection.url)
-                    try onCommit(original, original)
-                    dismiss()
-                    return
-                }
                 var updated = original
-                try updated.associateMedia(candidate)
-                if needsStatusReset { updated.status = .pending }
-                // Persist the identity-scoped bookmark before committing the task so bookmark failures never leave stale snapshots.
-                try await LocalMediaStore.shared.save(mediaID: original.id, identity: candidate, url: inspection.url)
-                try onCommit(updated, original)
+                if !sameContent || needsStatusReset {
+                    try updated.associateMedia(candidate)
+                    if needsStatusReset { updated.status = .pending }
+                }
+                try await LocalMediaStore.shared.relink(mediaID: original.id, identity: updated.media ?? candidate,
+                                                        url: inspection.url) { [updated] in
+                    try onCommit(updated, original)
+                }
                 dismiss()
             } catch {
                 errorMessage = error.localizedDescription

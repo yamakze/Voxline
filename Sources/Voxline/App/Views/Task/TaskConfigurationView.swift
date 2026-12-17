@@ -19,7 +19,6 @@ public struct TaskConfigurationView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var showMediaImporter = false
     @State private var showURLImporter = false
-    @State private var uncommittedManagedURLs: Set<URL> = []
     @State private var confirmTranslationReplacement = false
     @State private var showModelManager = false
     @State private var showTranslationSettings = false
@@ -85,6 +84,7 @@ public struct TaskConfigurationView: View {
                 }
                 #endif
             }
+            .disabled(session.isSaving)
         } footerLeading: {
             #if os(macOS)
             if let blockReason = session.preflightBlockReason {
@@ -122,13 +122,7 @@ public struct TaskConfigurationView: View {
         }
         .sheet(isPresented: $showURLImporter) {
             MediaURLImportSheet { imported in
-                let urls = imported.map(\.url)
-                let titles = Dictionary(uniqueKeysWithValues: imported.map { ($0.url, $0.title) })
-                let subtitles = Dictionary(uniqueKeysWithValues: imported.compactMap { item in
-                    item.subtitle.map { (item.url, $0) }
-                })
-                uncommittedManagedURLs.formUnion(urls)
-                session.importMediaURLs(urls, titles: titles, preloadedSubtitles: subtitles)
+                session.importMedia(imported)
             }
         }
         .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: [
@@ -136,7 +130,7 @@ public struct TaskConfigurationView: View {
         ], allowsMultipleSelection: true) { result in
             switch result {
             case .failure(let error): session.errorMessage = error.localizedDescription
-            case .success(let urls): session.importMediaURLs(urls)
+            case .success(let urls): session.importMedia(urls.map { MediaImportSource(url: $0) })
             }
         }
         #if os(iOS)
@@ -179,8 +173,6 @@ public struct TaskConfigurationView: View {
             #if os(iOS)
             photoImportTask?.cancel()
             #endif
-            RemoteMediaMaterializer.cleanup(uncommittedManagedURLs)
-            uncommittedManagedURLs.removeAll()
         }
         .onAppear {
             if session.translates && session.selectedServiceID == nil { session.selectedServiceID = serviceStore.services.first?.id }
@@ -320,7 +312,7 @@ public struct TaskConfigurationView: View {
                     canMoveUp: index > 0, canMoveDown: index < session.candidates.count - 1,
                     onUp: { session.candidates.swapAt(index, index - 1) },
                     onDown: { session.candidates.swapAt(index, index + 1) },
-                    onDelete: { session.candidates.removeAll { $0.id == cand.id } }
+                    onDelete: { session.removeCandidate(cand) }
                 )
             }
             if let inspection = cand.inspection {
@@ -505,9 +497,6 @@ public struct TaskConfigurationView: View {
     private func commitTask(discardingTranslations: Bool = false) async {
         do {
             _ = try await session.commit(comparedTo: currentTask, discardingTranslations: discardingTranslations, onCommit: onCommit)
-            let committedURLs = Set(session.candidates.map(\.url))
-            RemoteMediaMaterializer.cleanup(uncommittedManagedURLs.subtracting(committedURLs))
-            uncommittedManagedURLs.removeAll()
             dismiss()
         } catch TaskValidationError.translationReplacementRequired { confirmTranslationReplacement = true }
         catch { session.errorMessage = error.localizedDescription }
@@ -521,12 +510,11 @@ public struct TaskConfigurationView: View {
             defer { isImportingPhotos = false; photoImportTask = nil }
             let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: items)
             if Task.isCancelled {
-                IOSPhotoVideoLoader.cleanupImported(urls)
+                ManagedMediaStore.shared.discard(urls)
                 return
             }
             if !urls.isEmpty {
-                uncommittedManagedURLs.formUnion(urls)
-                session.importMediaURLs(urls)
+                session.importMedia(urls.map { MediaImportSource(url: $0, managed: true) })
             }
             if !errors.isEmpty { session.errorMessage = errors.joined(separator: "\n") }
         }
@@ -608,7 +596,7 @@ public struct TaskConfigurationView: View {
                 case .failure(let error): failures.append(error.localizedDescription)
                 }
             }
-            if !urls.isEmpty { session.importMediaURLs(urls) }
+            if !urls.isEmpty { session.importMedia(urls.map { MediaImportSource(url: $0) }) }
             if !failures.isEmpty { session.errorMessage = failures.joined(separator: "\n") }
         }
         return true

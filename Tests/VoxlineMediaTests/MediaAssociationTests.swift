@@ -55,7 +55,12 @@ struct MediaAssociationTests {
         #expect(try await store.resolve(mediaID: id, identity: media) == nil)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        try Data("corrupt".utf8).write(to: directory.appendingPathComponent(id.uuidString).appendingPathExtension("json"))
+        let source = directory.appending(path: "video.mp4")
+        try Data([1]).write(to: source)
+        try await store.save(mediaID: id, identity: media, url: source)
+        let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        let record = try #require(files.first { $0.pathExtension == "json" })
+        try Data("corrupt".utf8).write(to: record)
         await #expect(throws: DecodingError.self) { try await store.resolve(mediaID: id, identity: media) }
     }
 

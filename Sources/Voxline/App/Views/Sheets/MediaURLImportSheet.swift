@@ -7,14 +7,8 @@ import AppKit
 import UIKit
 #endif
 
-struct ImportedRemoteMedia: Sendable {
-    let url: URL
-    let title: String
-    let subtitle: SubtitleImportSelection?
-}
-
 struct MediaURLImportSheet: View {
-    let onImport: ([ImportedRemoteMedia]) -> Void
+    let onImport: ([MediaImportSource]) -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var store = MediaResolverStore.shared
@@ -31,7 +25,7 @@ struct MediaURLImportSheet: View {
     @State private var resolved: ResolvedMediaCollection?
     @State private var selectedItemIDs: Set<UUID> = []
     @State private var selectedStreamIDs: [UUID: UUID] = [:]
-    @State private var selectedSubtitleIDs: [UUID: UUID?] = [:]
+    @State private var selectedSubtitleIDs: [UUID: UUID] = [:]
     @State private var activeTask: Task<Void, Never>?
 
     private let materializer = RemoteMediaMaterializer.shared
@@ -81,7 +75,7 @@ struct MediaURLImportSheet: View {
                             Label(L("管理解析器"), systemImage: "puzzlepiece.extension")
                         }
                         .buttonStyle(.borderless).font(.caption)
-                        .disabled(isDownloading)
+                        .disabled(isResolving || isDownloading)
                     }
                 }
                 .padding(16)
@@ -126,6 +120,10 @@ struct MediaURLImportSheet: View {
             #endif
         }
         .task { await store.load() }
+        .onChange(of: urlText) { clearResults() }
+        .onChange(of: selectedResolverID) { clearResults() }
+        .onChange(of: preferAudioOnly) { clearResults() }
+        .onChange(of: store.resolvers) { clearResults() }
         .onDisappear { activeTask?.cancel() }
     }
 
@@ -227,7 +225,7 @@ struct MediaURLImportSheet: View {
 
             if !item.subtitles.isEmpty {
                 Picker(L("附带字幕"), selection: Binding<UUID?>(
-                    get: { selectedSubtitleIDs[item.id] ?? nil },
+                    get: { selectedSubtitleIDs[item.id] },
                     set: { selectedSubtitleIDs[item.id] = $0 }
                 )) {
                     Text(L("不导入字幕")).tag(nil as UUID?)
@@ -261,6 +259,14 @@ struct MediaURLImportSheet: View {
         }
     }
 
+    private func clearResults() {
+        resolved = nil
+        selectedItemIDs.removeAll()
+        selectedStreamIDs.removeAll()
+        selectedSubtitleIDs.removeAll()
+        errorMessage = nil
+    }
+
     private func startResolve() {
         let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let url = URL(string: trimmed) else {
@@ -268,11 +274,7 @@ struct MediaURLImportSheet: View {
             return
         }
         activeTask?.cancel()
-        errorMessage = nil
-        resolved = nil
-        selectedItemIDs.removeAll()
-        selectedStreamIDs.removeAll()
-        selectedSubtitleIDs.removeAll()
+        clearResults()
         isResolving = true
         activeTask = Task {
             defer { isResolving = false; activeTask = nil }
@@ -291,9 +293,7 @@ struct MediaURLImportSheet: View {
                         selectedSubtitleIDs[item.id] = firstSub.id
                     }
                 }
-                if collection.items.count == 1, let only = collection.items.first {
-                    selectedItemIDs = [only.id]
-                } else if let first = collection.items.first {
+                if let first = collection.items.first {
                     selectedItemIDs = [first.id]
                 }
             } catch is CancellationError {
@@ -313,31 +313,28 @@ struct MediaURLImportSheet: View {
         isDownloading = true
         downloadProgress = nil
         activeTask = Task {
-            var downloaded: [ImportedRemoteMedia] = []
             defer { isDownloading = false; downloadProgress = nil; downloadStatusText = nil; activeTask = nil }
             do {
-                for (index, item) in chosen.enumerated() {
-                    try Task.checkCancellation()
-                    let streamID = selectedStreamIDs[item.id] ?? item.streams.first?.id
-                    guard let stream = item.streams.first(where: { $0.id == streamID }) ?? item.streams.first else { continue }
-                    downloadStatusText = L("正在下载 \(index + 1)/\(chosen.count)：\(item.title)")
-                    downloadProgress = nil
-                    let localURL = try await materializer.download(stream: stream, suggestedTitle: item.title) { fraction in
-                        Task { @MainActor in downloadProgress = fraction }
+                let selections = try chosen.map { item -> RemoteMediaMaterializer.Selection in
+                    guard let stream = item.streams.first(where: { $0.id == selectedStreamIDs[item.id] }) else {
+                        throw MediaResolverError.emptyResult
                     }
-                    var subtitleSelection: SubtitleImportSelection?
-                    if let subID = selectedSubtitleIDs[item.id] ?? nil,
-                       let subtitle = item.subtitles.first(where: { $0.id == subID }) {
-                        subtitleSelection = try? await materializer.downloadSubtitle(subtitle)
-                    }
-                    downloaded.append(ImportedRemoteMedia(url: localURL, title: item.title, subtitle: subtitleSelection))
+                    return (item.title, stream, item.subtitles.first { $0.id == selectedSubtitleIDs[item.id] })
                 }
-                onImport(downloaded)
+                let sources = try await materializer.materialize(selections) { index, fraction in
+                    Task { @MainActor in
+                        downloadStatusText = L("正在下载 \(index + 1)/\(chosen.count)：\(chosen[index].title)")
+                        downloadProgress = fraction
+                    }
+                }
+                guard !Task.isCancelled else {
+                    ManagedMediaStore.shared.discard(sources.map(\.url))
+                    return
+                }
+                onImport(sources)
                 dismiss()
-            } catch is CancellationError {
-                RemoteMediaMaterializer.cleanup(downloaded.map(\.url))
-            } catch {
-                RemoteMediaMaterializer.cleanup(downloaded.map(\.url))
+            } catch is CancellationError { return }
+            catch {
                 errorMessage = error.localizedDescription
             }
         }

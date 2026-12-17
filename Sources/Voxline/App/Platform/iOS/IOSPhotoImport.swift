@@ -1,6 +1,7 @@
 #if os(iOS)
 import Foundation
 import PhotosUI
+import VoxlineMedia
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -11,23 +12,17 @@ struct ImportedPhotoVideo: Transferable, Sendable {
 
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { received in
-            let container = try Self.makeContainerDirectory()
+            let container = try ManagedMediaStore.shared.createContainer()
             let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
             let base = received.file.deletingPathExtension().lastPathComponent
             let name = "\(base.isEmpty ? "video" : base).\(ext)"
             let target = container.appendingPathComponent(name)
-            try FileManager.default.copyItem(at: received.file, to: target)
+            do { try FileManager.default.copyItem(at: received.file, to: target) }
+            catch { ManagedMediaStore.shared.discard([target]); throw error }
             return Self(url: target)
         }
     }
 
-    private static func makeContainerDirectory() throws -> URL {
-        let directory = URL.applicationSupportDirectory
-            .appendingPathComponent("Voxline/ImportedPhotos", isDirectory: true)
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        return directory
-    }
 }
 
 enum IOSPhotoVideoLoader {
@@ -51,10 +46,5 @@ enum IOSPhotoVideoLoader {
         return (urls, errors)
     }
 
-    static func cleanupImported(_ urls: some Sequence<URL>) {
-        for url in urls {
-            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
-        }
-    }
 }
 #endif

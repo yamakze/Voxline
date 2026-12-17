@@ -70,61 +70,21 @@ struct MediaPropertyTests {
         }
     }
 
-    @Test func legacyBookmarkIdentityMismatchFallsBackToCloudOriginalWithoutThrowing() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxline-legacy-bm-\(UUID())", isDirectory: true)
-        let bookmarkDir = root.appendingPathComponent("Bookmarks", isDirectory: true)
-        try FileManager.default.createDirectory(at: bookmarkDir, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-
-        let oldFile = root.appendingPathComponent("old.mp4")
-        let cloudFile = root.appendingPathComponent("new-cloud.mp4")
-        try Data("old-bytes".utf8).write(to: oldFile)
-        try Data("cloud-bytes".utf8).write(to: cloudFile)
-
-        let mediaID = UUID()
-        let oldID = try MediaIdentity(fileName: "old.mp4", byteCount: 9, fingerprint: String(repeating: "a", count: 64),
-                                      durationMilliseconds: 3_000, audioTrackID: 1)
-        let newID = try MediaIdentity(fileName: "new-cloud.mp4", byteCount: 11, fingerprint: String(repeating: "b", count: 64),
-                                      durationMilliseconds: 4_000, audioTrackID: 2)
-
-        // Write a valid legacy <mediaID>.json bookmark pointing to oldID.
-        #if os(macOS)
-        let bookmarkOptions: URL.BookmarkCreationOptions = [.withSecurityScope, .securityScopeAllowOnlyReadAccess]
-        #else
-        let bookmarkOptions: URL.BookmarkCreationOptions = [.minimalBookmark]
-        #endif
-        let bookmarkData = try oldFile.bookmarkData(options: bookmarkOptions, includingResourceValuesForKeys: nil, relativeTo: nil)
-        struct LegacyPayload: Encodable {
-            let formatVersion: Int
-            let projectID: UUID
-            let identity: MediaIdentity
-            let bookmark: Data
-        }
-        let legacyURL = bookmarkDir.appendingPathComponent(mediaID.uuidString).appendingPathExtension("json")
-        try JSONEncoder().encode(LegacyPayload(formatVersion: 1, projectID: mediaID, identity: oldID, bookmark: bookmarkData))
-            .write(to: legacyURL, options: .atomic)
-
-        let store = LocalMediaStore(directory: bookmarkDir)
-        await store.setCloudOriginalResolver(MockCloudResolver(mapping: [newID.fingerprint: cloudFile]))
-
-        // Legacy mismatch MUST fall back to cloud original instead of throwing invalidBookmark.
-        let resolvedNew = try await store.resolve(mediaID: mediaID, identity: newID)
-        #expect(resolvedNew?.url.standardizedFileURL == cloudFile.standardizedFileURL)
-        #expect(resolvedNew?.isCloudOriginal == true)
-
-        // Matching legacy identity still resolves locally.
-        let resolvedOld = try await store.resolve(mediaID: mediaID, identity: oldID)
-        #expect(resolvedOld?.url.standardizedFileURL == oldFile.standardizedFileURL)
-        #expect(resolvedOld?.isCloudOriginal == false)
-
-        // Corrupt/mismatched SCOPED record MUST still fail explicitly.
-        let scopedURL = bookmarkDir.appendingPathComponent("\(mediaID.uuidString)-\(newID.fingerprint)-\(newID.audioTrackID)")
-            .appendingPathExtension("json")
-        try JSONEncoder().encode(LegacyPayload(formatVersion: 1, projectID: mediaID, identity: oldID, bookmark: bookmarkData))
-            .write(to: scopedURL, options: .atomic)
-        await #expect(throws: MediaAccessError.invalidBookmark) {
-            _ = try await store.resolve(mediaID: mediaID, identity: newID)
-        }
+    @Test func managedMediaSurvivesUntilItsFinalAssociationIsDeleted() async throws {
+        let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: support) }
+        let managed = ManagedMediaStore(applicationSupport: support)
+        let url = try managed.createContainer().appending(path: "clip.mp4")
+        try Data([1]).write(to: url)
+        let identity = try MediaIdentity(fileName: "clip.mp4", byteCount: 1, fingerprint: String(repeating: "a", count: 64),
+                                         durationMilliseconds: 1000, audioTrackID: 1)
+        let store = LocalMediaStore(directory: support.appending(path: LocalMediaStore.directoryPath))
+        let first = UUID(), second = UUID()
+        for id in [first, second] { try await store.save(mediaID: id, identity: identity, url: url) }
+        #expect(LocalMediaStore.removeAssociations(ids: [first], applicationSupport: support).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+        #expect(LocalMediaStore.removeAssociations(ids: [second], applicationSupport: support).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
     @Test func subMillisecondGapBridgesOnlyWhenRoundingWouldOverlap() {

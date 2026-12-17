@@ -1,5 +1,38 @@
 import Foundation
 import VoxlineCore
+import os
+
+/// Only UUID containers created under ImportedMedia belong to the app.
+public struct ManagedMediaStore: Sendable {
+    public static let shared = ManagedMediaStore()
+    private let root: URL
+
+    public init(applicationSupport: URL = .applicationSupportDirectory) {
+        root = applicationSupport.appending(path: "Voxline/ImportedMedia", directoryHint: .isDirectory)
+    }
+
+    public func createContainer() throws -> URL {
+        let container = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        return container
+    }
+
+    func container(of url: URL) -> URL? {
+        let folder = url.standardizedFileURL.deletingLastPathComponent()
+        guard UUID(uuidString: folder.lastPathComponent) != nil,
+              folder.deletingLastPathComponent().path == root.standardizedFileURL.path else { return nil }
+        return folder
+    }
+
+    public func discard(_ urls: some Sequence<URL>) {
+        for url in urls {
+            guard let folder = container(of: url) else { continue }
+            do { try FileManager.default.removeItem(at: folder) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { continue }
+            catch { Logger().error("Cannot discard temporary media: \(error.localizedDescription)") }
+        }
+    }
+}
 
 public struct ResolvedMediaBookmark: Sendable {
     public let url: URL
@@ -48,6 +81,34 @@ public actor LocalMediaStore {
         try JSONEncoder().encode(record).write(to: target, options: .atomic)
     }
 
+    /// Replace the scoped record only for the duration of the document commit.
+    /// A failed save must leave the previous association usable.
+    public func relink(mediaID: UUID, identity: MediaIdentity, url: URL,
+                       commit: @MainActor @Sendable () throws -> Void) async throws {
+        let record = try scopedRecordURL(mediaID: mediaID, identity: identity)
+        let previous = FileManager.default.fileExists(atPath: record.path) ? try Data(contentsOf: record) : nil
+        try save(mediaID: mediaID, identity: identity, url: url)
+        do { try await commit() }
+        catch {
+            if let previous { try previous.write(to: record, options: .atomic) }
+            else { try FileManager.default.removeItem(at: record) }
+            throw error
+        }
+        if let previous {
+            do {
+                let old = try JSONDecoder().decode(MediaBookmarkRecord.self, from: previous)
+                var stale = false
+                let replaced = try URL(resolvingBookmarkData: old.bookmark, options: Self.bookmarkOptions,
+                                       relativeTo: nil, bookmarkDataIsStale: &stale)
+                if ManagedMediaStore.shared.container(of: replaced) != nil {
+                    for failure in Self.removeAssociations(ids: [], applicationSupport: .applicationSupportDirectory, replaced: replaced) {
+                        Logger().error("Cannot reclaim replaced media: \(failure)")
+                    }
+                }
+            } catch { Logger().error("Cannot inspect replaced bookmark: \(error.localizedDescription)") }
+        }
+    }
+
     public func resolve(mediaID: UUID, identity: MediaIdentity) async throws -> ResolvedMediaBookmark? {
         if let local = try resolveLocal(mediaID: mediaID, identity: identity) {
             return local
@@ -60,38 +121,21 @@ public actor LocalMediaStore {
 
     private func resolveLocal(mediaID: UUID, identity: MediaIdentity) throws -> ResolvedMediaBookmark? {
         let scopedURL = try scopedRecordURL(mediaID: mediaID, identity: identity)
-        let legacyURL = try legacyRecordURL(mediaID: mediaID)
-        let loaded: (data: Data, isLegacy: Bool)?
-        do {
-            loaded = (try Data(contentsOf: scopedURL), false)
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            do {
-                loaded = (try Data(contentsOf: legacyURL), true)
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                loaded = nil
-            }
-        }
-        guard let (data, isLegacy) = loaded else { return nil }
+        let data: Data
+        do { data = try Data(contentsOf: scopedURL) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
         let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: data)
         try record.identity.validate()
         guard record.formatVersion == 1, record.mediaID == mediaID, !record.bookmark.isEmpty else {
             throw MediaAccessError.invalidBookmark
         }
         guard record.identity.matchesContent(of: identity) else {
-            // Legacy bookmarks are keyed only by mediaID; when the synced item switches to a different
-            // file or audio track, treat the stale legacy record as a miss so cloud fallback can run.
-            if isLegacy { return nil }
             throw MediaAccessError.invalidBookmark
         }
         var stale = false
-        #if os(macOS)
-        let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
-        #else
-        let options: URL.BookmarkResolutionOptions = [.withoutUI]
-        #endif
         let url: URL
         do {
-            url = try URL(resolvingBookmarkData: record.bookmark, options: options,
+            url = try URL(resolvingBookmarkData: record.bookmark, options: Self.bookmarkOptions,
                           relativeTo: nil, bookmarkDataIsStale: &stale)
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             throw MediaAccessError.missingFile(identity.fileName)
@@ -101,6 +145,12 @@ public actor LocalMediaStore {
         return ResolvedMediaBookmark(url: url, isStale: stale, isCloudOriginal: false)
     }
 
+    #if os(macOS)
+    private static let bookmarkOptions: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
+    #else
+    private static let bookmarkOptions: URL.BookmarkResolutionOptions = [.withoutUI]
+    #endif
+
     private func baseDirectory() throws -> URL {
         if let directory { return directory }
         return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -108,35 +158,47 @@ public actor LocalMediaStore {
             .appendingPathComponent(Self.directoryPath, isDirectory: true)
     }
 
-    public static func recordPrefix(_ mediaID: UUID) -> String { mediaID.uuidString + "-" }
-
-    /// Resolves a bookmark record without UI and returns its per-item managed container if it lives under `managedRoots`.
-    public nonisolated static func managedContainerDirectory(inRecordFile file: URL, managedRoots: [URL]) -> URL? {
-        guard let data = try? Data(contentsOf: file),
-              let record = try? JSONDecoder().decode(MediaBookmarkRecord.self, from: data),
-              !record.bookmark.isEmpty else { return nil }
-        var stale = false
-        #if os(macOS)
-        let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
-        #else
-        let options: URL.BookmarkResolutionOptions = [.withoutUI]
-        #endif
-        guard let target = try? URL(resolvingBookmarkData: record.bookmark, options: options,
-                                    relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
-        let parent = target.deletingLastPathComponent().standardizedFileURL
-        let root = parent.deletingLastPathComponent().standardizedFileURL
-        guard managedRoots.contains(where: { $0.standardizedFileURL == root }) else { return nil }
-        return parent
+    /// Scan once. Failed resolution of a surviving bookmark must not authorize deleting its media.
+    public static func removeAssociations(ids: Set<UUID>, applicationSupport: URL, retaining items: [TaskMediaItem] = [], replaced: URL? = nil) -> [String] {
+        let store = ManagedMediaStore(applicationSupport: applicationSupport)
+        let directory = applicationSupport.appending(path: directoryPath)
+        let keep = Set(items.compactMap { item in item.media.map { recordName(item.id, $0) } })
+        var discarded = Set<URL>(), retained = Set<URL>(), records = [URL](), failures = [String]()
+        if let replaced, let folder = store.container(of: replaced) { discarded.insert(folder) }
+        do {
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for file in files where file.pathExtension == "json" {
+                guard let id = UUID(uuidString: String(file.lastPathComponent.prefix(36))) else { continue }
+                let remove = ids.contains(id) && !keep.contains(file.lastPathComponent)
+                if remove { records.append(file) }
+                do {
+                    let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: Data(contentsOf: file))
+                    var stale = false
+                    let url = try URL(resolvingBookmarkData: record.bookmark, options: bookmarkOptions,
+                                      relativeTo: nil, bookmarkDataIsStale: &stale)
+                    guard let folder = store.container(of: url) else { continue }
+                    if remove { discarded.insert(folder) } else { retained.insert(folder) }
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                    continue
+                } catch { failures.append("\(file.path)：\(error.localizedDescription)") }
+            }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile { return [] }
+        catch { return [error.localizedDescription] }
+        if failures.isEmpty { records.append(contentsOf: discarded.subtracting(retained)) }
+        for target in records {
+            do { try FileManager.default.removeItem(at: target) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { continue }
+            catch { failures.append("\(target.path)：\(error.localizedDescription)") }
+        }
+        return failures
     }
 
     private func scopedRecordURL(mediaID: UUID, identity: MediaIdentity) throws -> URL {
-        try baseDirectory()
-            .appendingPathComponent("\(Self.recordPrefix(mediaID))\(identity.fingerprint)-\(identity.audioTrackID)")
-            .appendingPathExtension("json")
+        try baseDirectory().appending(path: Self.recordName(mediaID, identity))
     }
 
-    private func legacyRecordURL(mediaID: UUID) throws -> URL {
-        try baseDirectory().appendingPathComponent(mediaID.uuidString).appendingPathExtension("json")
+    private static func recordName(_ id: UUID, _ media: MediaIdentity) -> String {
+        "\(id.uuidString)-\(media.fingerprint)-\(media.audioTrackID).json"
     }
 }
 

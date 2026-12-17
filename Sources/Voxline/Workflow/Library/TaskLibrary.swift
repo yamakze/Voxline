@@ -103,9 +103,38 @@ public final class TaskLibrary {
 
     public func save(_ task: ProcessingTask, at url: URL? = nil, publishingImmediately: Bool = true) throws {
         let targetURL = url ?? self.url(for: task.id) ?? defaultURL(for: task.id)
-        let previousMedia = self.task(for: task.id)?.items.map(\.media)
+        let previous = self.task(for: task.id)
+        let previousMedia = previous?.items.map(\.media)
         try persist(TaskDocumentCodec.encode(task), to: targetURL)
         publishSavedTask(task, at: targetURL, previousMedia: previousMedia, publishingImmediately: publishingImmediately)
+        guard let previous, previousMedia != task.items.map(\.media) || previous.items.map(\.id) != task.items.map(\.id) else { return }
+        let current = Dictionary(uniqueKeysWithValues: task.items.map { ($0.id, $0) })
+        let removed = Set(previous.items.compactMap { item -> UUID? in
+            guard let next = current[item.id] else { return item.id }
+            return item.media != nil && next.media != item.media ? item.id : nil
+        })
+        guard !removed.isEmpty else { return }
+        Task { await reclaimRemovedMedia(removed, excluding: targetURL) }
+    }
+
+    private func reclaimRemovedMedia(_ ids: Set<UUID>, excluding url: URL) async {
+        let tasks = tasksDirectory, shared = sharedDocuments?.directory
+        let known = entries.compactMap(\.url) + recentDocumentURLs()
+        do {
+            let scan = try await Task.detached(priority: .utility) {
+                try Self.scanOtherTasks(excluding: url, tasksDirectory: tasks, sharedDirectory: shared, knownURLs: known)
+            }.value
+            guard !scan.hasUndownloadedCloudTask, scan.warnings.isEmpty else {
+                if !scan.warnings.isEmpty { libraryError = TaskDeletionError.cleanupFailed(scan.warnings).localizedDescription }
+                return
+            }
+            let retained = scan.tasks + entries.compactMap(\.task)
+            let cleanup = resourceCleanup
+            let failures = await Task.detached(priority: .utility) {
+                cleanup.removeResources(ids: ids, retaining: retained)
+            }.value
+            if !failures.isEmpty { libraryError = TaskDeletionError.cleanupFailed(failures).localizedDescription }
+        } catch { libraryError = error.localizedDescription }
     }
 
     private func publishSavedTask(_ task: ProcessingTask, at targetURL: URL, previousMedia: [MediaIdentity?]?,
@@ -334,19 +363,6 @@ public final class TaskLibrary {
             current.interruptRunningItems()
             guard current == task else { throw SharedDocumentError.changed }
         }
-        var retainedTasks = entries.filter { $0.id != entryID }.compactMap(\.task)
-        var cleanupWarnings: [String] = []
-        var hasUndownloadedCloudTask = false
-        if entry.task != nil {
-            let tasksDir = tasksDirectory, sharedDir = documents?.directory
-            let knownURLs = entries.compactMap(\.url) + recentDocumentURLs()
-            let scanned = try await Task.detached(priority: .utility) {
-                try Self.scanOtherTasks(excluding: url, tasksDirectory: tasksDir, sharedDirectory: sharedDir, knownURLs: knownURLs)
-            }.value
-            retainedTasks.append(contentsOf: scanned.tasks)
-            cleanupWarnings = scanned.warnings
-            hasUndownloadedCloudTask = scanned.hasUndownloadedCloudTask
-        }
         let remainingOrder = orderedEntryIDs.filter { $0 != entry.id }
         let orderTarget = orderURL
         try await Task.detached(priority: .utility) {
@@ -355,11 +371,7 @@ public final class TaskLibrary {
         if let documents, documents.contains(url) { try await documents.removeAsync(url) }
         else { try await Task.detached(priority: .utility) { try FileManager.default.removeItem(at: url) }.value }
         finishDeletionState(entry: entry, url: url, remainingOrder: remainingOrder)
-        if let task = entry.task, cleanupWarnings.isEmpty, !hasUndownloadedCloudTask {
-            let cleanup = resourceCleanup, retained = retainedTasks
-            cleanupWarnings = await Task.detached(priority: .utility) { cleanup.removeResources(of: task, retaining: retained) }.value
-        }
-        if !cleanupWarnings.isEmpty { libraryError = TaskDeletionError.cleanupFailed(cleanupWarnings).localizedDescription }
+        if let task = entry.task { await reclaimRemovedMedia(Set(task.items.map(\.id)), excluding: url) }
     }
 
     /// Persist list order separately from immutable processing results.

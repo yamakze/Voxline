@@ -69,7 +69,7 @@ struct SubtitleImportSessionTests {
         let task = ProcessingTask()
         let preparation = TaskConfigurationSession(task: task, inspector: inspector, mediaStore: store)
         defer { preparation.releaseScopedResources() }
-        preparation.importMediaURLs([output])
+        preparation.importMedia([output].map { MediaImportSource(url: $0) })
         while preparation.isInspecting { await Task.yield() }
         #expect(preparation.candidates.count == 1 && preparation.candidates[0].error == nil)
         #expect(!preparation.requiresSpeechRecognition)
@@ -86,7 +86,7 @@ struct SubtitleImportSessionTests {
         let batch = ProcessingTask()
         let mixedSession = TaskConfigurationSession(task: batch, inspector: inspector, mediaStore: store)
         defer { mixedSession.releaseScopedResources() }
-        mixedSession.importMediaURLs([output, source])
+        mixedSession.importMedia([output, source].map { MediaImportSource(url: $0) })
         while mixedSession.isInspecting { await Task.yield() }
         try #require(mixedSession.candidates.count == 2 && mixedSession.candidates[0].subtitle != nil)
         mixedSession.candidates[1].trackID = media.audioTrackID

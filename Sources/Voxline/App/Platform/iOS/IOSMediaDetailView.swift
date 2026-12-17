@@ -104,9 +104,9 @@ struct IOSMediaDetailView: View {
                 photoLoadTask?.cancel()
                 photoLoadTask = Task { @MainActor in
                     let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: [picked])
-                    if Task.isCancelled { IOSPhotoVideoLoader.cleanupImported(urls); return }
+                    if Task.isCancelled { ManagedMediaStore.shared.discard(urls); return }
                     if let url = urls.first, let current = self.item {
-                        if let stale = uncommittedPhotoURL { IOSPhotoVideoLoader.cleanupImported([stale]) }
+                        if let stale = uncommittedPhotoURL { ManagedMediaStore.shared.discard([stale]) }
                         uncommittedPhotoURL = url
                         association = .init(url: url, item: current)
                     } else if !errors.isEmpty {
@@ -116,7 +116,7 @@ struct IOSMediaDetailView: View {
             }
             .sheet(item: $association, onDismiss: {
                 if let stale = uncommittedPhotoURL {
-                    IOSPhotoVideoLoader.cleanupImported([stale])
+                    ManagedMediaStore.shared.discard([stale])
                     uncommittedPhotoURL = nil
                 }
             }) { candidate in
@@ -174,7 +174,7 @@ struct IOSMediaDetailView: View {
             .onDisappear {
                 fileOperation?.cancel(); photoLoadTask?.cancel(); playback.releaseMedia()
                 if let stale = uncommittedPhotoURL {
-                    IOSPhotoVideoLoader.cleanupImported([stale])
+                    ManagedMediaStore.shared.discard([stale])
                     uncommittedPhotoURL = nil
                 }
             }
