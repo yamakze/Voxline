@@ -722,3 +722,6 @@
 "正在下载 %lld/%lld：%@" = "Downloading %1$lld/%2$lld: %3$@";
 "从链接…" = "From URL…";
 "%@ → %lld 项" = "%1$@ → %2$lld items";
+"安装解析器？" = "Install Resolver?";
+"安装" = "Install";
+"将用 %@ 替换 %@。新脚本不会继承旧配置或凭据。" = "Replace %2$@ with %1$@? The new script will not inherit settings or credentials.";

@@ -58,150 +58,154 @@ public actor KeychainMediaResolverCredentialVault: MediaResolverCredentialVault 
 public struct InstalledMediaResolver: Identifiable, Equatable, Sendable {
     public var id: String { manifest.id }
     public let manifest: MediaResolverManifest
-    public let isBuiltIn: Bool
-    public let isOverridingBuiltIn: Bool
-    public let isNativeDirect: Bool
-    public let isEnabled: Bool
-    public let sourceURL: URL?
+    public enum Origin: Sendable { case direct, bundled, override, custom }
+    public let origin: Origin
+    public var isEnabled: Bool
     public let script: String?
-
-    public init(manifest: MediaResolverManifest, isBuiltIn: Bool, isOverridingBuiltIn: Bool,
-                isNativeDirect: Bool, isEnabled: Bool, sourceURL: URL?, script: String?) {
-        self.manifest = manifest
-        self.isBuiltIn = isBuiltIn
-        self.isOverridingBuiltIn = isOverridingBuiltIn
-        self.isNativeDirect = isNativeDirect
-        self.isEnabled = isEnabled
-        self.sourceURL = sourceURL
-        self.script = script
-    }
+    fileprivate let settingsID: String
 }
 
 private struct MediaResolverStoreConfig: Codable {
-    struct CustomEntry: Codable {
-        let id: String
-        let sourceURL: URL?
-        let updatedAt: Date
+    struct Script: Codable {
+        let source: String
+        let settingsID: String
     }
-    var formatVersion = 1
-    var enabledOverrides: [String: Bool] = [:]
+    var scripts: [String: Script] = [:]
+    var disabled: Set<String> = []
     var plainSettings: [String: [String: String]] = [:]
-    var customEntries: [CustomEntry] = []
 }
 
-/// Device-local registry of built-in and user-imported media URL resolvers.
 @Observable @MainActor
 public final class MediaResolverStore {
-    public static let directoryPath = "Voxline/MediaResolvers"
     public static let shared = MediaResolverStore()
-
     public private(set) var resolvers: [InstalledMediaResolver] = []
     public private(set) var errorMessage: String?
-
-    private let directory: URL?
+    private let file: URL
     private let runtime: JSResolverRuntime
     private let httpClient: any ResolverHTTPClient
     private let credentialVault: any MediaResolverCredentialVault
     private var config = MediaResolverStoreConfig()
-    private var builtInManifests: [(manifest: MediaResolverManifest, script: String)] = []
+    private var builtins: [InstalledMediaResolver] = []
+    private var loading: Task<Void, Never>?
 
     public init(directory: URL? = nil,
                 httpClient: any ResolverHTTPClient = URLSessionResolverHTTPClient(),
                 credentialVault: any MediaResolverCredentialVault = KeychainMediaResolverCredentialVault()) {
-        self.directory = directory
+        file = (directory ?? URL.applicationSupportDirectory.appending(path: "Voxline/MediaResolvers"))
+            .appending(path: "config.json")
         self.httpClient = httpClient
-        self.runtime = JSResolverRuntime(httpClient: httpClient)
+        runtime = JSResolverRuntime(httpClient: httpClient)
         self.credentialVault = credentialVault
-        loadBuiltIns()
-        reload()
     }
 
-    private func loadBuiltIns() {
-        builtInManifests = BuiltinMediaResolvers.builtInScripts.compactMap { definition in
-            guard let manifest = try? runtime.inspectManifest(script: definition.script) else { return nil }
-            return (manifest, definition.script)
+    public func load() async {
+        if let loading { return await loading.value }
+        let task = Task {
+            do {
+                let file = file
+                config = try await Task.detached {
+                    guard FileManager.default.fileExists(atPath: file.path) else { return MediaResolverStoreConfig() }
+                    return try JSONDecoder().decode(MediaResolverStoreConfig.self, from: Data(contentsOf: file))
+                }.value
+                let direct = BuiltinMediaResolvers.directManifest
+                builtins = [.init(manifest: direct, origin: .direct, isEnabled: true, script: nil, settingsID: direct.id)]
+                for definition in BuiltinMediaResolvers.builtInScripts {
+                    let manifest = try await runtime.inspectManifest(script: definition.script)
+                    builtins.append(.init(manifest: manifest, origin: .bundled, isEnabled: true,
+                                          script: definition.script, settingsID: manifest.id))
+                }
+                var list = builtins
+                for (id, entry) in config.scripts.sorted(by: { $0.key < $1.key }) {
+                    do {
+                        let manifest = try await runtime.inspectManifest(script: entry.source)
+                        guard manifest.id == id, id != direct.id else { throw MediaResolverError.invalidManifest(id) }
+                        list.removeAll { $0.id == id }
+                        list.append(customResolver(manifest, entry))
+                    } catch { errorMessage = "\(id) · \(error.localizedDescription)" }
+                }
+                resolvers = list.map { var item = $0; item.isEnabled = !config.disabled.contains(item.id); return item }
+            } catch { errorMessage = error.localizedDescription }
         }
+        loading = task
+        await task.value
     }
 
-    public func reload() {
-        errorMessage = nil
-        do {
-            let root = try baseDirectory()
-            let configURL = root.appendingPathComponent("config.json")
-            if FileManager.default.fileExists(atPath: configURL.path) {
-                config = try JSONDecoder().decode(MediaResolverStoreConfig.self, from: Data(contentsOf: configURL))
-            } else {
-                config = MediaResolverStoreConfig()
-            }
-            rebuildResolverList(root: root)
-        } catch {
-            errorMessage = error.localizedDescription
-            rebuildResolverList(root: nil)
+    private func customResolver(_ manifest: MediaResolverManifest, _ entry: MediaResolverStoreConfig.Script) -> InstalledMediaResolver {
+        .init(manifest: manifest, origin: builtins.contains { $0.id == manifest.id } ? .override : .custom,
+              isEnabled: true, script: entry.source, settingsID: entry.settingsID)
+    }
+
+    public struct ScriptImport: Identifiable, Sendable {
+        public var id: String { manifest.id }
+        public let manifest: MediaResolverManifest
+        public let replacing: InstalledMediaResolver?
+        fileprivate let source: String
+    }
+
+    public func inspectImport(from url: URL) async throws -> ScriptImport {
+        let source: String
+        if url.isFileURL {
+            source = try await Task.detached {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                return try String(contentsOf: url, encoding: .utf8)
+            }.value
+        } else {
+            let response = try await httpClient.send(ResolverHTTPRequest(url: url, method: "GET"))
+            guard (200..<300).contains(response.status) else { throw MediaResolverError.networkFailed("HTTP \(response.status)") }
+            source = response.text
         }
-    }
-
-    public func importScript(_ script: String, sourceURL: URL? = nil) throws -> MediaResolverManifest {
-        let manifest = try runtime.inspectManifest(script: script)
+        let manifest = try await runtime.inspectManifest(script: source)
         guard manifest.id != BuiltinMediaResolvers.directID else {
             throw MediaResolverError.invalidManifest(String(localized: "不能覆盖系统内置直链解析器 ID。", bundle: voxlineLocalizationBundle))
         }
-        let root = try baseDirectory()
-        let scriptsDir = root.appendingPathComponent("scripts", isDirectory: true)
-        try FileManager.default.createDirectory(at: scriptsDir, withIntermediateDirectories: true)
-        let target = scriptURL(in: root, id: manifest.id)
-        try Data(script.utf8).write(to: target, options: .atomic)
-        config.customEntries.removeAll { $0.id == manifest.id }
-        config.customEntries.append(.init(id: manifest.id, sourceURL: sourceURL, updatedAt: Date()))
-        config.enabledOverrides[manifest.id] = true
-        try persistConfig(in: root)
-        rebuildResolverList(root: root)
-        return manifest
+        return ScriptImport(manifest: manifest, replacing: resolvers.first { $0.id == manifest.id }, source: source)
     }
 
-    public func importFromURL(_ url: URL) async throws -> MediaResolverManifest {
-        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
-            throw MediaResolverError.unsupportedScheme
-        }
-        let response = try await httpClient.send(ResolverHTTPRequest(url: url, method: "GET"))
-        guard (200..<300).contains(response.status) else {
-            throw MediaResolverError.networkFailed("HTTP \(response.status)")
-        }
-        return try importScript(response.text, sourceURL: response.url)
+    public func install(_ pending: ScriptImport) async throws {
+        let id = pending.id
+        guard pending.replacing == resolvers.first(where: { $0.id == id }) else { throw MediaResolverError.invalidManifest(id) }
+        // Every installation gets fresh credentials. Bundled settings remain private to the bundled script.
+        let entry = MediaResolverStoreConfig.Script(source: pending.source, settingsID: "custom:\(UUID())")
+        try await replaceCustom(id: id, with: entry, resolver: customResolver(pending.manifest, entry))
     }
 
     public func removeCustom(id: String) async throws {
-        let root = try baseDirectory()
-        let scriptFile = scriptURL(in: root, id: id)
-        try? FileManager.default.removeItem(at: scriptFile)
-        config.customEntries.removeAll { $0.id == id }
-        let isBuiltIn = builtInManifests.contains { $0.manifest.id == id }
-        if !isBuiltIn {
-            if let existing = resolvers.first(where: { $0.id == id }) {
-                for field in existing.manifest.settings where field.secret {
-                    try await credentialVault.write(nil, resolverID: id, key: field.key)
-                }
+        guard config.scripts[id] != nil else { throw MediaResolverError.resolverNotFound(id) }
+        try await replaceCustom(id: id, with: nil, resolver: builtins.first { $0.id == id })
+    }
+
+    private func replaceCustom(id: String, with entry: MediaResolverStoreConfig.Script?, resolver: InstalledMediaResolver?) async throws {
+        let old = resolvers.first { $0.id == id && $0.settingsID != id }
+        var next = config
+        next.scripts[id] = entry
+        next.disabled.remove(id)
+        if let old { next.plainSettings[old.settingsID] = nil }
+        try persist(next)
+        resolvers.removeAll { $0.id == id }
+        if let resolver { resolvers.append(resolver) }
+        if let old {
+            for field in old.manifest.settings where field.secret {
+                try await credentialVault.write(nil, resolverID: old.settingsID, key: field.key)
             }
-            config.plainSettings.removeValue(forKey: id)
-            config.enabledOverrides.removeValue(forKey: id)
         }
-        try persistConfig(in: root)
-        rebuildResolverList(root: root)
     }
 
     public func setEnabled(_ enabled: Bool, id: String) throws {
-        let root = try baseDirectory()
-        config.enabledOverrides[id] = enabled
-        try persistConfig(in: root)
-        rebuildResolverList(root: root)
+        guard let index = resolvers.firstIndex(where: { $0.id == id }) else { throw MediaResolverError.resolverNotFound(id) }
+        var next = config
+        if enabled { next.disabled.remove(id) } else { next.disabled.insert(id) }
+        try persist(next)
+        resolvers[index].isEnabled = enabled
     }
 
     public func settingsValues(for id: String) async throws -> [String: String] {
-        guard let resolver = resolvers.first(where: { $0.id == id }) else { return [:] }
+        guard let resolver = resolvers.first(where: { $0.id == id }) else { throw MediaResolverError.resolverNotFound(id) }
         var values: [String: String] = [:]
-        let plain = config.plainSettings[id] ?? [:]
+        let plain = config.plainSettings[resolver.settingsID] ?? [:]
         for field in resolver.manifest.settings {
             if field.secret {
-                if let secret = try await credentialVault.read(resolverID: id, key: field.key) {
+                if let secret = try await credentialVault.read(resolverID: resolver.settingsID, key: field.key) {
                     values[field.key] = secret
                 }
             } else if let saved = plain[field.key], !saved.isEmpty {
@@ -217,35 +221,31 @@ public final class MediaResolverStore {
         guard let resolver = resolvers.first(where: { $0.id == id }) else {
             throw MediaResolverError.resolverNotFound(id)
         }
-        let root = try baseDirectory()
         var plain: [String: String] = [:]
         for field in resolver.manifest.settings {
             let trimmed = values[field.key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if field.secret {
-                try await credentialVault.write(trimmed.isEmpty ? nil : trimmed, resolverID: id, key: field.key)
+                try await credentialVault.write(trimmed.isEmpty ? nil : trimmed, resolverID: resolver.settingsID, key: field.key)
             } else if !trimmed.isEmpty {
                 plain[field.key] = trimmed
             }
         }
-        if plain.isEmpty {
-            config.plainSettings.removeValue(forKey: id)
-        } else {
-            config.plainSettings[id] = plain
-        }
-        try persistConfig(in: root)
+        var next = config
+        next.plainSettings[resolver.settingsID] = plain.isEmpty ? nil : plain
+        try persist(next)
     }
 
     public func matchingResolvers(for url: URL) -> [InstalledMediaResolver] {
         resolvers
             .filter(\.isEnabled)
             .compactMap { resolver -> (InstalledMediaResolver, Int)? in
-                guard !resolver.isNativeDirect,
+                guard resolver.origin != .direct,
                       let score = resolver.manifest.matchSpecificity(for: url) else { return nil }
                 return (resolver, score)
             }
             .sorted { lhs, rhs in
                 if lhs.1 != rhs.1 { return lhs.1 > rhs.1 }
-                if lhs.0.isBuiltIn != rhs.0.isBuiltIn { return !lhs.0.isBuiltIn }
+                if (lhs.0.origin == .bundled) != (rhs.0.origin == .bundled) { return rhs.0.origin == .bundled }
                 return lhs.0.id < rhs.0.id
             }
             .map(\.0)
@@ -260,10 +260,10 @@ public final class MediaResolverStore {
         let input = MediaResolverInput(url: url, preferAudioOnly: preferAudioOnly)
 
         if let resolverID {
-            guard let target = resolvers.first(where: { $0.id == resolverID }) else {
+            guard let target = resolvers.first(where: { $0.id == resolverID && $0.isEnabled }) else {
                 throw MediaResolverError.resolverNotFound(resolverID)
             }
-            return try await run(resolver: target, input: input)
+            return try await resolve(resolver: target, input: input)
         }
 
         // Automatic routing order:
@@ -276,22 +276,22 @@ public final class MediaResolverStore {
 
         var lastError: Error?
         for resolver in siteSpecific {
-            if await !hasRequiredSettings(resolver) { continue }
-            do { return try await run(resolver: resolver, input: input) }
+            do { return try await resolve(resolver: resolver, input: input) }
+            catch MediaResolverError.missingRequiredSetting { continue }
             catch is CancellationError { throw CancellationError() }
             catch { lastError = error }
         }
 
-        if let direct = resolvers.first(where: { $0.isNativeDirect && $0.isEnabled }) {
-            do { return try await run(resolver: direct, input: input) }
+        if let direct = resolvers.first(where: { $0.origin == .direct && $0.isEnabled }) {
+            do { return try await resolve(resolver: direct, input: input) }
             catch is CancellationError { throw CancellationError() }
             catch MediaResolverError.emptyResult { /* fall through to wildcards */ }
             catch { lastError = error }
         }
 
         for resolver in wildcards {
-            if await !hasRequiredSettings(resolver) { continue }
-            do { return try await run(resolver: resolver, input: input) }
+            do { return try await resolve(resolver: resolver, input: input) }
+            catch MediaResolverError.missingRequiredSetting { continue }
             catch is CancellationError { throw CancellationError() }
             catch { lastError = error }
         }
@@ -300,15 +300,8 @@ public final class MediaResolverStore {
         throw MediaResolverError.noMatchingResolver
     }
 
-    private func hasRequiredSettings(_ resolver: InstalledMediaResolver) async -> Bool {
-        let requiredFields = resolver.manifest.settings.filter(\.required)
-        guard !requiredFields.isEmpty else { return true }
-        guard let values = try? await settingsValues(for: resolver.id) else { return false }
-        return requiredFields.allSatisfy { !(values[$0.key]?.isEmpty ?? true) }
-    }
-
-    private func run(resolver: InstalledMediaResolver, input: MediaResolverInput) async throws -> ResolvedMediaCollection {
-        if resolver.isNativeDirect {
+    private func resolve(resolver: InstalledMediaResolver, input: MediaResolverInput) async throws -> ResolvedMediaCollection {
+        if resolver.origin == .direct {
             return try await BuiltinMediaResolvers.resolveDirect(input: input, httpClient: httpClient)
         }
         guard let script = resolver.script else {
@@ -323,87 +316,9 @@ public final class MediaResolverStore {
         return try await runtime.resolve(script: script, input: input, settings: values)
     }
 
-    private func rebuildResolverList(root: URL?) {
-        var customMap: [String: (manifest: MediaResolverManifest, script: String, sourceURL: URL?)] = [:]
-        if let root {
-            for entry in config.customEntries {
-                let file = scriptURL(in: root, id: entry.id)
-                guard let script = try? String(contentsOf: file, encoding: .utf8),
-                      let manifest = try? runtime.inspectManifest(script: script) else { continue }
-                customMap[manifest.id] = (manifest, script, entry.sourceURL)
-            }
-        }
-
-        var list: [InstalledMediaResolver] = [
-            InstalledMediaResolver(
-                manifest: BuiltinMediaResolvers.directManifest,
-                isBuiltIn: true,
-                isOverridingBuiltIn: false,
-                isNativeDirect: true,
-                isEnabled: config.enabledOverrides[BuiltinMediaResolvers.directID] ?? true,
-                sourceURL: nil,
-                script: nil
-            )
-        ]
-
-        var consumedCustomIDs = Set<String>()
-        for (manifest, script) in builtInManifests {
-            if let override = customMap[manifest.id] {
-                consumedCustomIDs.insert(manifest.id)
-                list.append(InstalledMediaResolver(
-                    manifest: override.manifest,
-                    isBuiltIn: false,
-                    isOverridingBuiltIn: true,
-                    isNativeDirect: false,
-                    isEnabled: config.enabledOverrides[manifest.id] ?? true,
-                    sourceURL: override.sourceURL,
-                    script: override.script
-                ))
-            } else {
-                list.append(InstalledMediaResolver(
-                    manifest: manifest,
-                    isBuiltIn: true,
-                    isOverridingBuiltIn: false,
-                    isNativeDirect: false,
-                    isEnabled: config.enabledOverrides[manifest.id] ?? true,
-                    sourceURL: nil,
-                    script: script
-                ))
-            }
-        }
-
-        for entry in config.customEntries where !consumedCustomIDs.contains(entry.id) {
-            guard let custom = customMap[entry.id] else { continue }
-            list.append(InstalledMediaResolver(
-                manifest: custom.manifest,
-                isBuiltIn: false,
-                isOverridingBuiltIn: false,
-                isNativeDirect: false,
-                isEnabled: config.enabledOverrides[custom.manifest.id] ?? true,
-                sourceURL: custom.sourceURL,
-                script: custom.script
-            ))
-        }
-        resolvers = list
-    }
-
-    private func baseDirectory() throws -> URL {
-        if let directory { return directory }
-        return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                           appropriateFor: nil, create: true)
-            .appendingPathComponent(Self.directoryPath, isDirectory: true)
-    }
-
-    private func scriptURL(in root: URL, id: String) -> URL {
-        let safe = id.replacingOccurrences(of: "[^A-Za-z0-9._-]", with: "_", options: .regularExpression)
-        return root.appendingPathComponent("scripts", isDirectory: true)
-            .appendingPathComponent("\(safe).js")
-    }
-
-    private func persistConfig(in root: URL) throws {
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(config).write(to: root.appendingPathComponent("config.json"), options: .atomic)
+    private func persist(_ next: MediaResolverStoreConfig) throws {
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(next).write(to: file, options: .atomic)
+        config = next
     }
 }

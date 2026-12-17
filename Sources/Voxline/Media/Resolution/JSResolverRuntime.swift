@@ -117,6 +117,13 @@ public struct URLSessionResolverHTTPClient: ResolverHTTPClient {
     }
 }
 
+// JavaScriptCore exports this C SPI on macOS and iOS. A Swift task timeout alone
+// cannot interrupt synchronous JavaScript. The VM enforces a CPU budget per entry.
+@_silgen_name("JSContextGroupSetExecutionTimeLimit")
+private func setExecutionLimit(_ group: JSContextGroupRef, _ seconds: Double,
+                               _ callback: (@convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool)?,
+                               _ data: UnsafeMutableRawPointer?)
+
 /// Runs single-file media resolver scripts in an isolated JavaScriptCore context per invocation.
 public struct JSResolverRuntime: Sendable {
     private let httpClient: any ResolverHTTPClient
@@ -128,15 +135,21 @@ public struct JSResolverRuntime: Sendable {
         self.timeoutSeconds = timeoutSeconds
     }
 
-    public func inspectManifest(script: String) throws -> MediaResolverManifest {
+    @concurrent public func inspectManifest(script: String) async throws -> MediaResolverManifest {
+        try Task.checkCancellation()
         let vm = JSVirtualMachine()!
         let context = JSContext(virtualMachine: vm)!
+        let limit = min(timeoutSeconds, 2)
+        setExecutionLimit(JSContextGetGroup(context.jsGlobalContextRef), limit, nil, nil)
+        let deadline = ContinuousClock.now.advanced(by: .seconds(limit))
         var jsError: String?
         context.exceptionHandler = { _, value in
             jsError = value?.toString() ?? "Unknown JS error"
         }
         installBootstrap(in: context)
         context.evaluateScript(script)
+        try Task.checkCancellation()
+        if ContinuousClock.now >= deadline { throw MediaResolverError.scriptTimeout }
         if let jsError { throw MediaResolverError.invalidScript(jsError) }
         guard let registered = context.objectForKeyedSubscript("__voxline_registered"),
               !registered.isUndefined, !registered.isNull else {
@@ -154,7 +167,8 @@ public struct JSResolverRuntime: Sendable {
         guard let scheme = input.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
-        let manifest = try inspectManifest(script: script)
+        let manifest = try await inspectManifest(script: script)
+        try Task.checkCancellation()
         let queue = DispatchQueue(label: "dev.voxline.js-resolver.\(UUID().uuidString)")
         let state = ExecutionState(queue: queue)
         let client = httpClient
@@ -162,10 +176,10 @@ public struct JSResolverRuntime: Sendable {
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
-                state.setContinuation(continuation)
+                guard state.setContinuation(continuation) else { return }
 
                 let timeoutTask = Task {
-                    try? await Task.sleep(for: .seconds(timeout))
+                    do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
                     state.finish(.failure(MediaResolverError.scriptTimeout))
                 }
                 state.track(timeoutTask)
@@ -174,6 +188,7 @@ public struct JSResolverRuntime: Sendable {
                     guard !state.isFinished else { return }
                     let vm = JSVirtualMachine()!
                     let context = JSContext(virtualMachine: vm)!
+                    setExecutionLimit(JSContextGetGroup(context.jsGlobalContextRef), timeout, nil, nil)
                     state.retain(vm: vm, context: context)
                     context.exceptionHandler = { _, value in
                         state.finish(.failure(MediaResolverError.scriptFailed(value?.toString() ?? "JS exception")))
@@ -243,7 +258,6 @@ public struct JSResolverRuntime: Sendable {
                         base64Encode: function(s) { return __voxline_b64Encode(String(s)); },
                         base64Decode: function(s) { return __voxline_b64Decode(String(s)); }
                     },
-                    log: function() {},
                     fetch: function(url, options) {
                         return new Promise(function(resolve, reject) {
                             __voxline_fetch(String(url), options || {}, function(res) {
@@ -476,8 +490,14 @@ public struct JSResolverRuntime: Sendable {
 
         var isFinished: Bool { lock.withLock { $0.finished } }
 
-        func setContinuation(_ continuation: CheckedContinuation<ResolvedMediaCollection, any Error>) {
-            lock.withLock { $0.continuation = continuation }
+        func setContinuation(_ continuation: CheckedContinuation<ResolvedMediaCollection, any Error>) -> Bool {
+            let accepted = lock.withLock { state in
+                guard !state.finished else { return false }
+                state.continuation = continuation
+                return true
+            }
+            if !accepted { continuation.resume(throwing: CancellationError()) }
+            return accepted
         }
 
         func retain(vm: JSVirtualMachine, context: JSContext) {

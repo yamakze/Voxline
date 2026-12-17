@@ -127,6 +127,14 @@ struct MediaResolutionTests {
         }
         let runtime = JSResolverRuntime(httpClient: client, timeoutSeconds: 0.25)
 
+        await #expect(throws: MediaResolverError.scriptTimeout) {
+            _ = try await runtime.inspectManifest(script: "while (true) {}")
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await runtime.resolve(script: "while (true) {}", input: .init(url: URL(string: "https://example.com")!))
+        }
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
         let fileScript = """
         defineResolver({
           id: "test.file",
@@ -270,11 +278,15 @@ struct MediaResolutionTests {
         let vault = InMemoryResolverVault()
         let store = MediaResolverStore(directory: tempDir, httpClient: client, credentialVault: vault)
 
+        await store.load()
+        let id = "dev.voxline.bilibili"
+        try await store.saveSettings(["cookie": "original"], for: id)
         // Override built-in Bilibili resolver
         let overrideScript = """
         defineResolver({
           id: "dev.voxline.bilibili",
           name: "Bilibili Custom",
+          settings: [{key:"cookie", label:"Cookie", secret:true}],
           version: "2.0.0",
           hosts: ["bilibili.com", "*.bilibili.com"],
           async resolve(input, ctx) {
@@ -282,8 +294,13 @@ struct MediaResolutionTests {
           }
         });
         """
-        _ = try store.importScript(overrideScript)
-        #expect(store.resolvers.first { $0.id == "dev.voxline.bilibili" }?.isOverridingBuiltIn == true)
+        let file = tempDir.appending(path: "override.js")
+        try overrideScript.write(to: file, atomically: true, encoding: .utf8)
+        let pending = try await store.inspectImport(from: file)
+        #expect(pending.replacing?.origin == .bundled)
+        try await store.install(pending)
+        #expect(try await store.settingsValues(for: id)["cookie"] == nil)
+        try await store.saveSettings(["cookie": "custom"], for: id)
 
         let overridden = try await store.resolve(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!)
         #expect(overridden.resolverName == "Bilibili Custom")
@@ -292,6 +309,7 @@ struct MediaResolutionTests {
         // Configure remote bridge secret & plain settings and verify reload persistence
         try await store.saveSettings(["endpoint": "http://127.0.0.1:9000", "apiKey": "secret-key"], for: "dev.voxline.remote-bridge")
         let reloaded = MediaResolverStore(directory: tempDir, httpClient: client, credentialVault: vault)
+        await reloaded.load()
         let saved = try await reloaded.settingsValues(for: "dev.voxline.remote-bridge")
         #expect(saved["endpoint"] == "http://127.0.0.1:9000")
         #expect(saved["apiKey"] == "secret-key")
@@ -304,8 +322,8 @@ struct MediaResolutionTests {
         // Removing override restores built-in Bilibili
         try await reloaded.removeCustom(id: "dev.voxline.bilibili")
         let restored = try #require(reloaded.resolvers.first { $0.id == "dev.voxline.bilibili" })
-        #expect(restored.isBuiltIn == true)
-        #expect(restored.isOverridingBuiltIn == false)
+        #expect(restored.origin == .bundled)
+        #expect(try await reloaded.settingsValues(for: id)["cookie"] == "original")
     }
 
     @Test func materializerSanitizesNamesDownloadsSubtitlesAndCleansUp() async throws {

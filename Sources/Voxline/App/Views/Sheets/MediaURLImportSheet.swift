@@ -125,6 +125,7 @@ struct MediaURLImportSheet: View {
             .frame(minWidth: 600, minHeight: 460)
             #endif
         }
+        .task { await store.load() }
         .onDisappear { activeTask?.cancel() }
     }
 

@@ -17,7 +17,12 @@
       "iconURL": "https://raw.githubusercontent.com/yamakze/Voxline/master/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png",
       "tintColor": "#0A84FF",
       "category": "utilities",
-      "screenshotURLs": [],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "连接你配置的本地字幕翻译服务。"
+        }
+      },
       "versions": [
         {
           "version": "1.4.0",
@@ -26,13 +31,7 @@
           "localizedDescription": "### Before you update\n\n**Voxline 1.4.0 uses task format v9 and cannot open tasks saved by 1.3.0 or earlier.** Back up your task files and export any subtitles you need before updating. Keep the previous app if you need to continue editing older tasks. Update all devices that share new tasks through iCloud.\n\n### Improved\n\n- Long recordings start transcribing while audio extraction continues. Translation can start as soon as a stable batch of subtitles is ready.\n- Locate a failed segment in the player, transcribe it again, or confirm that you want to skip it. Skipped ranges stay marked so you can fill them in later.\n- Keep proofreading while an export runs in the background. Reopen the export to check progress or retrieve the finished video.\n- Process independent cloud requests concurrently and save checkpoints with less work on the main thread.\n\n### Fixed\n\n- Retry Whisper timing failures with new decoding windows when saved timestamps cannot be recovered. Completed segments and manual edits are preserved.\n- Keep valid media in the import batch when an accompanying subtitle file fails to load.\n- Preserve newer local edits during iCloud publication and stop queued and active original-media uploads when sync is disabled.\n\n---\n\n### 升级前请注意\n\n**Voxline 1.4.0 使用 v9 任务格式，无法打开 1.3.0 及更早版本保存的任务。** 升级前请备份任务文件，并导出需要的字幕。如需继续编辑旧任务，请保留旧版应用。通过 iCloud 共享新任务时，请同步升级各台设备。\n\n### 改进\n\n- 长音视频可边提取音频边转写，首批字幕稳定后即可开始翻译。\n- 可在播放器中定位失败片段，单独重新识别，或确认后跳过。任务会保留缺失范围，方便日后补识别。\n- 导出视频时可收起窗口继续校对，随时重新打开查看进度或取回成品。\n- 云端请求支持有界并发，保存处理进度时减少主线程开销。\n\n### 修复\n\n- Whisper 时间戳无法恢复时，改用新的推理窗口重新识别失败片段，保留已完成的结果和手动校对内容。\n- 关联字幕文件导入失败时，仍可保存同批次中有效的媒体。\n- iCloud 写入期间保留较新的本地编辑，关闭同步时停止正在进行和排队中的原媒体上传。",
           "downloadURL": "https://github.com/yamakze/Voxline/releases/download/v1.4.0/Voxline-iOS-1.4.0.ipa",
           "size": 6633668,
-          "minOSVersion": "18.0",
-          "appPermissions": {
-            "entitlements": [],
-            "privacy": {
-              "NSLocalNetworkUsageDescription": "连接你配置的本地字幕翻译服务。"
-            }
-          }
+          "minOSVersion": "18.0"
         }
       ]
     }

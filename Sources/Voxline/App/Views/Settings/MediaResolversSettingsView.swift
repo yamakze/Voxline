@@ -14,6 +14,7 @@ public struct MediaResolversSettingsView: View {
     @State private var remoteScriptURLText = ""
     @State private var isImportingURL = false
     @State private var editingResolver: InstalledMediaResolver?
+    @State private var pendingImport: MediaResolverStore.ScriptImport?
     @State private var deletingResolver: InstalledMediaResolver?
     @State private var errorMessage: String?
     @State private var statusBanner: String?
@@ -76,17 +77,30 @@ public struct MediaResolversSettingsView: View {
                 errorMessage = error.localizedDescription
             case .success(let urls):
                 guard let url = urls.first else { return }
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                do {
-                    let script = try String(contentsOf: url, encoding: .utf8)
-                    let manifest = try store.importScript(script)
-                    errorMessage = nil
-                    statusBanner = L("已导入解析器：\(manifest.name) (\(manifest.version))")
-                } catch {
-                    errorMessage = error.localizedDescription
+                Task {
+                    do { pendingImport = try await store.inspectImport(from: url) }
+                    catch { errorMessage = error.localizedDescription }
                 }
             }
+        }
+        .task { await store.load() }
+        .alert(L("安装解析器？"), isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+               presenting: pendingImport) { pending in
+            Button(L("安装")) {
+                Task {
+                    do {
+                        try await store.install(pending)
+                        errorMessage = nil
+                        statusBanner = L("已导入解析器：\(pending.manifest.name) (\(pending.manifest.version))")
+                    } catch { errorMessage = error.localizedDescription }
+                }
+            }
+            Button(L("取消"), role: .cancel) {}
+        } message: { pending in
+            let name = "\(pending.manifest.name) \(pending.manifest.version) (\(pending.id))"
+            if let old = pending.replacing {
+                Text(L("将用 \(name) 替换 \(old.manifest.name)。新脚本不会继承旧配置或凭据。"))
+            } else { Text(name) }
         }
         .sheet(isPresented: $showURLImporter) { importURLSheet }
         .sheet(item: $editingResolver) { resolver in
@@ -95,11 +109,11 @@ public struct MediaResolversSettingsView: View {
             }
         }
         .confirmationDialog(
-            deletingResolver?.isOverridingBuiltIn == true ? L("恢复内置解析器？") : L("删除自定义解析器？"),
+            deletingResolver?.origin == .override ? L("恢复内置解析器？") : L("删除自定义解析器？"),
             isPresented: Binding(get: { deletingResolver != nil }, set: { if !$0 { deletingResolver = nil } }),
             titleVisibility: .visible
         ) {
-            Button(deletingResolver?.isOverridingBuiltIn == true ? L("移除覆盖并恢复内置") : L("删除解析器"), role: .destructive) {
+            Button(deletingResolver?.origin == .override ? L("移除覆盖并恢复内置") : L("删除解析器"), role: .destructive) {
                 guard let target = deletingResolver else { return }
                 Task {
                     do {
@@ -113,7 +127,7 @@ public struct MediaResolversSettingsView: View {
             }
             Button(L("取消"), role: .cancel) { deletingResolver = nil }
         } message: {
-            Text(deletingResolver?.isOverridingBuiltIn == true
+            Text(deletingResolver?.origin == .override
                  ? L("将删除本地覆盖脚本并恢复 App 内置版本。")
                  : L("将从本设备删除该脚本及其配置与钥匙串凭据。"))
         }
@@ -133,8 +147,8 @@ public struct MediaResolversSettingsView: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
                 IconBadge(
-                    systemName: resolver.isNativeDirect ? "globe" : "puzzlepiece.extension",
-                    tint: resolver.isEnabled ? (resolver.isNativeDirect ? .blue : .indigo) : .secondary,
+                    systemName: resolver.origin == .direct ? "globe" : "puzzlepiece.extension",
+                    tint: resolver.isEnabled ? (resolver.origin == .direct ? .blue : .indigo) : .secondary,
                     size: 36, cornerRadius: 8
                 )
                 VStack(alignment: .leading, spacing: 4) {
@@ -172,8 +186,8 @@ public struct MediaResolversSettingsView: View {
                     }
                     .buttonStyle(.bordered).controlSize(.small)
                 }
-                if !resolver.isBuiltIn {
-                    Button(resolver.isOverridingBuiltIn ? L("恢复内置") : L("删除"), role: .destructive) {
+                if resolver.origin == .custom || resolver.origin == .override {
+                    Button(resolver.origin == .override ? L("恢复内置") : L("删除"), role: .destructive) {
                         deletingResolver = resolver
                     }
                     .buttonStyle(.borderless).foregroundStyle(.red).controlSize(.small)
@@ -189,10 +203,10 @@ public struct MediaResolversSettingsView: View {
     private func badge(for resolver: InstalledMediaResolver) -> some View {
         let title: String
         let tint: Color
-        if resolver.isOverridingBuiltIn {
+        if resolver.origin == .override {
             title = L("覆盖内置")
             tint = .orange
-        } else if resolver.isBuiltIn {
+        } else if resolver.origin != .custom {
             title = L("内置")
             tint = .secondary
         } else {
@@ -261,7 +275,8 @@ public struct MediaResolversSettingsView: View {
             Button(L("取消")) { showURLImporter = false }.disabled(isImportingURL)
         } footerTrailing: {
             Button(isImportingURL ? L("导入中…") : L("导入")) {
-                guard let url = URL(string: remoteScriptURLText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                guard let url = URL(string: remoteScriptURLText.trimmingCharacters(in: .whitespacesAndNewlines)),
+                      ["https", "http"].contains(url.scheme?.lowercased()) else {
                     errorMessage = MediaResolverError.invalidURL.localizedDescription
                     return
                 }
@@ -269,11 +284,11 @@ public struct MediaResolversSettingsView: View {
                 Task {
                     defer { isImportingURL = false }
                     do {
-                        let manifest = try await store.importFromURL(url)
+                        let pending = try await store.inspectImport(from: url)
                         errorMessage = nil
                         remoteScriptURLText = ""
-                        statusBanner = L("已导入解析器：\(manifest.name) (\(manifest.version))")
                         showURLImporter = false
+                        pendingImport = pending
                     } catch {
                         errorMessage = error.localizedDescription
                     }

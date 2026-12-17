@@ -77,10 +77,6 @@ def main() -> None:
         "downloadURL": f"https://github.com/{REPO}/releases/download/{args.tag}/{args.ipa.name}",
         "size": args.ipa.stat().st_size,
         "minOSVersion": min_os,
-        "appPermissions": {
-            "entitlements": [],
-            "privacy": privacy,
-        },
     }
 
     existing_versions: list[dict] = []
@@ -116,7 +112,7 @@ def main() -> None:
                 "iconURL": ICON_URL,
                 "tintColor": "#0A84FF",
                 "category": "utilities",
-                "screenshotURLs": [],
+                "appPermissions": {"entitlements": [], "privacy": privacy},
                 "versions": [entry, *existing_versions][: max(1, args.max_versions)],
             }
         ],
