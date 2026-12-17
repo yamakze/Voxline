@@ -22,8 +22,13 @@ public actor WhisperModelStore {
     private let directory: URL?
     private var loadedKit: WhisperKit?
     private var loadedModelID: String?
+    private var memoryPressureMonitor: MemoryPressureMonitor?
+    private var pendingMemoryPressureUnload = false
     private var operating = false {
-        didSet { for observer in activityObservers.values { observer.yield(operating) } }
+        didSet {
+            for observer in activityObservers.values { observer.yield(operating) }
+            if !operating, pendingMemoryPressureUnload { clearLoadedModel() }
+        }
     }
     private var activityObservers: [UUID: AsyncStream<Bool>.Continuation] = [:]
 
@@ -122,24 +127,37 @@ public actor WhisperModelStore {
         let modelDirectory = hub.localRepoLocation(.init(id: WhisperModels.repository)).appendingPathComponent(modelID)
         let tokenizer = hub.localRepoLocation(.init(id: model.tokenizerRepository))
         // Release the previous worker before loading another model to avoid holding both sets of weights.
-        loadedKit = nil
-        loadedModelID = nil
+        clearLoadedModel()
         let kit = try await Self.loadedModel(model: modelDirectory, tokenizer: tokenizer, modelID: modelID)
         try Task.checkCancellation()
         loadedKit = kit
         loadedModelID = modelID
+        if memoryPressureMonitor == nil {
+            memoryPressureMonitor = MemoryPressureMonitor { [weak self] in
+                Task { await self?.unloadIfIdle() }
+            }
+        }
+    }
+
+    private func clearLoadedModel() {
+        loadedKit = nil
+        loadedModelID = nil
+        pendingMemoryPressureUnload = false
+        memoryPressureMonitor = nil
     }
 
     public func unload(modelID: String) throws {
         guard !operating else { throw WhisperTranscriptionError.busy }
-        if loadedModelID == modelID { loadedKit = nil; loadedModelID = nil }
+        if loadedModelID == modelID { clearLoadedModel() }
     }
 
-    /// Releases a resident model when no transcription, load, or download is active.
+    /// Releases a resident model immediately when idle, or defers release until the active operation ends.
     public func unloadIfIdle() {
-        guard !operating, loadedKit != nil else { return }
-        loadedKit = nil
-        loadedModelID = nil
+        if operating {
+            if loadedKit != nil { pendingMemoryPressureUnload = true }
+            return
+        }
+        clearLoadedModel()
     }
 
     public func delete(modelID: String) throws {
@@ -270,4 +288,16 @@ public actor WhisperModelStore {
         guard kit.modelState == .loaded else { throw WhisperModelError.notInstalled }
         return kit
     }
+}
+
+private final class MemoryPressureMonitor: @unchecked Sendable {
+    private let source: any DispatchSourceMemoryPressure
+
+    init(onPressure: @escaping @Sendable () -> Void) {
+        source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical], queue: .global(qos: .utility))
+        source.setEventHandler(handler: onPressure)
+        source.resume()
+    }
+
+    deinit { source.cancel() }
 }

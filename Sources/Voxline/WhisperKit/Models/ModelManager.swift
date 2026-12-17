@@ -31,13 +31,9 @@ public struct WhisperModelDescriptor: Identifiable, Sendable {
     public let expectedSizeMB: Double
     public let isBaseline: Bool
 
-    /// True on iOS devices with under 6 GiB physical RAM when loading this model risks Jetsam termination.
+    /// True on devices with under 6 GiB physical RAM when loading this model risks memory pressure termination.
     public var exceedsRecommendedDeviceMemory: Bool {
-        #if os(iOS)
         Self.exceedsMemoryBudget(expectedSizeMB: expectedSizeMB, physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory)
-        #else
-        false
-        #endif
     }
 
     public static func exceedsMemoryBudget(expectedSizeMB: Double, physicalMemoryBytes: UInt64) -> Bool {
