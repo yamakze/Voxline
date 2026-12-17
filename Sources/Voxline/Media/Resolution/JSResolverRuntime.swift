@@ -1,0 +1,530 @@
+import CryptoKit
+import Foundation
+@preconcurrency import JavaScriptCore
+import os
+import VoxlineCore
+
+public struct ResolverHTTPRequest: Equatable, Sendable {
+    public let url: URL
+    public let method: String
+    public let headers: [String: String]
+    public let body: Data?
+    public let followRedirects: Bool
+
+    public init(url: URL, method: String = "GET", headers: [String: String] = [:],
+                body: Data? = nil, followRedirects: Bool = true) {
+        self.url = url
+        self.method = method
+        self.headers = headers
+        self.body = body
+        self.followRedirects = followRedirects
+    }
+}
+
+public struct ResolverHTTPResponse: Equatable, Sendable {
+    public let status: Int
+    public let url: URL
+    public let headers: [String: String]
+    public let body: Data
+
+    public init(status: Int, url: URL, headers: [String: String] = [:], body: Data = Data()) {
+        self.status = status
+        self.url = url
+        self.headers = headers
+        self.body = body
+    }
+
+    public var text: String { String(decoding: body, as: UTF8.self) }
+}
+
+public protocol ResolverHTTPClient: Sendable {
+    func send(_ request: ResolverHTTPRequest) async throws -> ResolverHTTPResponse
+}
+
+public struct URLSessionResolverHTTPClient: ResolverHTTPClient {
+    public static let maxResponseBytes = 8 * 1_048_576
+    private let timeoutInterval: TimeInterval
+
+    public init(timeoutInterval: TimeInterval = 20) {
+        self.timeoutInterval = timeoutInterval
+    }
+
+    public func send(_ request: ResolverHTTPRequest) async throws -> ResolverHTTPResponse {
+        guard let scheme = request.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw MediaResolverError.unsupportedScheme
+        }
+        var urlRequest = URLRequest(url: request.url, timeoutInterval: timeoutInterval)
+        urlRequest.httpMethod = request.method
+        for (key, value) in request.headers {
+            urlRequest.setValue(value, forHTTPHeaderField: key)
+        }
+        urlRequest.httpBody = request.body
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeoutInterval
+        configuration.timeoutIntervalForResource = timeoutInterval * 2
+        let delegate = RedirectDelegate(followRedirects: request.followRedirects)
+        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (bytes, response) = try await session.bytes(for: urlRequest)
+            guard let http = response as? HTTPURLResponse else {
+                throw MediaResolverError.networkFailed("Non-HTTP response")
+            }
+            if http.expectedContentLength > Int64(Self.maxResponseBytes) {
+                throw MediaResolverError.responseTooLarge
+            }
+            var data = Data()
+            if http.expectedContentLength > 0 {
+                data.reserveCapacity(Int(http.expectedContentLength))
+            }
+            for try await byte in bytes {
+                data.append(byte)
+                if data.count > Self.maxResponseBytes {
+                    throw MediaResolverError.responseTooLarge
+                }
+            }
+            var normalizedHeaders: [String: String] = [:]
+            for (key, value) in http.allHeaderFields {
+                normalizedHeaders[String(describing: key).lowercased()] = String(describing: value)
+            }
+            return ResolverHTTPResponse(status: http.statusCode, url: http.url ?? request.url,
+                                        headers: normalizedHeaders, body: data)
+        } catch let error as MediaResolverError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw MediaResolverError.networkFailed(error.localizedDescription)
+        }
+    }
+
+    private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+        let followRedirects: Bool
+        init(followRedirects: Bool) { self.followRedirects = followRedirects }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) {
+            guard followRedirects,
+                  let scheme = request.url?.scheme?.lowercased(),
+                  scheme == "http" || scheme == "https" else {
+                completionHandler(nil)
+                return
+            }
+            completionHandler(request)
+        }
+    }
+}
+
+/// Runs single-file media resolver scripts in an isolated JavaScriptCore context per invocation.
+public struct JSResolverRuntime: Sendable {
+    private let httpClient: any ResolverHTTPClient
+    private let timeoutSeconds: Double
+
+    public init(httpClient: any ResolverHTTPClient = URLSessionResolverHTTPClient(),
+                timeoutSeconds: Double = 30) {
+        self.httpClient = httpClient
+        self.timeoutSeconds = timeoutSeconds
+    }
+
+    public func inspectManifest(script: String) throws -> MediaResolverManifest {
+        let vm = JSVirtualMachine()!
+        let context = JSContext(virtualMachine: vm)!
+        var jsError: String?
+        context.exceptionHandler = { _, value in
+            jsError = value?.toString() ?? "Unknown JS error"
+        }
+        installBootstrap(in: context)
+        context.evaluateScript(script)
+        if let jsError { throw MediaResolverError.invalidScript(jsError) }
+        guard let registered = context.objectForKeyedSubscript("__voxline_registered"),
+              !registered.isUndefined, !registered.isNull else {
+            throw MediaResolverError.invalidScript(String(localized: "脚本未调用 defineResolver(...) 注册解析器。", bundle: voxlineLocalizationBundle))
+        }
+        guard let resolveFn = registered.forProperty("resolve"), !resolveFn.isUndefined,
+              context.evaluateScript("typeof __voxline_registered.resolve === 'function'")?.toBool() == true else {
+            throw MediaResolverError.invalidScript(String(localized: "解析器缺少 resolve(input, ctx) 函数。", bundle: voxlineLocalizationBundle))
+        }
+        return try parseManifest(from: registered)
+    }
+
+    public func resolve(script: String, input: MediaResolverInput,
+                        settings: [String: String] = [:]) async throws -> ResolvedMediaCollection {
+        guard let scheme = input.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw MediaResolverError.unsupportedScheme
+        }
+        let manifest = try inspectManifest(script: script)
+        let queue = DispatchQueue(label: "dev.voxline.js-resolver.\(UUID().uuidString)")
+        let state = ExecutionState(queue: queue)
+        let client = httpClient
+        let timeout = timeoutSeconds
+
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                state.setContinuation(continuation)
+
+                let timeoutTask = Task {
+                    try? await Task.sleep(for: .seconds(timeout))
+                    state.finish(.failure(MediaResolverError.scriptTimeout))
+                }
+                state.track(timeoutTask)
+
+                queue.async {
+                    guard !state.isFinished else { return }
+                    let vm = JSVirtualMachine()!
+                    let context = JSContext(virtualMachine: vm)!
+                    state.retain(vm: vm, context: context)
+                    context.exceptionHandler = { _, value in
+                        state.finish(.failure(MediaResolverError.scriptFailed(value?.toString() ?? "JS exception")))
+                    }
+                    installBootstrap(in: context)
+                    installBridge(in: context, queue: queue, client: client, state: state)
+                    context.evaluateScript(script)
+                    guard !state.isFinished else { return }
+
+                    let onSuccess: @convention(block) (JSValue) -> Void = { value in
+                        do {
+                            let parsed = try Self.parseCollection(from: value, manifest: manifest)
+                            state.finish(.success(parsed))
+                        } catch {
+                            state.finish(.failure(error))
+                        }
+                    }
+                    let onFailure: @convention(block) (JSValue) -> Void = { value in
+                        let message = value.forProperty("message")?.toString() ?? value.toString() ?? "Resolver error"
+                        state.finish(.failure(MediaResolverError.scriptFailed(message)))
+                    }
+                    context.setObject(onSuccess, forKeyedSubscript: "__voxline_onSuccess" as NSString)
+                    context.setObject(onFailure, forKeyedSubscript: "__voxline_onFailure" as NSString)
+
+                    let inputDict: [String: Any] = [
+                        "url": input.url.absoluteString,
+                        "preferAudioOnly": input.preferAudioOnly
+                    ]
+                    context.setObject(inputDict, forKeyedSubscript: "__voxline_input" as NSString)
+                    context.setObject(settings, forKeyedSubscript: "__voxline_settings" as NSString)
+                    context.evaluateScript("""
+                        (function() {
+                            try {
+                                var ctx = __voxline_makeCtx(__voxline_settings);
+                                Promise.resolve(__voxline_registered.resolve(__voxline_input, ctx))
+                                    .then(function(result) { __voxline_onSuccess(result); })
+                                    .catch(function(err) { __voxline_onFailure(err); });
+                            } catch (err) {
+                                __voxline_onFailure(err);
+                            }
+                        })();
+                        """)
+                }
+            }
+        } onCancel: {
+            state.finish(.failure(CancellationError()))
+        }
+    }
+
+    private func installBootstrap(in context: JSContext) {
+        context.evaluateScript("""
+            var __voxline_registered = null;
+            function defineResolver(def) {
+                if (!def || typeof def !== 'object') {
+                    throw new Error('defineResolver expects an object');
+                }
+                __voxline_registered = def;
+                return def;
+            }
+            function __voxline_makeCtx(settings) {
+                return {
+                    settings: Object.freeze(Object.assign({}, settings || {})),
+                    crypto: {
+                        md5: function(s) { return __voxline_md5(String(s)); },
+                        sha256: function(s) { return __voxline_sha256(String(s)); },
+                        hmacSha256: function(key, s) { return __voxline_hmacSha256(String(key), String(s)); },
+                        base64Encode: function(s) { return __voxline_b64Encode(String(s)); },
+                        base64Decode: function(s) { return __voxline_b64Decode(String(s)); }
+                    },
+                    log: function() {},
+                    fetch: function(url, options) {
+                        return new Promise(function(resolve, reject) {
+                            __voxline_fetch(String(url), options || {}, function(res) {
+                                res.text = function() { return Promise.resolve(res._body); };
+                                res.json = function() {
+                                    return new Promise(function(ok, fail) {
+                                        try { ok(JSON.parse(res._body)); } catch (e) { fail(e); }
+                                    });
+                                };
+                                resolve(res);
+                            }, function(err) {
+                                reject(new Error(String(err)));
+                            });
+                        });
+                    }
+                };
+            }
+            """)
+    }
+
+    private func installBridge(in context: JSContext, queue: DispatchQueue,
+                               client: any ResolverHTTPClient, state: ExecutionState) {
+        let md5Block: @convention(block) (String) -> String = { text in
+            Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let sha256Block: @convention(block) (String) -> String = { text in
+            SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
+        let hmacBlock: @convention(block) (String, String) -> String = { key, text in
+            let code = HMAC<SHA256>.authenticationCode(for: Data(text.utf8), using: SymmetricKey(data: Data(key.utf8)))
+            return code.map { String(format: "%02x", $0) }.joined()
+        }
+        let b64EncodeBlock: @convention(block) (String) -> String = { text in
+            Data(text.utf8).base64EncodedString()
+        }
+        let b64DecodeBlock: @convention(block) (String) -> String = { text in
+            guard let data = Data(base64Encoded: text) else { return "" }
+            return String(decoding: data, as: UTF8.self)
+        }
+        context.setObject(md5Block, forKeyedSubscript: "__voxline_md5" as NSString)
+        context.setObject(sha256Block, forKeyedSubscript: "__voxline_sha256" as NSString)
+        context.setObject(hmacBlock, forKeyedSubscript: "__voxline_hmacSha256" as NSString)
+        context.setObject(b64EncodeBlock, forKeyedSubscript: "__voxline_b64Encode" as NSString)
+        context.setObject(b64DecodeBlock, forKeyedSubscript: "__voxline_b64Decode" as NSString)
+
+        let fetchBlock: @convention(block) (String, JSValue, JSValue, JSValue) -> Void = { urlString, options, resolveCallback, rejectCallback in
+            guard let url = URL(string: urlString),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+                rejectCallback.call(withArguments: ["Invalid HTTP(S) URL"])
+                return
+            }
+            let opts = options.toDictionary() as? [String: Any] ?? [:]
+            let method = (opts["method"] as? String)?.uppercased() ?? "GET"
+            var headers: [String: String] = [:]
+            if let rawHeaders = opts["headers"] as? [String: Any] {
+                for (key, value) in rawHeaders { headers[key] = String(describing: value) }
+            }
+            let body: Data?
+            if let bodyString = opts["body"] as? String {
+                body = Data(bodyString.utf8)
+            } else if let bodyObject = opts["body"], JSONSerialization.isValidJSONObject(bodyObject) {
+                body = try? JSONSerialization.data(withJSONObject: bodyObject)
+            } else {
+                body = nil
+            }
+            let followRedirects = (opts["followRedirects"] as? Bool) ?? true
+            let managedResolve = JSManagedValue(value: resolveCallback)!
+            let managedReject = JSManagedValue(value: rejectCallback)!
+            state.addManaged(managedResolve, managedReject)
+
+            let task = Task {
+                do {
+                    let response = try await client.send(ResolverHTTPRequest(
+                        url: url, method: method, headers: headers, body: body, followRedirects: followRedirects
+                    ))
+                    queue.async {
+                        guard !state.isFinished, let callback = managedResolve.value else { return }
+                        let payload: [String: Any] = [
+                            "status": response.status,
+                            "ok": (200..<300).contains(response.status),
+                            "url": response.url.absoluteString,
+                            "headers": response.headers,
+                            "_body": response.text
+                        ]
+                        callback.call(withArguments: [payload])
+                    }
+                } catch {
+                    queue.async {
+                        guard !state.isFinished, let callback = managedReject.value else { return }
+                        callback.call(withArguments: [error.localizedDescription])
+                    }
+                }
+            }
+            state.track(task)
+        }
+        context.setObject(fetchBlock, forKeyedSubscript: "__voxline_fetch" as NSString)
+    }
+
+    private func parseManifest(from object: JSValue) throws -> MediaResolverManifest {
+        guard let dict = object.toDictionary() as? [String: Any] else {
+            throw MediaResolverError.invalidManifest("Manifest must be an object")
+        }
+        let id = (dict["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let name = (dict["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let version = (dict["version"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let summary = (dict["summary"] as? String ?? dict["description"] as? String)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let author = (dict["author"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hosts = (dict["hosts"] as? [Any])?.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty } ?? []
+        let pathPatterns = (dict["pathPatterns"] as? [Any])?.compactMap { $0 as? String }.filter { !$0.isEmpty } ?? []
+        var settings: [MediaResolverSettingField] = []
+        if let rawSettings = dict["settings"] as? [[String: Any]] {
+            for item in rawSettings {
+                let key = (item["key"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let label = (item["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let placeholder = item["placeholder"] as? String
+                let secret = item["secret"] as? Bool ?? false
+                let required = item["required"] as? Bool ?? false
+                let defaultValue = item["defaultValue"] as? String
+                settings.append(MediaResolverSettingField(key: key, label: label, placeholder: placeholder,
+                                                          secret: secret, required: required, defaultValue: defaultValue))
+            }
+        }
+        let manifest = MediaResolverManifest(id: id, name: name, version: version,
+                                             summary: summary?.isEmpty == true ? nil : summary,
+                                             author: author?.isEmpty == true ? nil : author,
+                                             hosts: hosts, pathPatterns: pathPatterns, settings: settings)
+        try manifest.validate()
+        return manifest
+    }
+
+    private static func parseCollection(from value: JSValue, manifest: MediaResolverManifest) throws -> ResolvedMediaCollection {
+        guard let dict = value.toDictionary() as? [String: Any] else {
+            throw MediaResolverError.emptyResult
+        }
+        let collectionTitle = (dict["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawItems: [[String: Any]]
+        if let list = dict["items"] as? [[String: Any]] {
+            rawItems = list
+        } else if let streams = dict["streams"] as? [[String: Any]] {
+            rawItems = [["title": collectionTitle ?? manifest.name, "streams": streams, "subtitles": dict["subtitles"] ?? []]]
+        } else {
+            throw MediaResolverError.emptyResult
+        }
+        var items: [ResolvedMediaItem] = []
+        for rawItem in rawItems {
+            let itemTitle = ((rawItem["title"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                .flatMap { $0.isEmpty ? nil : $0 } ?? collectionTitle ?? manifest.name
+            guard let rawStreams = rawItem["streams"] as? [[String: Any]], !rawStreams.isEmpty else { continue }
+            var streams: [ResolvedMediaStream] = []
+            for rawStream in rawStreams {
+                guard let urlString = rawStream["url"] as? String,
+                      let url = URL(string: urlString),
+                      let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
+                let rawFormat = (rawStream["format"] as? String)?.lowercased()
+                let format: ResolvedMediaFormat
+                if let rawFormat {
+                    guard let parsed = ResolvedMediaFormat(rawValue: rawFormat) ?? ResolvedMediaFormat.from(pathExtension: rawFormat) else {
+                        throw MediaResolverError.unsupportedMediaFormat(rawFormat)
+                    }
+                    format = parsed
+                } else if let guessed = ResolvedMediaFormat.from(pathExtension: url.pathExtension) {
+                    format = guessed
+                } else {
+                    throw MediaResolverError.unsupportedMediaFormat(url.pathExtension.isEmpty ? "unknown" : url.pathExtension)
+                }
+                let kind: TaskMediaKind
+                if let rawKind = (rawStream["kind"] as? String)?.lowercased(),
+                   let parsedKind = TaskMediaKind(rawValue: rawKind) {
+                    kind = parsedKind
+                } else {
+                    kind = format.defaultKind
+                }
+                let label = ((rawStream["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                    .flatMap { $0.isEmpty ? nil : $0 } ?? format.rawValue.uppercased()
+                var headers: [String: String] = [:]
+                if let rawHeaders = rawStream["headers"] as? [String: Any] {
+                    for (key, value) in rawHeaders { headers[key] = String(describing: value) }
+                }
+                let byteCount: Int64?
+                if let number = rawStream["byteCount"] as? NSNumber, number.int64Value > 0 {
+                    byteCount = number.int64Value
+                } else {
+                    byteCount = nil
+                }
+                streams.append(ResolvedMediaStream(label: label, kind: kind, format: format,
+                                                   url: url, headers: headers, byteCount: byteCount))
+            }
+            guard !streams.isEmpty else { continue }
+            var subtitles: [ResolvedMediaSubtitle] = []
+            if let rawSubs = rawItem["subtitles"] as? [[String: Any]] {
+                for rawSub in rawSubs {
+                    guard let urlString = rawSub["url"] as? String,
+                          let url = URL(string: urlString),
+                          let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
+                    let rawFormat = (rawSub["format"] as? String)?.lowercased() ?? url.pathExtension.lowercased()
+                    guard let format = SubtitleFileFormat(rawValue: rawFormat) else { continue }
+                    let label = ((rawSub["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
+                        .flatMap { $0.isEmpty ? nil : $0 } ?? format.rawValue.uppercased()
+                    let language = (rawSub["language"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    var headers: [String: String] = [:]
+                    if let rawHeaders = rawSub["headers"] as? [String: Any] {
+                        for (key, value) in rawHeaders { headers[key] = String(describing: value) }
+                    }
+                    subtitles.append(ResolvedMediaSubtitle(label: label, language: language?.isEmpty == true ? nil : language,
+                                                           format: format, url: url, headers: headers))
+                }
+            }
+            items.append(ResolvedMediaItem(title: itemTitle, streams: streams, subtitles: subtitles))
+        }
+        guard !items.isEmpty else { throw MediaResolverError.emptyResult }
+        return ResolvedMediaCollection(resolverID: manifest.id, resolverName: manifest.name,
+                                       title: collectionTitle?.isEmpty == true ? nil : collectionTitle, items: items)
+    }
+
+    private final class ExecutionState: @unchecked Sendable {
+        private struct Storage {
+            var finished = false
+            var continuation: CheckedContinuation<ResolvedMediaCollection, any Error>?
+            var tasks: [Task<Void, Never>] = []
+            var vm: JSVirtualMachine?
+            var context: JSContext?
+            var managed: [JSManagedValue] = []
+        }
+        private let queue: DispatchQueue
+        private let lock = OSAllocatedUnfairLock(initialState: Storage())
+
+        init(queue: DispatchQueue) { self.queue = queue }
+
+        var isFinished: Bool { lock.withLock { $0.finished } }
+
+        func setContinuation(_ continuation: CheckedContinuation<ResolvedMediaCollection, any Error>) {
+            lock.withLock { $0.continuation = continuation }
+        }
+
+        func retain(vm: JSVirtualMachine, context: JSContext) {
+            lock.withLock {
+                $0.vm = vm
+                $0.context = context
+            }
+        }
+
+        func addManaged(_ values: JSManagedValue...) {
+            lock.withLock { state in
+                guard !state.finished, let vm = state.vm, let context = state.context else { return }
+                for value in values {
+                    vm.addManagedReference(value, withOwner: context)
+                    state.managed.append(value)
+                }
+            }
+        }
+
+        func track(_ task: Task<Void, Never>) {
+            let cancelImmediately = lock.withLock { state -> Bool in
+                if state.finished { return true }
+                state.tasks.append(task)
+                return false
+            }
+            if cancelImmediately { task.cancel() }
+        }
+
+        func finish(_ result: Result<ResolvedMediaCollection, any Error>) {
+            let (continuation, tasks, retained) = lock.withLock { state -> (CheckedContinuation<ResolvedMediaCollection, any Error>?, [Task<Void, Never>], (JSVirtualMachine?, JSContext?, [JSManagedValue])) in
+                guard !state.finished else { return (nil, [], (nil, nil, [])) }
+                state.finished = true
+                let cont = state.continuation
+                state.continuation = nil
+                let tracked = state.tasks
+                state.tasks.removeAll()
+                let jsObjects = (state.vm, state.context, state.managed)
+                state.managed.removeAll()
+                state.context = nil
+                state.vm = nil
+                return (cont, tracked, jsObjects)
+            }
+            for task in tasks { task.cancel() }
+            if retained.0 != nil || retained.1 != nil || !retained.2.isEmpty {
+                queue.async { _ = retained }
+            }
+            continuation?.resume(with: result)
+        }
+    }
+}

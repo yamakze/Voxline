@@ -18,6 +18,8 @@ public struct TaskConfigurationView: View {
     @State private var dropTask: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
     @State private var showMediaImporter = false
+    @State private var showURLImporter = false
+    @State private var uncommittedManagedURLs: Set<URL> = []
     @State private var confirmTranslationReplacement = false
     @State private var showModelManager = false
     @State private var showTranslationSettings = false
@@ -31,7 +33,6 @@ public struct TaskConfigurationView: View {
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var isImportingPhotos = false
     @State private var photoImportTask: Task<Void, Never>?
-    @State private var uncommittedPhotoURLs: Set<URL> = []
     #endif
 
     private let modelManager = ModelManager.shared
@@ -119,6 +120,17 @@ public struct TaskConfigurationView: View {
                 if session.selectedCloudServiceID == nil { session.selectedCloudServiceID = cloudStore.services.first?.id }
             } content: { CloudTranscriptionServicesSettingsView(referencedSettings: session.originalTask.parameters.transcription) }
         }
+        .sheet(isPresented: $showURLImporter) {
+            MediaURLImportSheet { imported in
+                let urls = imported.map(\.url)
+                let titles = Dictionary(uniqueKeysWithValues: imported.map { ($0.url, $0.title) })
+                let subtitles = Dictionary(uniqueKeysWithValues: imported.compactMap { item in
+                    item.subtitle.map { (item.url, $0) }
+                })
+                uncommittedManagedURLs.formUnion(urls)
+                session.importMediaURLs(urls, titles: titles, preloadedSubtitles: subtitles)
+            }
+        }
         .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: [
             .mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video"), .mpeg4Audio, .mp3, .wav
         ], allowsMultipleSelection: true) { result in
@@ -166,9 +178,9 @@ public struct TaskConfigurationView: View {
             dropTask?.cancel(); session.cancelImport(); session.releaseScopedResources(); saveTask?.cancel()
             #if os(iOS)
             photoImportTask?.cancel()
-            IOSPhotoVideoLoader.cleanupImported(uncommittedPhotoURLs)
-            uncommittedPhotoURLs.removeAll()
             #endif
+            RemoteMediaMaterializer.cleanup(uncommittedManagedURLs)
+            uncommittedManagedURLs.removeAll()
         }
         .onAppear {
             if session.translates && session.selectedServiceID == nil { session.selectedServiceID = serviceStore.services.first?.id }
@@ -202,12 +214,17 @@ public struct TaskConfigurationView: View {
                 Menu {
                     Button { showMediaImporter = true } label: { Label(L("从“文件”选择…"), systemImage: "folder") }
                     Button { showPhotoPicker = true } label: { Label(L("从相册选择视频…"), systemImage: "photo.on.rectangle") }
+                    Button { showURLImporter = true } label: { Label(L("从链接导入…"), systemImage: "link.badge.plus") }
                 } label: { Label(L("添加…"), systemImage: "plus") }
                     .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting || isImportingPhotos)
                 #else
-                Button { showMediaImporter = true } label: { Label(L("添加…"), systemImage: "plus") }
-                    .keyboardShortcut("i")
-                    .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting)
+                HStack(spacing: 6) {
+                    Button { showURLImporter = true } label: { Label(L("从链接…"), systemImage: "link.badge.plus") }
+                        .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting)
+                    Button { showMediaImporter = true } label: { Label(L("添加…"), systemImage: "plus") }
+                        .keyboardShortcut("i")
+                        .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting)
+                }
                 #endif
             }
             .padding(.horizontal, 16).padding(.vertical, 10).background(Color.voxlineControlBackground)
@@ -281,7 +298,7 @@ public struct TaskConfigurationView: View {
             HStack(alignment: .top, spacing: 10) {
                 IconBadge(systemName: cand.kind == .video ? "film" : "waveform", tint: cand.kind == .video ? .blue : .purple, size: 40, cornerRadius: 6)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(cand.url.lastPathComponent).font(.system(size: 13, weight: .semibold)).lineLimit(1)
+                    Text(cand.displayTitle ?? cand.url.lastPathComponent).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     if let inspection = cand.inspection {
                         HStack(spacing: 6) {
                             Text(cand.kind == .video ? L("视频") : L("音频"))
@@ -488,11 +505,9 @@ public struct TaskConfigurationView: View {
     private func commitTask(discardingTranslations: Bool = false) async {
         do {
             _ = try await session.commit(comparedTo: currentTask, discardingTranslations: discardingTranslations, onCommit: onCommit)
-            #if os(iOS)
             let committedURLs = Set(session.candidates.map(\.url))
-            IOSPhotoVideoLoader.cleanupImported(uncommittedPhotoURLs.subtracting(committedURLs))
-            uncommittedPhotoURLs.removeAll()
-            #endif
+            RemoteMediaMaterializer.cleanup(uncommittedManagedURLs.subtracting(committedURLs))
+            uncommittedManagedURLs.removeAll()
             dismiss()
         } catch TaskValidationError.translationReplacementRequired { confirmTranslationReplacement = true }
         catch { session.errorMessage = error.localizedDescription }
@@ -510,7 +525,7 @@ public struct TaskConfigurationView: View {
                 return
             }
             if !urls.isEmpty {
-                uncommittedPhotoURLs.formUnion(urls)
+                uncommittedManagedURLs.formUnion(urls)
                 session.importMediaURLs(urls)
             }
             if !errors.isEmpty { session.errorMessage = errors.joined(separator: "\n") }
@@ -531,6 +546,8 @@ public struct TaskConfigurationView: View {
                     .buttonStyle(.bordered).controlSize(.small)
                 Button { showPhotoPicker = true } label: { Label(L("从相册选择"), systemImage: "photo.on.rectangle") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
+                Button { showURLImporter = true } label: { Label(L("从链接导入"), systemImage: "link.badge.plus") }
+                    .buttonStyle(.bordered).controlSize(.small)
             }
             .disabled(session.isInspecting || isImportingPhotos)
         }
@@ -541,27 +558,30 @@ public struct TaskConfigurationView: View {
         ))
         .padding(14)
         #else
-        Button { showMediaImporter = true } label: {
-            VStack(spacing: 14) {
-                IconBadge(systemName: isDropTargeted ? "arrow.down.circle.fill" : "waveform.badge.plus",
-                          tint: isDropTargeted ? .accentColor : .secondary, size: 58, cornerRadius: 16)
-                VStack(spacing: 5) {
-                    Text(L("拖入音视频文件")).font(.system(size: 14, weight: .semibold)).foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary)
-                    Text(L("支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式")).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                }
-                Label(L("选择文件…"), systemImage: "folder").padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Color.secondary.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
+        VStack(spacing: 14) {
+            IconBadge(systemName: isDropTargeted ? "arrow.down.circle.fill" : "waveform.badge.plus",
+                      tint: isDropTargeted ? .accentColor : .secondary, size: 58, cornerRadius: 16)
+            VStack(spacing: 5) {
+                Text(L("拖入音视频文件")).font(.system(size: 14, weight: .semibold)).foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary)
+                Text(L("支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式")).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
-            .padding(.vertical, 36).padding(.horizontal, 20).frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(isDropTargeted ? Color.accentColor.opacity(0.06) : Color.secondary.opacity(0.02)))
-            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(
-                isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.24),
-                style: StrokeStyle(lineWidth: isDropTargeted ? 2.0 : 1.2, dash: isDropTargeted ? [] : [6, 4])
-            ))
-            .contentShape(Rectangle())
-            .animation(.easeInOut(duration: 0.2), value: isDropTargeted)
+            HStack(spacing: 10) {
+                Button { showMediaImporter = true } label: { Label(L("选择文件…"), systemImage: "folder") }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+                Button { showURLImporter = true } label: { Label(L("从链接导入…"), systemImage: "link.badge.plus") }
+                    .buttonStyle(.bordered).controlSize(.small)
+            }
+            .disabled(session.isInspecting)
         }
-        .buttonStyle(.plain).padding(14)
+        .padding(.vertical, 36).padding(.horizontal, 20).frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(isDropTargeted ? Color.accentColor.opacity(0.06) : Color.secondary.opacity(0.02)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(
+            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.24),
+            style: StrokeStyle(lineWidth: isDropTargeted ? 2.0 : 1.2, dash: isDropTargeted ? [] : [6, 4])
+        ))
+        .contentShape(Rectangle())
+        .animation(.easeInOut(duration: 0.2), value: isDropTargeted)
+        .padding(14)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { handleDroppedProviders($0) }
         #endif
     }

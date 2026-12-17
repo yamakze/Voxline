@@ -52,3 +52,31 @@
 "内嵌字幕的文本或时间无法读取。" = "Cannot read the embedded subtitle text or timing.";
 
 "“%@”位于云端尚未下载，已请求下载，请稍后重试。" = "“%1$@” is in iCloud and not downloaded yet. A download has been requested; try again shortly.";
+
+"解析器 ID 仅允许字母、数字、点、下划线和连字符。" = "Resolver IDs may only contain letters, digits, dots, underscores, and hyphens.";
+"解析器名称不能为空。" = "Resolver name cannot be empty.";
+"解析器版本不能为空。" = "Resolver version cannot be empty.";
+"解析器至少需要声明一个匹配域名。" = "A resolver must declare at least one matching host.";
+"解析器配置项键名无效或重复。" = "Resolver setting key is invalid or duplicated.";
+"解析器配置项标签不能为空。" = "Resolver setting label cannot be empty.";
+"解析器路径匹配规则无效。" = "Resolver path pattern is invalid.";
+"请输入有效的 HTTP 或 HTTPS 链接。" = "Enter a valid HTTP or HTTPS URL.";
+"仅支持 HTTP 与 HTTPS 协议链接。" = "Only HTTP and HTTPS URLs are supported.";
+"没有匹配的媒体解析器，可检查链接或导入对应解析器。" = "No matching media resolver found. Check the URL or import a resolver.";
+"找不到指定的媒体解析器：%@。" = "Media resolver not found: %1$@.";
+"解析器“%@”缺少必填配置：%@。" = "Resolver “%1$@” is missing a required setting: %2$@.";
+"解析器声明无效：%@" = "Invalid resolver manifest: %1$@";
+"解析器脚本无效：%@" = "Invalid resolver script: %1$@";
+"媒体解析超时，请检查网络或解析器脚本。" = "Media resolution timed out. Check your network or the resolver script.";
+"解析失败：%@" = "Resolution failed: %1$@";
+"解析器未返回可导入的音视频流。" = "The resolver returned no importable media streams.";
+"当前不支持“%@”流格式，仅支持 MP4、MOV、M4V、M4A、MP3、WAV 与 HLS。" = "Stream format “%1$@” is not supported. Supported formats are MP4, MOV, M4V, M4A, MP3, WAV, and HLS.";
+"网络请求失败：%@" = "Network request failed: %1$@";
+"解析器单次网络响应超出体积限制。" = "The resolver response exceeded the size limit.";
+"媒体下载失败：%@" = "Media download failed: %1$@";
+"HLS 媒体转存失败：%@" = "HLS export failed: %1$@";
+"解析器钥匙串读写失败（%d）。" = "Resolver Keychain error (%1$d).";
+"脚本未调用 defineResolver(...) 注册解析器。" = "Script did not call defineResolver(...) to register a resolver.";
+"解析器缺少 resolve(input, ctx) 函数。" = "Resolver is missing a resolve(input, ctx) function.";
+"不能覆盖系统内置直链解析器 ID。" = "Cannot override the built-in direct URL resolver ID.";
+"当前系统不支持导出此 HLS 流。" = "This system cannot export this HLS stream.";

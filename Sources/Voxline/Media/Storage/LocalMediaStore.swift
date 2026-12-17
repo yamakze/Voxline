@@ -110,6 +110,25 @@ public actor LocalMediaStore {
 
     public static func recordPrefix(_ mediaID: UUID) -> String { mediaID.uuidString + "-" }
 
+    /// Resolves a bookmark record without UI and returns its per-item managed container if it lives under `managedRoots`.
+    public nonisolated static func managedContainerDirectory(inRecordFile file: URL, managedRoots: [URL]) -> URL? {
+        guard let data = try? Data(contentsOf: file),
+              let record = try? JSONDecoder().decode(MediaBookmarkRecord.self, from: data),
+              !record.bookmark.isEmpty else { return nil }
+        var stale = false
+        #if os(macOS)
+        let options: URL.BookmarkResolutionOptions = [.withSecurityScope, .withoutUI]
+        #else
+        let options: URL.BookmarkResolutionOptions = [.withoutUI]
+        #endif
+        guard let target = try? URL(resolvingBookmarkData: record.bookmark, options: options,
+                                    relativeTo: nil, bookmarkDataIsStale: &stale) else { return nil }
+        let parent = target.deletingLastPathComponent().standardizedFileURL
+        let root = parent.deletingLastPathComponent().standardizedFileURL
+        guard managedRoots.contains(where: { $0.standardizedFileURL == root }) else { return nil }
+        return parent
+    }
+
     private func scopedRecordURL(mediaID: UUID, identity: MediaIdentity) throws -> URL {
         try baseDirectory()
             .appendingPathComponent("\(Self.recordPrefix(mediaID))\(identity.fingerprint)-\(identity.audioTrackID)")

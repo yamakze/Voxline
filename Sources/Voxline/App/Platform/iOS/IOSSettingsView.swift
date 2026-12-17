@@ -8,6 +8,7 @@ struct IOSSettingsView: View {
             Section(String(localized: "本地处理", bundle: appLocalizationBundle)) {
                 NavigationLink { ModelManagementView() } label: { Label(String(localized: "模型管理", bundle: appLocalizationBundle), systemImage: "cpu") }
                 NavigationLink { IOSAppleLanguagesView() } label: { Label(String(localized: "Apple 本机翻译", bundle: appLocalizationBundle), systemImage: "character.book.closed") }
+                NavigationLink { MediaResolversSettingsView() } label: { Label(String(localized: "媒体解析器", bundle: appLocalizationBundle), systemImage: "puzzlepiece.extension") }
             }
             Section(String(localized: "同步", bundle: appLocalizationBundle)) {
                 NavigationLink { TaskSyncSettingsView() } label: { Label(String(localized: "iCloud 同步", bundle: appLocalizationBundle), systemImage: "arrow.triangle.2.circlepath") }

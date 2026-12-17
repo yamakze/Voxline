@@ -79,6 +79,7 @@ final class TaskConfigurationSession {
         let id = UUID()
         let url: URL
         let kind: TaskMediaKind
+        var displayTitle: String?
         var inspection: MediaInspection?
         var trackID: Int32?
         var subtitle: SubtitleImportSelection?
@@ -196,7 +197,9 @@ final class TaskConfigurationSession {
 
         for candidate in candidates {
             try Task.checkCancellation()
-            var item = TaskMediaItem(id: candidate.id, title: candidate.url.deletingPathExtension().lastPathComponent,
+            let title = candidate.displayTitle?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let resolvedTitle = (title?.isEmpty == false ? title! : candidate.url.deletingPathExtension().lastPathComponent)
+            var item = TaskMediaItem(id: candidate.id, title: resolvedTitle,
                                      kind: candidate.kind, source: .localFile(fileName: candidate.url.lastPathComponent))
             if let failure = candidate.error {
                 item.status = .failed(reason: failure)
@@ -229,7 +232,8 @@ final class TaskConfigurationSession {
         return updated
     }
 
-    func importMediaURLs(_ urls: [URL]) {
+    func importMediaURLs(_ urls: [URL], titles: [URL: String] = [:],
+                         preloadedSubtitles: [URL: SubtitleImportSelection] = [:]) {
         guard importTask == nil else {
             errorMessage = TaskConfigurationError.importInProgress.localizedDescription
             return
@@ -250,7 +254,8 @@ final class TaskConfigurationSession {
                     errorMessage = "\(url.lastPathComponent)：\(error.localizedDescription)"
                     continue
                 }
-                let candidate = ImportCandidate(url: url, kind: kind)
+                let candidate = ImportCandidate(url: url, kind: kind, displayTitle: titles[url],
+                                                subtitle: preloadedSubtitles[url])
                 candidates.append(candidate)
             }
             let language = languageMode == .specified ? languageCode : nil
@@ -263,18 +268,19 @@ final class TaskConfigurationSession {
                     case .success(let (inspection, subtitle)):
                         candidates[idx].inspection = inspection
                         if inspection.audioTracks.count == 1 { candidates[idx].trackID = inspection.audioTracks[0].id }
-                        candidates[idx].subtitle = subtitle
+                        if candidates[idx].subtitle == nil { candidates[idx].subtitle = subtitle }
                     case .failure(let error): candidates[idx].error = error.localizedDescription
                     }
                 }
                 for candidate in candidates.dropFirst(first) {
                     if inFlight == 3 { applyInspection(await group.next()) } else { inFlight += 1 }
                     guard !Task.isCancelled else { return }
+                    let hasPreloadedSubtitle = candidate.subtitle != nil
                     group.addTask { [inspector] in
                         do {
                             let inspection = try await inspector.inspect(candidate.url)
                             var subtitle: SubtitleImportSelection?
-                            if candidate.kind == .video {
+                            if candidate.kind == .video && !hasPreloadedSubtitle {
                                 // Automatic subtitle discovery is optional. Unreadable tracks fall back to ASR.
                                 subtitle = try? await SubtitleImportReader.shared.automaticSelection(in: candidate.url,
                                     preferredLanguage: language ?? inspection.audioTracks.first?.language)
