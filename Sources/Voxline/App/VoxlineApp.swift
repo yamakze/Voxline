@@ -9,6 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MacUpdater.shared.start()
     }
 }
+#elseif os(iOS)
+import UIKit
+import VoxlineWhisperKit
 #endif
 
 @main
@@ -51,6 +54,9 @@ struct VoxlineApp: App {
             IOSRootView()
                 .background(AppleTranslationSessionHost())
                 .task { await TaskSyncCoordinator.shared.restoreAsync() }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    Task { await WhisperModelStore.shared.unloadIfIdle() }
+                }
         }
         #endif
     }

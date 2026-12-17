@@ -97,6 +97,20 @@ struct ModelInstallationTests {
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
 
+    @Test @MainActor func memoryBudgetFlagsLargeModelsOnConstrainedDevicesAndIdleUnloadIsSafe() async {
+        let fourGiB: UInt64 = 4 * 1024 * 1024 * 1024
+        let sixGiB: UInt64 = 6 * 1024 * 1024 * 1024
+        let eightGiB: UInt64 = 8 * 1024 * 1024 * 1024
+        for model in ModelManager.availableModels {
+            let expectedFlagged = model.expectedSizeMB >= 600
+            #expect(WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: fourGiB) == expectedFlagged)
+            #expect(!WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: sixGiB))
+            #expect(!WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: eightGiB))
+        }
+        let store = WhisperModelStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
+        await store.unloadIfIdle()
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_MODEL_DIRECTORY"] != nil))
     func realLoadedModelRejectsBusyDeletionThenDeletesWithoutManualUnload() async throws {
         let models = try #require(ProcessInfo.processInfo.environment["VOXLINE_MODEL_DIRECTORY"])

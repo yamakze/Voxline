@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(iOS)
+import PhotosUI
+#endif
 import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
@@ -24,6 +27,11 @@ public struct TaskConfigurationView: View {
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var iosActiveTab = 0
+    @State private var showPhotoPicker = false
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
+    @State private var isImportingPhotos = false
+    @State private var photoImportTask: Task<Void, Never>?
+    @State private var uncommittedPhotoURLs: Set<URL> = []
     #endif
 
     private let modelManager = ModelManager.shared
@@ -37,7 +45,13 @@ public struct TaskConfigurationView: View {
     }
 
     private var sheetTitle: String { session.originalTask.items.isEmpty ? L("新建任务") : L("任务准备") }
-    private var saveDisabled: Bool { session.isInspecting || session.isSaving || session.preflightBlockReason != nil }
+    private var saveDisabled: Bool {
+        #if os(iOS)
+        session.isInspecting || session.isSaving || isImportingPhotos || session.preflightBlockReason != nil
+        #else
+        session.isInspecting || session.isSaving || session.preflightBlockReason != nil
+        #endif
+    }
 
     public var body: some View {
         ModalSheetScaffold(title: sheetTitle, icon: "film.stack", width: 900, minHeight: 600, maxHeight: 720) {
@@ -113,6 +127,14 @@ public struct TaskConfigurationView: View {
             case .success(let urls): session.importMediaURLs(urls)
             }
         }
+        #if os(iOS)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $selectedPhotoItems, matching: .videos)
+        .onChange(of: selectedPhotoItems) { _, items in
+            guard !items.isEmpty else { return }
+            selectedPhotoItems = []
+            importPhotoItems(items)
+        }
+        #endif
         .onChange(of: session.translates) { _, enabled in
             if enabled, session.selectedServiceID == nil, let first = serviceStore.services.first {
                 session.selectedServiceID = first.id; session.translationModel = first.modelID
@@ -140,7 +162,14 @@ public struct TaskConfigurationView: View {
             Button(L("清除现有译文并保存"), role: .destructive) { saveTask = Task { await commitTask(discardingTranslations: true) } }
             Button(L("取消"), role: .cancel) {}
         } message: { Text(L("现有译文将清除。")) }
-        .onDisappear { dropTask?.cancel(); session.cancelImport(); session.releaseScopedResources(); saveTask?.cancel() }
+        .onDisappear {
+            dropTask?.cancel(); session.cancelImport(); session.releaseScopedResources(); saveTask?.cancel()
+            #if os(iOS)
+            photoImportTask?.cancel()
+            IOSPhotoVideoLoader.cleanupImported(uncommittedPhotoURLs)
+            uncommittedPhotoURLs.removeAll()
+            #endif
+        }
         .onAppear {
             if session.translates && session.selectedServiceID == nil { session.selectedServiceID = serviceStore.services.first?.id }
             if session.transcriptionProvider == .openAICompatible && session.selectedCloudServiceID == nil {
@@ -169,9 +198,17 @@ public struct TaskConfigurationView: View {
                 Text(L("媒体列表")).font(.subheadline.bold())
                 if totalCount > 0 { Text("(\(totalCount))").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
+                #if os(iOS)
+                Menu {
+                    Button { showMediaImporter = true } label: { Label(L("从“文件”选择…"), systemImage: "folder") }
+                    Button { showPhotoPicker = true } label: { Label(L("从相册选择视频…"), systemImage: "photo.on.rectangle") }
+                } label: { Label(L("添加…"), systemImage: "plus") }
+                    .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting || isImportingPhotos)
+                #else
                 Button { showMediaImporter = true } label: { Label(L("添加…"), systemImage: "plus") }
                     .keyboardShortcut("i")
                     .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting)
+                #endif
             }
             .padding(.horizontal, 16).padding(.vertical, 10).background(Color.voxlineControlBackground)
             Divider()
@@ -207,6 +244,15 @@ public struct TaskConfigurationView: View {
                         ))
                     }
 
+                    #if os(iOS)
+                    if isImportingPhotos {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text(L("正在从相册导入视频…")).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 8)
+                    }
+                    #endif
                     if session.isInspecting {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
@@ -368,6 +414,11 @@ public struct TaskConfigurationView: View {
             Spacer()
             Button(L("管理模型")) { showModelManager = true }.buttonStyle(.borderless).font(.caption)
         }
+        if let selected = ModelManager.availableModels.first(where: { $0.id == session.modelID }),
+           selected.exceedsRecommendedDeviceMemory {
+            Label(L("当前设备内存较小，加载此模型可能闪退，建议使用 Small 或 Base。"), systemImage: "exclamationmark.triangle")
+                .font(.caption).foregroundStyle(.orange)
+        }
     }
 
     @ViewBuilder
@@ -437,12 +488,59 @@ public struct TaskConfigurationView: View {
     private func commitTask(discardingTranslations: Bool = false) async {
         do {
             _ = try await session.commit(comparedTo: currentTask, discardingTranslations: discardingTranslations, onCommit: onCommit)
+            #if os(iOS)
+            let committedURLs = Set(session.candidates.map(\.url))
+            IOSPhotoVideoLoader.cleanupImported(uncommittedPhotoURLs.subtracting(committedURLs))
+            uncommittedPhotoURLs.removeAll()
+            #endif
             dismiss()
         } catch TaskValidationError.translationReplacementRequired { confirmTranslationReplacement = true }
         catch { session.errorMessage = error.localizedDescription }
     }
 
+    #if os(iOS)
+    private func importPhotoItems(_ items: [PhotosPickerItem]) {
+        photoImportTask?.cancel()
+        isImportingPhotos = true
+        photoImportTask = Task { @MainActor in
+            defer { isImportingPhotos = false; photoImportTask = nil }
+            let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: items)
+            if Task.isCancelled {
+                IOSPhotoVideoLoader.cleanupImported(urls)
+                return
+            }
+            if !urls.isEmpty {
+                uncommittedPhotoURLs.formUnion(urls)
+                session.importMediaURLs(urls)
+            }
+            if !errors.isEmpty { session.errorMessage = errors.joined(separator: "\n") }
+        }
+    }
+    #endif
+
     private var emptyMediaDropZone: some View {
+        #if os(iOS)
+        VStack(spacing: 14) {
+            IconBadge(systemName: "waveform.badge.plus", tint: .secondary, size: 58, cornerRadius: 16)
+            VStack(spacing: 5) {
+                Text(L("拖入音视频文件")).font(.system(size: 14, weight: .semibold))
+                Text(L("支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式")).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            }
+            HStack(spacing: 10) {
+                Button { showMediaImporter = true } label: { Label(L("选择文件…"), systemImage: "folder") }
+                    .buttonStyle(.bordered).controlSize(.small)
+                Button { showPhotoPicker = true } label: { Label(L("从相册选择"), systemImage: "photo.on.rectangle") }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+            }
+            .disabled(session.isInspecting || isImportingPhotos)
+        }
+        .padding(.vertical, 36).padding(.horizontal, 20).frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.secondary.opacity(0.02)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(
+            Color.secondary.opacity(0.24), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4])
+        ))
+        .padding(14)
+        #else
         Button { showMediaImporter = true } label: {
             VStack(spacing: 14) {
                 IconBadge(systemName: isDropTargeted ? "arrow.down.circle.fill" : "waveform.badge.plus",
@@ -465,6 +563,7 @@ public struct TaskConfigurationView: View {
         }
         .buttonStyle(.plain).padding(14)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { handleDroppedProviders($0) }
+        #endif
     }
 
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {

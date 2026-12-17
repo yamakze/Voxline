@@ -135,6 +135,13 @@ public actor WhisperModelStore {
         if loadedModelID == modelID { loadedKit = nil; loadedModelID = nil }
     }
 
+    /// Releases a resident model when no transcription, load, or download is active.
+    public func unloadIfIdle() {
+        guard !operating, loadedKit != nil else { return }
+        loadedKit = nil
+        loadedModelID = nil
+    }
+
     public func delete(modelID: String) throws {
         _ = try WhisperModels.model(id: modelID)
         guard !operating else { throw WhisperTranscriptionError.busy }

@@ -125,6 +125,32 @@ struct IOSProcessingTests {
         #expect(FileManager.default.fileExists(atPath: url.path))
         #expect(IOSTaskLibrary(directory: library.storage.tasksDirectory).tasks.isEmpty)
     }
+
+    @Test func activityGuardTracksConcurrentClaimsAndCancelsAllOnBackgroundExpiration() throws {
+        let guarder = IOSActivityGuard()
+        var expiredExport = false
+        var expiredDownload = false
+        let exportToken = guarder.begin { expiredExport = true }
+        let downloadToken = guarder.begin { expiredDownload = true }
+        #expect(guarder.hasActiveWork)
+
+        guarder.handleScenePhaseChange(to: .background)
+        let claim = try #require(guarder.backgroundTask)
+
+        // Ending one activity must keep the shared background claim active for the remaining work.
+        guarder.end(downloadToken)
+        #expect(guarder.hasActiveWork)
+        #expect(guarder.backgroundTask?.requestID == claim.requestID)
+
+        // Expiration cancels only still-active handlers and releases the claim.
+        guarder.expireBackgroundTask(requestID: claim.requestID)
+        #expect(expiredExport)
+        #expect(!expiredDownload)
+        #expect(guarder.backgroundTask == nil)
+
+        guarder.end(exportToken)
+        #expect(!guarder.hasActiveWork)
+    }
 }
 
 @Suite("iOS private S001 pipeline", .serialized, .timeLimit(.minutes(5))) @MainActor

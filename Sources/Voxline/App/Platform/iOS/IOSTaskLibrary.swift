@@ -5,24 +5,95 @@ import SwiftUI
 import VoxlineCore
 import VoxlineWorkflow
 
+/// Coordinates iOS screen idle timer and background execution claims across queue, exports, and downloads.
+@MainActor
+final class IOSActivityGuard {
+    static let shared = IOSActivityGuard()
+    private(set) var backgroundTask: (requestID: UUID, identifier: UIBackgroundTaskIdentifier)?
+    private var activities: [UUID: () -> Void] = [:]
+    private var inBackground = false
+    var onUnavailable: (() -> Void)?
+
+    var hasActiveWork: Bool { !activities.isEmpty }
+
+    func begin(onExpire: @escaping () -> Void) -> UUID {
+        let id = UUID()
+        activities[id] = onExpire
+        UIApplication.shared.isIdleTimerDisabled = true
+        if inBackground, backgroundTask == nil { claimBackgroundTask() }
+        return id
+    }
+
+    func end(_ id: UUID) {
+        guard activities.removeValue(forKey: id) != nil else { return }
+        if activities.isEmpty {
+            UIApplication.shared.isIdleTimerDisabled = false
+            endBackgroundTask()
+        }
+    }
+
+    func handleScenePhaseChange(to phase: ScenePhase) {
+        inBackground = phase == .background
+        if phase == .background {
+            guard !activities.isEmpty, backgroundTask == nil else { return }
+            claimBackgroundTask()
+        } else if phase == .active {
+            endBackgroundTask()
+        }
+    }
+
+    func expireBackgroundTask(requestID: UUID) {
+        guard backgroundTask?.requestID == requestID else { return }
+        for handler in Array(activities.values) { handler() }
+        endBackgroundTask()
+    }
+
+    func endBackgroundTask() {
+        guard let backgroundTask else { return }
+        self.backgroundTask = nil
+        UIApplication.shared.endBackgroundTask(backgroundTask.identifier)
+    }
+
+    private func claimBackgroundTask() {
+        let requestID = UUID()
+        let identifier = UIApplication.shared.beginBackgroundTask(withName: "VoxlineTaskProcessing") { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.expireBackgroundTask(requestID: requestID)
+            }
+        }
+        if identifier == .invalid {
+            onUnavailable?()
+            for handler in Array(activities.values) { handler() }
+        } else {
+            backgroundTask = (requestID, identifier)
+        }
+    }
+}
+
 /// The shared task store owns results; iOS always imports into an independent Documents copy.
 @MainActor @Observable
 final class IOSTaskLibrary {
-    static let shared = IOSTaskLibrary()
+    static let shared = IOSTaskLibrary(activityGuard: .shared)
     let storage: TaskLibrary
     let queue: TaskProcessingQueue
     var errorMessage: String?
-    private(set) var backgroundTask: (requestID: UUID, identifier: UIBackgroundTaskIdentifier)?
+    private let activityGuard: IOSActivityGuard
+    private var queueActivityID: UUID?
+    var backgroundTask: (requestID: UUID, identifier: UIBackgroundTaskIdentifier)? { activityGuard.backgroundTask }
     var tasks: [ProcessingTask] {
         storage.entries.compactMap(\.task)
     }
 
     init(directory: URL = .documentsDirectory, pipeline: any MediaTranscriptionPipeline = ConfiguredMediaTranscriptionPipeline(),
-         resourceCleanup: TaskResourceCleanup = .init()) {
+         resourceCleanup: TaskResourceCleanup = .init(), activityGuard: IOSActivityGuard = IOSActivityGuard()) {
         let storage = TaskLibrary(tasksDirectory: directory, resourceCleanup: resourceCleanup)
         self.storage = storage
+        self.activityGuard = activityGuard
         queue = TaskProcessingQueue(library: storage, pipeline: pipeline, translationPipeline: ConfiguredSubtitleTranslationPipeline())
-        queue.onFinish = { [weak self] in self?.endBackgroundTask() }
+        activityGuard.onUnavailable = { [weak self] in
+            self?.errorMessage = String(localized: "后台执行不可用。", bundle: appLocalizationBundle)
+        }
+        queue.onFinish = { [weak self] in self?.syncQueueActivity() }
     }
 
     func load() async {
@@ -69,39 +140,31 @@ final class IOSTaskLibrary {
         try storage.reorder(entryIDs: entries.map(\.id))
     }
 
-    func handleScenePhaseChange(to phase: ScenePhase) {
-        if phase == .background {
-            guard queue.taskID != nil, backgroundTask == nil else { return }
-            let requestID = UUID()
-            let identifier = UIApplication.shared.beginBackgroundTask(withName: "VoxlineTaskProcessing") { [weak self] in
-                Task { @MainActor [weak self] in
-                    self?.expireBackgroundTask(requestID: requestID)
-                }
+    func syncQueueActivity() {
+        if queue.taskID != nil {
+            guard queueActivityID == nil else { return }
+            queueActivityID = activityGuard.begin { [weak self] in
+                guard let self else { return }
+                do { try self.queue.cancel() }
+                catch { self.errorMessage = error.localizedDescription }
             }
-            if identifier == .invalid {
-                // No execution time was granted; stop the queue and expose save failures.
-                errorMessage = String(localized: "后台执行不可用。", bundle: appLocalizationBundle)
-                do { try queue.cancel() }
-                catch { errorMessage = error.localizedDescription }
-            } else {
-                backgroundTask = (requestID, identifier)
-            }
-        } else if phase == .active {
-            endBackgroundTask()
+        } else if let id = queueActivityID {
+            queueActivityID = nil
+            activityGuard.end(id)
         }
     }
 
+    func handleScenePhaseChange(to phase: ScenePhase) {
+        syncQueueActivity()
+        activityGuard.handleScenePhaseChange(to: phase)
+    }
+
     func expireBackgroundTask(requestID: UUID) {
-        guard backgroundTask?.requestID == requestID else { return }
-        do { try queue.cancel() }
-        catch { errorMessage = error.localizedDescription }
-        endBackgroundTask()
+        activityGuard.expireBackgroundTask(requestID: requestID)
     }
 
     func endBackgroundTask() {
-        guard let backgroundTask else { return }
-        self.backgroundTask = nil
-        UIApplication.shared.endBackgroundTask(backgroundTask.identifier)
+        activityGuard.endBackgroundTask()
     }
 }
 #endif

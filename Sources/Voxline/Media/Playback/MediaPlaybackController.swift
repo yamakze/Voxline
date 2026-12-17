@@ -64,8 +64,8 @@ public final class MediaPlaybackController {
     public private(set) var pausedVideoFrame: PausedVideoFrame?
     @ObservationIgnored private var pausedFrameSource: PausedVideoFrameSource?
     @ObservationIgnored private var pausedFrameTask: Task<Void, Never>?
-    private static let logger = Logger(subsystem: "dev.voxline.app", category: "PausedVideoFrame")
     #endif
+    private static let logger = Logger(subsystem: "dev.voxline.app", category: "MediaPlayback")
 
     public init(mediaStore: LocalMediaStore = .shared, inspector: MediaInspector = .shared) {
         self.mediaStore = mediaStore
@@ -163,6 +163,9 @@ public final class MediaPlaybackController {
                     case .readyToPlay:
                         self.isReady = true
                         self.isLoading = false
+                        #if os(iOS)
+                        self.activatePlaybackAudioSession()
+                        #endif
                     case .failed:
                         self.isReady = false
                         self.isLoading = false
@@ -271,14 +274,34 @@ public final class MediaPlaybackController {
         completedSubtitleEndMilliseconds = 0
         durationSeconds = 0
         playbackRate = 1
+        #if os(iOS)
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        #endif
     }
+
+    #if os(iOS)
+    private func activatePlaybackAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        do {
+            try session.setCategory(.playback, mode: .moviePlayback)
+            try session.setActive(true)
+        } catch {
+            Self.logger.error("Failed to configure iOS playback audio session: \(error.localizedDescription)")
+        }
+    }
+    #endif
 
     public func togglePlayPause() {
         guard isReady, let player else { return }
         if player.timeControlStatus != .paused { pause() }
         else if currentTimeSeconds >= durationSeconds { seek(to: 0, resumePlayback: true) }
         else if isSeeking { seek(to: currentTimeSeconds, resumePlayback: true) }
-        else { player.playImmediately(atRate: playbackRate) }
+        else {
+            #if os(iOS)
+            activatePlaybackAudioSession()
+            #endif
+            player.playImmediately(atRate: playbackRate)
+        }
     }
 
     public func pause() {
@@ -323,6 +346,9 @@ public final class MediaPlaybackController {
                 }
                 guard finished else { return }
                 if resumePlayback, self.playbackIntentID == resumeIntentID, self.isReady {
+                    #if os(iOS)
+                    self.activatePlaybackAudioSession()
+                    #endif
                     self.player?.playImmediately(atRate: self.playbackRate)
                 }
             }

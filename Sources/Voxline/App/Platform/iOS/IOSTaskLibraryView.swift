@@ -7,7 +7,6 @@ import VoxlineWorkflow
 struct IOSTaskLibraryView: View {
     @State private var library = IOSTaskLibrary.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
-    @Environment(\.scenePhase) private var scenePhase
     @State private var importing = false
     @State private var deletingTask: ProcessingTask?
     @State private var replacement: ProcessingTask?
@@ -58,7 +57,6 @@ struct IOSTaskLibraryView: View {
             .errorAlert(L("读取失败"), message: Binding(get: { library.errorMessage }, set: { library.errorMessage = $0 }))
             .task { await library.load() }
             .onDisappear { fileOperation?.cancel() }
-            .onChange(of: scenePhase) { _, phase in library.handleScenePhaseChange(to: phase) }
             .onOpenURL { importTask($0) }
             .confirmationDialog(L("删除任务？"), isPresented: Binding(get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } }), titleVisibility: .visible) {
                 Button(L("删除"), role: .destructive) {

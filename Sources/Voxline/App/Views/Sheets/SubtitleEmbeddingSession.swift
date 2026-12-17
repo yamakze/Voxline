@@ -49,7 +49,13 @@ final class SubtitleEmbeddingSession: VideoExportSession {
         let tag = languageTag
         let accessing = directory.startAccessingSecurityScopedResource()
         exportTask = Task { @MainActor in
+            #if os(iOS)
+            let activityID = IOSActivityGuard.shared.begin { [weak self] in self?.cancel() }
+            #endif
             defer {
+                #if os(iOS)
+                IOSActivityGuard.shared.end(activityID)
+                #endif
                 if accessing { directory.stopAccessingSecurityScopedResource() }
                 isExporting = false
                 exportTask = nil

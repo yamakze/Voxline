@@ -166,6 +166,11 @@ private struct ModelCardRow: View {
                 Text(reason).font(.caption).foregroundStyle(.red).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 54).padding(.trailing, 14).padding(.bottom, 12)
             }
+            if model.exceedsRecommendedDeviceMemory {
+                Label(L("当前设备内存较小，加载此模型可能闪退，建议使用 Small 或 Base。"), systemImage: "exclamationmark.triangle")
+                    .font(.caption2).foregroundStyle(.orange).frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 54).padding(.trailing, 14).padding(.bottom, 10)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .nativeControlSurface(cornerRadius: 12)

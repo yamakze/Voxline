@@ -1,5 +1,6 @@
 #if os(iOS)
 import AVKit
+import PhotosUI
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -16,6 +17,10 @@ struct IOSMediaDetailView: View {
     @State private var session: ProofreadingSession
     @State private var playback = MediaPlaybackController()
     @State private var importingMedia = false
+    @State private var importingPhotoVideo = false
+    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var photoLoadTask: Task<Void, Never>?
+    @State private var uncommittedPhotoURL: URL?
     @State private var association: IOSMediaAssociationCandidate?
     @State private var localAssociationRevision = 0
     @State private var showingOffset = false
@@ -92,9 +97,32 @@ struct IOSMediaDetailView: View {
                 case .failure(let error): session.errorMessage = error.localizedDescription
                 }
             }
-            .sheet(item: $association) { candidate in
+            .photosPicker(isPresented: $importingPhotoVideo, selection: $selectedPhotoItem, matching: .videos)
+            .onChange(of: selectedPhotoItem) { _, picked in
+                guard let picked else { return }
+                selectedPhotoItem = nil
+                photoLoadTask?.cancel()
+                photoLoadTask = Task { @MainActor in
+                    let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: [picked])
+                    if Task.isCancelled { IOSPhotoVideoLoader.cleanupImported(urls); return }
+                    if let url = urls.first, let current = self.item {
+                        if let stale = uncommittedPhotoURL { IOSPhotoVideoLoader.cleanupImported([stale]) }
+                        uncommittedPhotoURL = url
+                        association = .init(url: url, item: current)
+                    } else if !errors.isEmpty {
+                        session.errorMessage = errors.joined(separator: "\n")
+                    }
+                }
+            }
+            .sheet(item: $association, onDismiss: {
+                if let stale = uncommittedPhotoURL {
+                    IOSPhotoVideoLoader.cleanupImported([stale])
+                    uncommittedPhotoURL = nil
+                }
+            }) { candidate in
                 IOSMediaAssociationSheet(candidate: candidate) { updated in
                     if updated != candidate.item { try library.storage.updateItem(updated, taskID: taskID, comparedTo: candidate.item) }
+                    uncommittedPhotoURL = nil
                     library.storage.notifyMediaAssociated(taskID: taskID)
                     if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: candidate.item) {
                         localAssociationRevision += 1
@@ -143,7 +171,13 @@ struct IOSMediaDetailView: View {
             .onChange(of: item.cues) { _, cues in session.updateSubtitles(cues); playback.updateSubtitles(cues) }
             .onAppear { session.updateSubtitles(item.cues) }
             .task(id: session.searchQuery) { await session.refreshSearchResults() }
-            .onDisappear { fileOperation?.cancel(); playback.releaseMedia() }
+            .onDisappear {
+                fileOperation?.cancel(); photoLoadTask?.cancel(); playback.releaseMedia()
+                if let stale = uncommittedPhotoURL {
+                    IOSPhotoVideoLoader.cleanupImported([stale])
+                    uncommittedPhotoURL = nil
+                }
+            }
         } else {
             ContentUnavailableView(L("媒体不存在"), systemImage: "film")
         }
@@ -199,6 +233,9 @@ struct IOSMediaDetailView: View {
                 Text(playback.errorMessage ?? L("媒体尚未关联")).font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button(L("关联本地媒体")) { importingMedia = true }.buttonStyle(.borderedProminent).controlSize(.small)
+                    if item.kind == .video {
+                        Button(L("从相册选择")) { importingPhotoVideo = true }.buttonStyle(.bordered).controlSize(.small)
+                    }
                     if item.media != nil {
                         Button(L("重试")) { localAssociationRevision += 1 }.buttonStyle(.bordered).controlSize(.small)
                     }
@@ -324,6 +361,9 @@ struct IOSMediaDetailView: View {
             }
             Divider()
             Button(L("重新关联媒体…"), systemImage: "paperclip") { importingMedia = true }
+            if item.kind == .video {
+                Button(L("从相册关联视频…"), systemImage: "photo.on.rectangle") { importingPhotoVideo = true }
+            }
             Button(L("整体时间偏移…"), systemImage: "clock") { showingOffset = true }
         } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             .menuIndicator(.hidden).accessibilityLabel(L("媒体操作"))

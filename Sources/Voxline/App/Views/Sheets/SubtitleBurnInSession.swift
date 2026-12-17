@@ -95,8 +95,14 @@ final class SubtitleBurnInSession: VideoExportSession {
         exportedURL = nil
         temporaryExport = nil
         operation = Task { @MainActor in
+            #if os(iOS)
+            let activityID = IOSActivityGuard.shared.begin { [weak self] in self?.cancel() }
+            #endif
             let access = directory.startAccessingSecurityScopedResource()
             defer {
+                #if os(iOS)
+                IOSActivityGuard.shared.end(activityID)
+                #endif
                 if access { directory.stopAccessingSecurityScopedResource() }
                 // A minimized result may outlive the source bookmark by hours.
                 plan?.releaseAccess()

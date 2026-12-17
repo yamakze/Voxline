@@ -553,6 +553,13 @@
 "添加 SideStore 或 AltStore 源后，可直接接收并一键覆盖安装新版本。" = "Add the SideStore or AltStore source to receive and install new releases in place.";
 "复制源地址" = "Copy Source URL";
 "已复制" = "Copied";
+"当前设备内存较小，加载此模型可能闪退，建议使用 Small 或 Base。" = "Low device memory: loading this model may crash. Small or Base is recommended.";
+"从“文件”选择…" = "Choose from Files…";
+"从相册选择视频…" = "Choose Video from Photos…";
+"正在从相册导入视频…" = "Importing video from Photos…";
+"无法从相册读取所选视频。" = "Could not read the selected video from Photos.";
+"从相册选择" = "Choose from Photos";
+"从相册关联视频…" = "Relink Video from Photos…";
 
 
 "原文字幕未就绪或未启用翻译。" = "Source subtitles are unavailable or translation is disabled.";
