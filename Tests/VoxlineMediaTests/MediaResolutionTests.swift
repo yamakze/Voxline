@@ -233,6 +233,10 @@ struct MediaResolutionTests {
                 return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
             }
             if url.contains("fnval=1") {
+                if request.headers["Cookie"] == "segments" {
+                    let json = #"{"code":0,"data":{"durl":[{"url":"https://cdn.example.com/1.mp4"},{"url":"https://cdn.example.com/2.mp4"}]}}"#
+                    return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+                }
                 let json = """
                 {"code":0,"data":{"durl":[{"url":"https://upos.bilivideo.com/v.mp4","size":2048000}]}}
                 """
@@ -274,6 +278,11 @@ struct MediaResolutionTests {
                 input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD?p=4")!))
         }
 
+        await #expect(throws: MediaResolverError.scriptFailed("Segmented MP4 is unsupported: P1")) {
+            _ = try await runtime.resolve(script: BuiltinMediaResolvers.Script.bilibili.source(),
+                input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!),
+                settings: ["cookie": "segments"])
+        }
         let bridge = try await runtime.resolve(
             script: BuiltinMediaResolvers.Script.remoteBridge.source(),
             input: .init(url: URL(string: "https://youtu.be/dQw4w9WgXcQ")!),
@@ -345,7 +354,7 @@ struct MediaResolutionTests {
         #expect(try await reloaded.settingsValues(for: id)["cookie"] == "original")
     }
 
-    @Test func materializerSanitizesNamesDownloadsSubtitlesAndCleansUp() async throws {
+    @Test func materializerSanitizesNamesAndParsesSubtitles() async throws {
         #expect(RemoteMediaMaterializer.sanitizedFilename("  a/b:c*?\"<>|  ") == "a b c")
         #expect(RemoteMediaMaterializer.sanitizedFilename("...") == "media")
 
@@ -360,5 +369,52 @@ struct MediaResolutionTests {
         )
         #expect(selection.entries.count == 1)
         #expect(selection.entries[0].text == "Hello Voxline")
+    }
+}
+
+extension MediaResolutionTests {
+    @Test(.timeLimit(.minutes(1))) func loopbackDownloadAndSubtitleRollback() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let marker = root.appending(path: "subtitle-requested")
+        let server = Process(), pipe = Pipe()
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "Distribution/media_server.py")
+        server.executableURL = URL(filePath: "/usr/bin/env")
+        server.arguments = ["python3", script.path, marker.path]
+        server.standardOutput = pipe
+        try server.run()
+        defer { server.terminate(); server.waitUntilExit() }
+        let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = try #require(URL(string: "http://127.0.0.1:\(port)"))
+        let result = try await BuiltinMediaResolvers.resolveDirect(input: .init(url: base.appending(path: "entry")),
+                                                                   httpClient: URLSessionResolverHTTPClient())
+        let stream = try #require(result.items.first?.streams.first)
+        #expect(stream.byteCount == 5 && stream.url.path == "/media")
+        let storage = ManagedMediaStore(applicationSupport: root)
+        let loader = RemoteMediaMaterializer(storage: storage)
+        let media: RemoteMediaMaterializer.Selection = ("episode", stream, nil)
+        let saved = try await loader.materialize([media]) { _, _ in }
+        let url = try #require(saved.first?.url)
+        #expect(try Data(contentsOf: url) == Data("audio".utf8))
+        let containers = url.deletingLastPathComponent().deletingLastPathComponent()
+        storage.discard([url])
+        let missing = ResolvedMediaSubtitle(label: "missing", format: .srt, url: base.appending(path: "missing"))
+        await #expect(throws: MediaResolverError.downloadFailed("HTTP 404")) {
+            _ = try await loader.materialize([media, ("second", stream, missing)]) { _, _ in }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: containers.path).isEmpty)
+        let pending = ResolvedMediaSubtitle(label: "pending", format: .srt, url: base.appending(path: "pending"))
+        let task = Task { try await loader.materialize([("third", stream, pending)]) { _, _ in } }
+        defer { task.cancel() }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while !FileManager.default.fileExists(atPath: marker.path) {
+            try #require(ContinuousClock.now < deadline)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: containers.path).isEmpty)
     }
 }

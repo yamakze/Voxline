@@ -81,6 +81,16 @@ struct MediaPropertyTests {
         let store = LocalMediaStore(directory: support.appending(path: LocalMediaStore.directoryPath))
         let first = UUID(), second = UUID()
         for id in [first, second] { try await store.save(mediaID: id, identity: identity, url: url) }
+        let replacement = try managed.createContainer().appending(path: "clip.mp4")
+        try Data([1]).write(to: replacement)
+        await #expect(throws: CocoaError.self) {
+            try await store.relink(mediaID: first, identity: identity, url: replacement) {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+        }
+        let restored = try #require(try await store.resolve(mediaID: first, identity: identity))
+        #expect(restored.url.standardizedFileURL == url.standardizedFileURL)
+        managed.discard([replacement])
         #expect(LocalMediaStore.removeAssociations(ids: [first], applicationSupport: support).isEmpty)
         #expect(FileManager.default.fileExists(atPath: url.path))
         #expect(LocalMediaStore.removeAssociations(ids: [second], applicationSupport: support).isEmpty)
