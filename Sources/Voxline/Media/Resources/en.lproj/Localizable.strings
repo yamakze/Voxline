@@ -67,6 +67,7 @@
 "解析器“%@”缺少必填配置：%@。" = "Resolver “%1$@” is missing a required setting: %2$@.";
 "解析器声明无效：%@" = "Invalid resolver manifest: %1$@";
 "解析器脚本无效：%@" = "Invalid resolver script: %1$@";
+"系统不支持限制脚本执行时间，已停用脚本解析器。仍可使用媒体直链。" = "Script resolvers are disabled because this system cannot enforce script time limits. Direct media links are still supported.";
 "媒体解析超时，请检查网络或解析器脚本。" = "Media resolution timed out. Check your network or the resolver script.";
 "解析失败：%@" = "Resolution failed: %1$@";
 "解析器未返回可导入的音视频流。" = "The resolver returned no importable media streams.";

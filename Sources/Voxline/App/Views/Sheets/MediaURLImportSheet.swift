@@ -33,7 +33,7 @@ struct MediaURLImportSheet: View {
     var body: some View {
         ModalSheetScaffold(title: L("从链接导入"), icon: "link.badge.plus", width: 640, minHeight: 460, maxHeight: 620) {
             VStack(spacing: 0) {
-                if let errorMessage {
+                if let errorMessage = errorMessage ?? store.errorMessage {
                     InlineBanner(errorMessage, tone: .error, icon: "exclamationmark.circle")
                         .padding(.horizontal, 16).padding(.top, 8)
                 }

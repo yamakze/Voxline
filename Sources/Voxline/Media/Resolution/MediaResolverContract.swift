@@ -237,6 +237,7 @@ public enum MediaResolverError: Error, LocalizedError, Equatable {
     case missingRequiredSetting(resolver: String, field: String)
     case invalidManifest(String)
     case invalidScript(String)
+    case scriptRuntimeUnavailable
     case scriptTimeout
     case scriptFailed(String)
     case emptyResult
@@ -263,6 +264,8 @@ public enum MediaResolverError: Error, LocalizedError, Equatable {
             String(localized: "解析器声明无效：\(detail)", bundle: voxlineLocalizationBundle)
         case .invalidScript(let detail):
             String(localized: "解析器脚本无效：\(detail)", bundle: voxlineLocalizationBundle)
+        case .scriptRuntimeUnavailable:
+            String(localized: "系统不支持限制脚本执行时间，已停用脚本解析器。仍可使用媒体直链。", bundle: voxlineLocalizationBundle)
         case .scriptTimeout:
             String(localized: "媒体解析超时，请检查网络或解析器脚本。", bundle: voxlineLocalizationBundle)
         case .scriptFailed(let detail):

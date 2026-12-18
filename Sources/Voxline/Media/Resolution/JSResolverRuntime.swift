@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 @preconcurrency import JavaScriptCore
 import os
@@ -119,16 +120,21 @@ public struct URLSessionResolverHTTPClient: ResolverHTTPClient {
     }
 }
 
-// JavaScriptCore exports this C SPI on macOS and iOS. A Swift task timeout alone
-// cannot interrupt synchronous JavaScript. The VM enforces a CPU budget per entry.
-@_silgen_name("JSContextGroupSetExecutionTimeLimit")
-private func setExecutionLimit(_ group: JSContextGroupRef, _ seconds: Double,
-                               _ callback: (@convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool)?,
-                               _ data: UnsafeMutableRawPointer?)
-
 /// Runs single-file media resolver scripts in an isolated JavaScriptCore context per invocation.
 public struct JSResolverRuntime: Sendable {
-    private let httpClient: any ResolverHTTPClient
+    // A Swift timeout cannot interrupt synchronous JS. Load the non-public JSC
+    // watchdog once without making app launch depend on its availability.
+    typealias ExecutionLimit = @convention(c) (JSContextGroupRef, Double,
+        (@convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool)?, UnsafeMutableRawPointer?) -> Void
+    private static let systemLimit: ExecutionLimit? = {
+        guard let handle = dlopen(nil, RTLD_LAZY) else { return nil }
+        defer { dlclose(handle) }
+        guard let symbol = dlsym(handle, "JSContextGroupSetExecutionTimeLimit") else { return nil }
+        return unsafeBitCast(symbol, to: ExecutionLimit.self)
+    }()
+
+    var setExecutionLimit = systemLimit
+    let httpClient: any ResolverHTTPClient
     private let timeoutSeconds: Double
 
     public init(httpClient: any ResolverHTTPClient = URLSessionResolverHTTPClient(),
@@ -139,6 +145,7 @@ public struct JSResolverRuntime: Sendable {
 
     @concurrent public func inspectManifest(script: String) async throws -> MediaResolverManifest {
         try Task.checkCancellation()
+        guard let setExecutionLimit else { throw MediaResolverError.scriptRuntimeUnavailable }
         let vm = JSVirtualMachine()!
         let context = JSContext(virtualMachine: vm)!
         let limit = min(timeoutSeconds, 2)
@@ -174,6 +181,7 @@ public struct JSResolverRuntime: Sendable {
             throw MediaResolverError.unsupportedScheme
         }
         try Task.checkCancellation()
+        guard let setExecutionLimit else { throw MediaResolverError.scriptRuntimeUnavailable }
         let queue = DispatchQueue(label: "dev.voxline.js-resolver.\(UUID().uuidString)")
         let state = ExecutionState(queue: queue)
         let client = httpClient
@@ -193,10 +201,13 @@ public struct JSResolverRuntime: Sendable {
                     guard !state.isFinished else { return }
                     let vm = JSVirtualMachine()!
                     let context = JSContext(virtualMachine: vm)!
+                    let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
                     setExecutionLimit(JSContextGetGroup(context.jsGlobalContextRef), timeout, nil, nil)
                     state.retain(vm: vm, context: context)
                     context.exceptionHandler = { _, value in
-                        state.finish(.failure(MediaResolverError.scriptFailed(value?.toString() ?? "JS exception")))
+                        let error: MediaResolverError = ContinuousClock.now >= deadline
+                            ? .scriptTimeout : .scriptFailed(value?.toString() ?? "JS exception")
+                        state.finish(.failure(error))
                     }
                     installBootstrap(in: context)
                     installBridge(in: context, queue: queue, client: client, state: state)

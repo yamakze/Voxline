@@ -120,6 +120,58 @@ struct MediaResolutionTests {
         #expect(requests[0].headers["X-Sig"]?.count == 64)
     }
 
+    @Test @MainActor func missingExecutionLimitDisablesOnlyScripts() async throws {
+        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let client = MockResolverHTTPClient { request in
+            ResolverHTTPResponse(status: 200, url: request.url, headers: ["content-type": "audio/mpeg"])
+        }
+        var runtime = JSResolverRuntime(httpClient: client)
+        runtime.setExecutionLimit = nil
+        let url = URL(string: "https://example.com/audio.mp3")!
+        let unavailable = MediaResolverError.scriptRuntimeUnavailable
+        await #expect(throws: unavailable) { try await runtime.inspectManifest(script: "throw Error()") }
+        await #expect(throws: unavailable) { try await runtime.resolve(script: "throw Error()", input: .init(url: url)) }
+
+        let store = MediaResolverStore(directory: directory, runtime: runtime)
+        let result = try await store.resolve(url: url)
+        #expect(result.resolverID == BuiltinMediaResolvers.directID)
+        #expect(store.errorMessage == unavailable.localizedDescription)
+        try store.setEnabled(false, id: result.resolverID)
+        let reloaded = MediaResolverStore(directory: directory, runtime: runtime)
+        await reloaded.load()
+        #expect(reloaded.resolvers.map(\.isEnabled) == [false])
+    }
+
+    @Test func runawayResolveReleasesVMAndNextResolutionSucceeds() async throws {
+        let script = """
+        defineResolver({
+          id: "test.loop", name: "Loop", version: "1", hosts: ["*"],
+          resolve(input) {
+            if (input.url.endsWith("/loop")) while (true) {}
+            return { streams: [{ url: input.url }] };
+          }
+        });
+        """
+        // The JS fetch bridge retains its client until the VM exits, even if
+        // the Swift timeout has already resumed the caller.
+        weak var retainedClient: MockResolverHTTPClient?
+        do {
+            let client = MockResolverHTTPClient { _ in throw MediaResolverError.invalidURL }
+            retainedClient = client
+            let runtime = JSResolverRuntime(httpClient: client, timeoutSeconds: 0.25)
+            await #expect(throws: MediaResolverError.scriptTimeout) {
+                try await runtime.resolve(script: script, input: .init(url: URL(string: "https://example.com/loop")!))
+            }
+            let url = URL(string: "https://example.com/next.mp3")!
+            let result = try await runtime.resolve(script: script, input: .init(url: url))
+            #expect(result.items.first?.streams.first?.url == url)
+        }
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while retainedClient != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(retainedClient == nil)
+    }
+
     @Test func jsRuntimeRejectsFileSchemeAndEnforcesTimeout() async throws {
         let client = MockResolverHTTPClient { _ in
             try await Task.sleep(for: .seconds(5))
@@ -304,7 +356,7 @@ struct MediaResolutionTests {
             return ResolverHTTPResponse(status: 404, url: request.url)
         }
         let vault = InMemoryResolverVault()
-        let store = MediaResolverStore(directory: tempDir, httpClient: client, credentialVault: vault)
+        let store = MediaResolverStore(directory: tempDir, runtime: JSResolverRuntime(httpClient: client), credentialVault: vault)
 
         await store.load()
         let id = "dev.voxline.bilibili"
@@ -336,7 +388,7 @@ struct MediaResolutionTests {
 
         // Configure remote bridge secret & plain settings and verify reload persistence
         try await store.saveSettings(["endpoint": "http://127.0.0.1:9000", "apiKey": "secret-key"], for: "dev.voxline.remote-bridge")
-        let reloaded = MediaResolverStore(directory: tempDir, httpClient: client, credentialVault: vault)
+        let reloaded = MediaResolverStore(directory: tempDir, runtime: JSResolverRuntime(httpClient: client), credentialVault: vault)
         await reloaded.load()
         let saved = try await reloaded.settingsValues(for: "dev.voxline.remote-bridge")
         #expect(saved["endpoint"] == "http://127.0.0.1:9000")

@@ -82,19 +82,17 @@ public final class MediaResolverStore {
     public private(set) var errorMessage: String?
     private let file: URL
     private let runtime: JSResolverRuntime
-    private let httpClient: any ResolverHTTPClient
     private let credentialVault: any MediaResolverCredentialVault
     private var config = MediaResolverStoreConfig()
     private var builtins: [InstalledMediaResolver] = []
     private var loading: Task<Void, Never>?
 
     public init(directory: URL? = nil,
-                httpClient: any ResolverHTTPClient = URLSessionResolverHTTPClient(),
+                runtime: JSResolverRuntime = JSResolverRuntime(),
                 credentialVault: any MediaResolverCredentialVault = KeychainMediaResolverCredentialVault()) {
         file = (directory ?? URL.applicationSupportDirectory.appending(path: "Voxline/MediaResolvers"))
             .appending(path: "config.json")
-        self.httpClient = httpClient
-        runtime = JSResolverRuntime(httpClient: httpClient)
+        self.runtime = runtime
         self.credentialVault = credentialVault
     }
 
@@ -108,14 +106,18 @@ public final class MediaResolverStore {
                     return try JSONDecoder().decode(MediaResolverStoreConfig.self, from: Data(contentsOf: file))
                 }.value
                 let direct = BuiltinMediaResolvers.directManifest
-                builtins = [.init(manifest: direct, origin: .direct, isEnabled: true, script: nil, settingsID: direct.id)]
+                var list = [InstalledMediaResolver(manifest: direct, origin: .direct, isEnabled: true,
+                                                   script: nil, settingsID: direct.id)]
+                defer {
+                    resolvers = list.map { var item = $0; item.isEnabled = !config.disabled.contains(item.id); return item }
+                }
                 for definition in BuiltinMediaResolvers.Script.allCases {
                     let script = try definition.source()
                     let manifest = try await runtime.inspectManifest(script: script)
-                    builtins.append(.init(manifest: manifest, origin: .bundled, isEnabled: true,
-                                          script: script, settingsID: manifest.id))
+                    list.append(.init(manifest: manifest, origin: .bundled, isEnabled: true,
+                                      script: script, settingsID: manifest.id))
                 }
-                var list = builtins
+                builtins = list
                 for (id, entry) in config.scripts.sorted(by: { $0.key < $1.key }) {
                     do {
                         let manifest = try await runtime.inspectManifest(script: entry.source)
@@ -124,7 +126,6 @@ public final class MediaResolverStore {
                         list.append(customResolver(manifest, entry))
                     } catch { errorMessage = "\(id) · \(error.localizedDescription)" }
                 }
-                resolvers = list.map { var item = $0; item.isEnabled = !config.disabled.contains(item.id); return item }
             } catch { errorMessage = error.localizedDescription }
         }
         loading = task
@@ -152,7 +153,7 @@ public final class MediaResolverStore {
                 return try String(contentsOf: url, encoding: .utf8)
             }.value
         } else {
-            let response = try await httpClient.send(ResolverHTTPRequest(url: url, method: "GET"))
+            let response = try await runtime.httpClient.send(ResolverHTTPRequest(url: url, method: "GET"))
             guard (200..<300).contains(response.status) else { throw MediaResolverError.networkFailed("HTTP \(response.status)") }
             source = response.text
         }
@@ -287,7 +288,7 @@ public final class MediaResolverStore {
 
     private func resolve(resolver: InstalledMediaResolver, input: MediaResolverInput) async throws -> ResolvedMediaCollection {
         if resolver.origin == .direct {
-            return try await BuiltinMediaResolvers.resolveDirect(input: input, httpClient: httpClient)
+            return try await BuiltinMediaResolvers.resolveDirect(input: input, httpClient: runtime.httpClient)
         }
         guard let script = resolver.script else {
             throw MediaResolverError.resolverNotFound(resolver.id)
