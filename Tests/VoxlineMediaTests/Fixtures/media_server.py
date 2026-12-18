@@ -18,6 +18,7 @@ class Media(BaseHTTPRequestHandler):
             partial = self.headers.get("Range") == "bytes=0-0"
             self.send_response(206 if partial else 200)
             self.send_header("Content-Type", "audio/mpeg")
+            self.send_header("Content-Disposition", 'attachment; filename="Weekly Talk.mp3"')
             self.send_header("Content-Length", "1" if partial else "5")
             if partial:
                 self.send_header("Content-Range", "bytes 0-0/5")

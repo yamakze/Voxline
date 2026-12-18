@@ -73,7 +73,9 @@ public struct MediaResolverManifest: Equatable, Identifiable, Sendable {
         }
     }
 
-    /// Higher specificity wins during automatic routing: exact host > wildcard suffix > path pattern > global wildcard.
+    /// Higher specificity wins during automatic routing:
+    /// exact host (300+) > wildcard suffix (200+) > wildcard path guess (60) > global wildcard (10).
+    /// Scores >= 200 indicate an explicit site match whose errors should not silently fall back.
     public func matchSpecificity(for url: URL) -> Int? {
         guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = url.host?.lowercased(), !host.isEmpty else { return nil }
@@ -174,19 +176,20 @@ public struct ResolvedMediaSubtitle: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let label: String
     public let language: String?
-    public enum Format: String, Sendable { case srt, vtt, bcc }
-    public let format: Format
+    public let format: SubtitleFileFormat
     public let url: URL
     public let headers: [String: String]
+    public let usesResolverTransform: Bool
 
-    public init(id: UUID = UUID(), label: String, language: String? = nil, format: Format,
-                url: URL, headers: [String: String] = [:]) {
+    public init(id: UUID = UUID(), label: String, language: String? = nil, format: SubtitleFileFormat,
+                url: URL, headers: [String: String] = [:], usesResolverTransform: Bool = false) {
         self.id = id
         self.label = label
         self.language = language
         self.format = format
         self.url = url
         self.headers = headers
+        self.usesResolverTransform = usesResolverTransform
     }
 }
 
@@ -237,7 +240,6 @@ public enum MediaResolverError: Error, LocalizedError, Equatable {
     case missingRequiredSetting(resolver: String, field: String)
     case invalidManifest(String)
     case invalidScript(String)
-    case scriptRuntimeUnavailable
     case scriptTimeout
     case scriptFailed(String)
     case emptyResult
@@ -264,8 +266,6 @@ public enum MediaResolverError: Error, LocalizedError, Equatable {
             String(localized: "解析器声明无效：\(detail)", bundle: voxlineLocalizationBundle)
         case .invalidScript(let detail):
             String(localized: "解析器脚本无效：\(detail)", bundle: voxlineLocalizationBundle)
-        case .scriptRuntimeUnavailable:
-            String(localized: "系统不支持限制脚本执行时间，已停用脚本解析器。仍可使用媒体直链。", bundle: voxlineLocalizationBundle)
         case .scriptTimeout:
             String(localized: "媒体解析超时，请检查网络或解析器脚本。", bundle: voxlineLocalizationBundle)
         case .scriptFailed(let detail):

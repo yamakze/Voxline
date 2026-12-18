@@ -120,10 +120,36 @@ struct MediaURLImportSheet: View {
             #endif
         }
         .task { await store.load() }
-        .onChange(of: urlText) { clearResults() }
-        .onChange(of: selectedResolverID) { clearResults() }
-        .onChange(of: preferAudioOnly) { clearResults() }
-        .onChange(of: store.resolvers) { clearResults() }
+        .onChange(of: urlText) { if !isDownloading { clearResults() } }
+        .onChange(of: selectedResolverID) { if !isDownloading { clearResults() } }
+        .onChange(of: preferAudioOnly) { _, audioOnly in
+            guard !isDownloading, let resolved else { return }
+            if audioOnly {
+                if resolved.items.allSatisfy({ $0.streams.contains(where: { $0.kind == .audio }) }) {
+                    for item in resolved.items {
+                        if let audio = item.streams.first(where: { $0.kind == .audio }) {
+                            selectedStreamIDs[item.id] = audio.id
+                        }
+                    }
+                } else {
+                    clearResults()
+                }
+            } else if resolved.items.allSatisfy({ $0.streams.contains(where: { $0.kind == .video }) }) {
+                for item in resolved.items {
+                    if let video = item.streams.first(where: { $0.kind == .video }) {
+                        selectedStreamIDs[item.id] = video.id
+                    }
+                }
+            } else {
+                clearResults()
+            }
+        }
+        .onChange(of: store.resolvers) {
+            guard !isDownloading, !isResolving, let resolved else { return }
+            if !store.resolvers.contains(where: { $0.id == resolved.resolverID && $0.isEnabled }) {
+                clearResults()
+            }
+        }
         .onDisappear { activeTask?.cancel() }
     }
 
@@ -321,7 +347,10 @@ struct MediaURLImportSheet: View {
                     }
                     return (item.title, stream, item.subtitles.first { $0.id == selectedSubtitleIDs[item.id] })
                 }
-                let sources = try await materializer.materialize(selections) { index, fraction in
+                let resolverID = resolved.resolverID
+                let sources = try await materializer.materialize(selections, subtitleTransformer: { subtitle in
+                    try await store.resolveSubtitle(subtitle, resolverID: resolverID)
+                }) { index, fraction in
                     Task { @MainActor in
                         downloadStatusText = L("正在下载 \(index + 1)/\(chosen.count)：\(chosen[index].title)")
                         downloadProgress = fraction

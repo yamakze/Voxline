@@ -56,9 +56,13 @@ public actor LocalMediaStore {
     public static let directoryPath = "Voxline/MediaAssociations"
     public static let shared = LocalMediaStore()
     private let directory: URL?
+    private let managedMedia: ManagedMediaStore
     private var cloudResolver: (any CloudOriginalMediaResolver)?
 
-    public init(directory: URL? = nil) { self.directory = directory }
+    public init(directory: URL? = nil, managedMedia: ManagedMediaStore = .shared) {
+        self.directory = directory
+        self.managedMedia = managedMedia
+    }
 
     public func setCloudOriginalResolver(_ resolver: (any CloudOriginalMediaResolver)?) {
         cloudResolver = resolver
@@ -90,8 +94,12 @@ public actor LocalMediaStore {
         try save(mediaID: mediaID, identity: identity, url: url)
         do { try await commit() }
         catch {
-            if let previous { try previous.write(to: record, options: .atomic) }
-            else { try FileManager.default.removeItem(at: record) }
+            do {
+                if let previous { try previous.write(to: record, options: .atomic) }
+                else { try FileManager.default.removeItem(at: record) }
+            } catch {
+                Logger().error("Cannot roll back media bookmark: \(error.localizedDescription)")
+            }
             throw error
         }
         if let previous {
@@ -100,8 +108,10 @@ public actor LocalMediaStore {
                 var stale = false
                 let replaced = try URL(resolvingBookmarkData: old.bookmark, options: Self.bookmarkOptions,
                                        relativeTo: nil, bookmarkDataIsStale: &stale)
-                if ManagedMediaStore.shared.container(of: replaced) != nil {
-                    for failure in Self.removeAssociations(ids: [], applicationSupport: .applicationSupportDirectory, replaced: replaced) {
+                if managedMedia.container(of: replaced) != nil {
+                    let associationsDir = try baseDirectory()
+                    for failure in Self.removeAssociations(ids: [], associationsDirectory: associationsDir,
+                                                           managedMedia: managedMedia, replaced: replaced) {
                         Logger().error("Cannot reclaim replaced media: \(failure)")
                     }
                 }
@@ -160,8 +170,14 @@ public actor LocalMediaStore {
 
     /// Scan once. Failed resolution of a surviving bookmark must not authorize deleting its media.
     public static func removeAssociations(ids: Set<UUID>, applicationSupport: URL, retaining items: [TaskMediaItem] = [], replaced: URL? = nil) -> [String] {
-        let store = ManagedMediaStore(applicationSupport: applicationSupport)
-        let directory = applicationSupport.appending(path: directoryPath)
+        removeAssociations(ids: ids, associationsDirectory: applicationSupport.appending(path: directoryPath),
+                           managedMedia: ManagedMediaStore(applicationSupport: applicationSupport),
+                           retaining: items, replaced: replaced)
+    }
+
+    static func removeAssociations(ids: Set<UUID>, associationsDirectory directory: URL,
+                                   managedMedia store: ManagedMediaStore,
+                                   retaining items: [TaskMediaItem] = [], replaced: URL? = nil) -> [String] {
         let keep = Set(items.compactMap { item in item.media.map { recordName(item.id, $0) } })
         var discarded = Set<URL>(), retained = Set<URL>(), records = [URL](), failures = [String]()
         if let replaced, let folder = store.container(of: replaced) { discarded.insert(folder) }

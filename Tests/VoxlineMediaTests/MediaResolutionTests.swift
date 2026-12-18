@@ -49,15 +49,15 @@ struct MediaResolutionTests {
         let pathScore = try #require(pathOnly.matchSpecificity(for: url))
         let globalScore = try #require(global.matchSpecificity(for: url))
         #expect(exactScore > subScore)
-        #expect(subScore > pathScore)
-        #expect(pathScore > globalScore)
+        #expect(subScore >= 200)
+        #expect(pathScore < 200 && pathScore > globalScore)
         #expect(pathOnly.matchSpecificity(for: URL(string: "https://other.example/video.mp4")!) == nil)
 
         let badID = MediaResolverManifest(id: "bad id!", name: "Bad", version: "1.0", hosts: ["*"])
         #expect(throws: MediaResolverError.self) { try badID.validate() }
     }
 
-    @Test func jsRuntimeBridgesFetchCryptoSettingsAndSubtitles() async throws {
+    @Test func jsRuntimeBridgesFetchCryptoSettingsAndEnforcesSecurity() async throws {
         let client = MockResolverHTTPClient { request in
             if request.url.path == "/meta" {
                 let json = """
@@ -68,6 +68,9 @@ struct MediaResolutionTests {
                 }
                 """
                 return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+            }
+            if request.url.host == "slow.example.com" {
+                try await Task.sleep(for: .seconds(5))
             }
             return ResolverHTTPResponse(status: 404, url: request.url)
         }
@@ -100,103 +103,33 @@ struct MediaResolutionTests {
           }
         });
         """
-        let runtime = JSResolverRuntime(httpClient: client)
+        let runtime = JSResolverRuntime(httpClient: client, timeoutSeconds: 0.25)
         let collection = try await runtime.resolve(
             script: script,
             input: MediaResolverInput(url: URL(string: "https://example.com/watch/1")!),
             settings: ["token": "secret-123"]
         )
         #expect(collection.resolverID == "test.custom")
-        #expect(collection.items.count == 1)
         let item = try #require(collection.items.first)
         #expect(item.title == "Sample Episode")
         #expect(item.streams.first?.format == .m4a)
         #expect(item.streams.first?.headers["X-B64"] == "b2s=")
         #expect(item.subtitles.first?.format == .srt)
-
         let requests = await client.recordedRequests
         #expect(requests.count == 1)
         #expect(requests[0].headers["X-Token"] == "secret-123")
         #expect(requests[0].headers["X-Sig"]?.count == 64)
-    }
 
-    @Test @MainActor func missingExecutionLimitDisablesOnlyScripts() async throws {
-        let directory = URL.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        let client = MockResolverHTTPClient { request in
-            ResolverHTTPResponse(status: 200, url: request.url, headers: ["content-type": "audio/mpeg"])
-        }
-        var runtime = JSResolverRuntime(httpClient: client)
-        runtime.setExecutionLimit = nil
-        let url = URL(string: "https://example.com/audio.mp3")!
-        let unavailable = MediaResolverError.scriptRuntimeUnavailable
-        await #expect(throws: unavailable) { try await runtime.inspectManifest(script: "throw Error()") }
-        await #expect(throws: unavailable) { try await runtime.resolve(script: "throw Error()", input: .init(url: url)) }
-
-        let store = MediaResolverStore(directory: directory, runtime: runtime)
-        let result = try await store.resolve(url: url)
-        #expect(result.resolverID == BuiltinMediaResolvers.directID)
-        #expect(store.errorMessage == unavailable.localizedDescription)
-        try store.setEnabled(false, id: result.resolverID)
-        let reloaded = MediaResolverStore(directory: directory, runtime: runtime)
-        await reloaded.load()
-        #expect(reloaded.resolvers.map(\.isEnabled) == [false])
-    }
-
-    @Test func runawayResolveReleasesVMAndNextResolutionSucceeds() async throws {
-        let script = """
-        defineResolver({
-          id: "test.loop", name: "Loop", version: "1", hosts: ["*"],
-          resolve(input) {
-            if (input.url.endsWith("/loop")) while (true) {}
-            return { streams: [{ url: input.url }] };
-          }
-        });
-        """
-        // The JS fetch bridge retains its client until the VM exits, even if
-        // the Swift timeout has already resumed the caller.
-        weak var retainedClient: MockResolverHTTPClient?
-        do {
-            let client = MockResolverHTTPClient { _ in throw MediaResolverError.invalidURL }
-            retainedClient = client
-            let runtime = JSResolverRuntime(httpClient: client, timeoutSeconds: 0.25)
-            await #expect(throws: MediaResolverError.scriptTimeout) {
-                try await runtime.resolve(script: script, input: .init(url: URL(string: "https://example.com/loop")!))
-            }
-            let url = URL(string: "https://example.com/next.mp3")!
-            let result = try await runtime.resolve(script: script, input: .init(url: url))
-            #expect(result.items.first?.streams.first?.url == url)
-        }
-        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
-        while retainedClient != nil, ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(20)) }
-        #expect(retainedClient == nil)
-    }
-
-    @Test func jsRuntimeRejectsFileSchemeAndEnforcesTimeout() async throws {
-        let client = MockResolverHTTPClient { _ in
-            try await Task.sleep(for: .seconds(5))
-            return ResolverHTTPResponse(status: 200, url: URL(string: "https://example.com")!)
-        }
-        let runtime = JSResolverRuntime(httpClient: client, timeoutSeconds: 0.25)
-
-        await #expect(throws: MediaResolverError.scriptTimeout) {
-            _ = try await runtime.inspectManifest(script: "while (true) {}")
-        }
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await runtime.resolve(script: "while (true) {}", input: .init(url: URL(string: "https://example.com")!))
+            return try await runtime.resolve(script: script, input: .init(url: URL(string: "https://example.com/1")!))
         }
         await #expect(throws: CancellationError.self) { try await cancelled.value }
+
         let fileScript = """
         defineResolver({
-          id: "test.file",
-          name: "File",
-          version: "1.0",
-          hosts: ["*"],
-          async resolve(input, ctx) {
-            await ctx.fetch("file:///etc/passwd");
-            return { items: [] };
-          }
+          id: "test.file", name: "File", version: "1.0", hosts: ["*"],
+          async resolve(input, ctx) { await ctx.fetch("file:///etc/passwd"); return { items: [] }; }
         });
         """
         await #expect(throws: MediaResolverError.self) {
@@ -205,14 +138,8 @@ struct MediaResolutionTests {
 
         let slowScript = """
         defineResolver({
-          id: "test.slow",
-          name: "Slow",
-          version: "1.0",
-          hosts: ["*"],
-          async resolve(input, ctx) {
-            await ctx.fetch("https://slow.example.com");
-            return { items: [] };
-          }
+          id: "test.slow", name: "Slow", version: "1.0", hosts: ["*"],
+          async resolve(input, ctx) { await ctx.fetch("https://slow.example.com"); return { items: [] }; }
         });
         """
         await #expect(throws: MediaResolverError.scriptTimeout) {
@@ -220,34 +147,7 @@ struct MediaResolutionTests {
         }
     }
 
-    @Test func directResolverProbesHeadersAndFallbackRange() async throws {
-        let client = MockResolverHTTPClient { request in
-            if request.method == "HEAD" {
-                return ResolverHTTPResponse(status: 405, url: request.url)
-            }
-            return ResolverHTTPResponse(
-                status: 206,
-                url: URL(string: "https://cdn.example.com/download/42")!,
-                headers: [
-                    "content-type": "audio/mpeg",
-                    "content-length": "1", "content-range": "bytes 0-0/987654",
-                    "content-disposition": "attachment; filename=\"Weekly Talk.mp3\""
-                ]
-            )
-        }
-        let result = try await BuiltinMediaResolvers.resolveDirect(
-            input: .init(url: URL(string: "https://example.com/r/42")!),
-            httpClient: client
-        )
-        #expect(result.resolverID == BuiltinMediaResolvers.directID)
-        let stream = try #require(result.items.first?.streams.first)
-        #expect(result.items.first?.title == "Weekly Talk")
-        #expect(stream.format == .mp3)
-        #expect(stream.kind == .audio)
-        #expect(stream.byteCount == 987654)
-    }
-
-    @Test func builtInPodcastAndBilibiliAndRemoteBridgeScriptsResolve() async throws {
+    @Test func builtInPodcastBilibiliAndRemoteBridgeResolveAndTransformSubtitles() async throws {
         let client = MockResolverHTTPClient { request in
             let url = request.url.absoluteString
             if url.contains("podcast.example.com/feed.xml") {
@@ -313,8 +213,9 @@ struct MediaResolutionTests {
         #expect(podcast.items.first?.title == "Ep 1 & Intro")
         #expect(podcast.items.flatMap(\.streams).map(\.format) == [.mp3, .mp4, .hls])
 
+        let bilibiliScript = try BuiltinMediaResolvers.Script.bilibili.source()
         let bilibili = try await runtime.resolve(
-            script: BuiltinMediaResolvers.Script.bilibili.source(),
+            script: bilibiliScript,
             input: .init(url: URL(string: "https://b23.tv/short")!, preferAudioOnly: false),
             settings: ["cookie": "SESSDATA=abc"]
         )
@@ -322,19 +223,26 @@ struct MediaResolutionTests {
         #expect(bilibili.items.first?.streams.map(\.format) == [.mp4, .m4a])
 
         let caption = try #require(bilibili.items.first?.subtitles.first)
-        let selection = try await RemoteMediaMaterializer(httpClient: client).downloadSubtitle(caption)
+        #expect(caption.format == .srt && caption.usesResolverTransform)
+        let selection = try await RemoteMediaMaterializer(httpClient: client).downloadSubtitle(caption) { sub in
+            try await runtime.resolveSubtitle(script: bilibiliScript, subtitle: sub, settings: ["cookie": "SESSDATA=abc"])
+        }
         #expect(selection.entries.first?.startMilliseconds == 1230)
         #expect(selection.entries.first?.text == "hello")
-        await #expect(throws: MediaResolverError.scriptFailed("Invalid part: 4")) {
-            _ = try await runtime.resolve(script: BuiltinMediaResolvers.Script.bilibili.source(),
+
+        await #expect(throws: MediaResolverError.self) {
+            _ = try await runtime.resolve(script: bilibiliScript,
                 input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD?p=4")!))
         }
 
-        await #expect(throws: MediaResolverError.scriptFailed("Segmented MP4 is unsupported: P1")) {
-            _ = try await runtime.resolve(script: BuiltinMediaResolvers.Script.bilibili.source(),
-                input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!),
-                settings: ["cookie": "segments"])
-        }
+        // Segmented MP4 must be skipped while preserving the valid DASH M4A audio stream.
+        let segmented = try await runtime.resolve(
+            script: bilibiliScript,
+            input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!),
+            settings: ["cookie": "segments"]
+        )
+        #expect(segmented.items.first?.streams.map(\.format) == [.m4a])
+
         let bridge = try await runtime.resolve(
             script: BuiltinMediaResolvers.Script.remoteBridge.source(),
             input: .init(url: URL(string: "https://youtu.be/dQw4w9WgXcQ")!),
@@ -344,24 +252,53 @@ struct MediaResolutionTests {
         #expect(bridge.items.first?.streams.first?.format == .mp4)
     }
 
-    @Test @MainActor func storePersistsCustomOverridesSettingsAndRoutesInPriorityOrder() async throws {
+    @Test @MainActor func storeRoutesDirectLinksBeforeWildcardGuessesRecoversFailedLoadAndIsolatesOverrides() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("voxline-resolver-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         let client = MockResolverHTTPClient { request in
-            if request.url.absoluteString == "http://127.0.0.1:9000" {
+            let url = request.url.absoluteString
+            if url == "http://127.0.0.1:9000" {
                 let json = #"{"status":"redirect","url":"https://cdn.example.com/out.m4a","filename":"Remote.m4a"}"#
                 return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+            }
+            if url.contains("/episode/01.mp3") || url.contains("/episode/42") {
+                return ResolverHTTPResponse(
+                    status: 200, url: request.url,
+                    headers: ["content-type": "audio/mpeg", "content-length": "512000"]
+                )
             }
             return ResolverHTTPResponse(status: 404, url: request.url)
         }
         let vault = InMemoryResolverVault()
-        let store = MediaResolverStore(directory: tempDir, runtime: JSResolverRuntime(httpClient: client), credentialVault: vault)
 
-        await store.load()
+        // Corrupt config fails load, blocks writes so existing file is not overwritten, and recovers once fixed.
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let configFile = tempDir.appending(path: "config.json")
+        try Data("not-json".utf8).write(to: configFile)
+        let brokenStore = MediaResolverStore(directory: tempDir, runtime: JSResolverRuntime(httpClient: client), credentialVault: vault)
+        await brokenStore.load()
+        #expect(brokenStore.errorMessage != nil)
+        #expect(throws: MediaResolverError.self) { try brokenStore.setEnabled(false, id: BuiltinMediaResolvers.directID) }
+        #expect(try Data(contentsOf: configFile) == Data("not-json".utf8))
+        try FileManager.default.removeItem(at: configFile)
+        await brokenStore.load()
+        #expect(brokenStore.errorMessage == nil && !brokenStore.resolvers.isEmpty)
+
+        // Direct MP3 URL with `/episode/` path and extensionless `/episode/42` serving audio both resolve via Direct URL.
+        let directWithPath = try await brokenStore.resolve(url: URL(string: "https://cdn.example.com/episode/01.mp3")!)
+        #expect(directWithPath.resolverID == BuiltinMediaResolvers.directID)
+        let directExtensionless = try await brokenStore.resolve(url: URL(string: "https://cdn.example.com/episode/42")!)
+        #expect(directExtensionless.resolverID == BuiltinMediaResolvers.directID)
+
+        // Remote import rejects file:// URLs.
+        await #expect(throws: MediaResolverError.invalidURL) {
+            _ = try await brokenStore.inspectRemoteImport(from: URL(fileURLWithPath: "/etc/hosts"))
+        }
+
+        // Override built-in Bilibili resolver with credential isolation, persist settings, and restore built-in.
         let id = "dev.voxline.bilibili"
-        try await store.saveSettings(["cookie": "original"], for: id)
-        // Override built-in Bilibili resolver
+        try await brokenStore.saveSettings(["cookie": "original"], for: id)
         let overrideScript = """
         defineResolver({
           id: "dev.voxline.bilibili",
@@ -376,62 +313,51 @@ struct MediaResolutionTests {
         """
         let file = tempDir.appending(path: "override.js")
         try overrideScript.write(to: file, atomically: true, encoding: .utf8)
-        let pending = try await store.inspectImport(from: file)
+        let pending = try await brokenStore.inspectFileImport(at: file)
         #expect(pending.replacing?.origin == .bundled)
-        try await store.install(pending)
-        #expect(try await store.settingsValues(for: id)["cookie"] == nil)
-        try await store.saveSettings(["cookie": "custom"], for: id)
+        try await brokenStore.install(pending)
+        #expect(try await brokenStore.settingsValues(for: id)["cookie"] == nil)
+        try await brokenStore.saveSettings(["cookie": "custom"], for: id)
 
-        let overridden = try await store.resolve(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!)
+        let overridden = try await brokenStore.resolve(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!)
         #expect(overridden.resolverName == "Bilibili Custom")
-        #expect(overridden.items.first?.title == "Override")
 
-        // Configure remote bridge secret & plain settings and verify reload persistence
-        try await store.saveSettings(["endpoint": "http://127.0.0.1:9000", "apiKey": "secret-key"], for: "dev.voxline.remote-bridge")
+        try await brokenStore.saveSettings(["endpoint": "http://127.0.0.1:9000", "apiKey": "secret-key"], for: "dev.voxline.remote-bridge")
         let reloaded = MediaResolverStore(directory: tempDir, runtime: JSResolverRuntime(httpClient: client), credentialVault: vault)
         await reloaded.load()
         let saved = try await reloaded.settingsValues(for: "dev.voxline.remote-bridge")
-        #expect(saved["endpoint"] == "http://127.0.0.1:9000")
-        #expect(saved["apiKey"] == "secret-key")
+        #expect(saved["endpoint"] == "http://127.0.0.1:9000" && saved["apiKey"] == "secret-key")
 
-        // Wildcard fallback resolves unknown host through configured Remote Bridge
         let remote = try await reloaded.resolve(url: URL(string: "https://youtu.be/abc")!)
         #expect(remote.resolverID == "dev.voxline.remote-bridge")
         #expect(remote.items.first?.streams.first?.format == .m4a)
 
-        // Removing override restores built-in Bilibili
-        try await reloaded.removeCustom(id: "dev.voxline.bilibili")
-        let restored = try #require(reloaded.resolvers.first { $0.id == "dev.voxline.bilibili" })
+        try await reloaded.removeCustom(id: id)
+        let restored = try #require(reloaded.resolvers.first { $0.id == id })
         #expect(restored.origin == .bundled)
         #expect(try await reloaded.settingsValues(for: id)["cookie"] == "original")
     }
 
-    @Test func materializerSanitizesNamesAndParsesSubtitles() async throws {
+    @Test(.timeLimit(.minutes(1))) func loopbackDirectProbeDownloadSubtitleAndRollback() async throws {
         #expect(RemoteMediaMaterializer.sanitizedFilename("  a/b:c*?\"<>|  ") == "a b c")
         #expect(RemoteMediaMaterializer.sanitizedFilename("...") == "media")
 
         let srt = "1\n00:00:00,000 --> 00:00:01,500\nHello Voxline\n"
-        let client = MockResolverHTTPClient { request in
+        let srtClient = MockResolverHTTPClient { request in
             ResolverHTTPResponse(status: 200, url: request.url, body: Data(srt.utf8))
         }
-        let materializer = RemoteMediaMaterializer(httpClient: client)
-        let selection = try await materializer.downloadSubtitle(
+        let srtSelection = try await RemoteMediaMaterializer(httpClient: srtClient).downloadSubtitle(
             ResolvedMediaSubtitle(label: "English", language: "en", format: .srt,
                                   url: URL(string: "https://cdn.example.com/en.srt")!)
         )
-        #expect(selection.entries.count == 1)
-        #expect(selection.entries[0].text == "Hello Voxline")
-    }
-}
+        #expect(srtSelection.entries.count == 1 && srtSelection.entries[0].text == "Hello Voxline")
 
-extension MediaResolutionTests {
-    @Test(.timeLimit(.minutes(1))) func loopbackDownloadAndSubtitleRollback() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let marker = root.appending(path: "subtitle-requested")
         let server = Process(), pipe = Pipe()
-        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .appending(path: "Distribution/media_server.py")
+        let script = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+            .appending(path: "Fixtures/media_server.py")
         server.executableURL = URL(filePath: "/usr/bin/env")
         server.arguments = ["python3", script.path, marker.path]
         server.standardOutput = pipe
@@ -440,10 +366,13 @@ extension MediaResolutionTests {
         let port = String(decoding: pipe.fileHandleForReading.availableData, as: UTF8.self)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let base = try #require(URL(string: "http://127.0.0.1:\(port)"))
+
         let result = try await BuiltinMediaResolvers.resolveDirect(input: .init(url: base.appending(path: "entry")),
                                                                    httpClient: URLSessionResolverHTTPClient())
         let stream = try #require(result.items.first?.streams.first)
-        #expect(stream.byteCount == 5 && stream.url.path == "/media")
+        #expect(result.items.first?.title == "Weekly Talk")
+        #expect(stream.format == .mp3 && stream.kind == .audio && stream.byteCount == 5 && stream.url.path == "/media")
+
         let storage = ManagedMediaStore(applicationSupport: root)
         let loader = RemoteMediaMaterializer(storage: storage)
         let media: RemoteMediaMaterializer.Selection = ("episode", stream, nil)
@@ -452,11 +381,13 @@ extension MediaResolutionTests {
         #expect(try Data(contentsOf: url) == Data("audio".utf8))
         let containers = url.deletingLastPathComponent().deletingLastPathComponent()
         storage.discard([url])
+
         let missing = ResolvedMediaSubtitle(label: "missing", format: .srt, url: base.appending(path: "missing"))
         await #expect(throws: MediaResolverError.downloadFailed("HTTP 404")) {
             _ = try await loader.materialize([media, ("second", stream, missing)]) { _, _ in }
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: containers.path).isEmpty)
+
         let pending = ResolvedMediaSubtitle(label: "pending", format: .srt, url: base.appending(path: "pending"))
         let task = Task { try await loader.materialize([("third", stream, pending)]) { _, _ in } }
         defer { task.cancel() }

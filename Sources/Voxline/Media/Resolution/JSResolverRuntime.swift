@@ -1,5 +1,4 @@
 import CryptoKit
-import Darwin
 import Foundation
 @preconcurrency import JavaScriptCore
 import os
@@ -122,18 +121,6 @@ public struct URLSessionResolverHTTPClient: ResolverHTTPClient {
 
 /// Runs single-file media resolver scripts in an isolated JavaScriptCore context per invocation.
 public struct JSResolverRuntime: Sendable {
-    // A Swift timeout cannot interrupt synchronous JS. Load the non-public JSC
-    // watchdog once without making app launch depend on its availability.
-    typealias ExecutionLimit = @convention(c) (JSContextGroupRef, Double,
-        (@convention(c) (JSContextRef?, UnsafeMutableRawPointer?) -> Bool)?, UnsafeMutableRawPointer?) -> Void
-    private static let systemLimit: ExecutionLimit? = {
-        guard let handle = dlopen(nil, RTLD_LAZY) else { return nil }
-        defer { dlclose(handle) }
-        guard let symbol = dlsym(handle, "JSContextGroupSetExecutionTimeLimit") else { return nil }
-        return unsafeBitCast(symbol, to: ExecutionLimit.self)
-    }()
-
-    var setExecutionLimit = systemLimit
     let httpClient: any ResolverHTTPClient
     private let timeoutSeconds: Double
 
@@ -145,12 +132,8 @@ public struct JSResolverRuntime: Sendable {
 
     @concurrent public func inspectManifest(script: String) async throws -> MediaResolverManifest {
         try Task.checkCancellation()
-        guard let setExecutionLimit else { throw MediaResolverError.scriptRuntimeUnavailable }
         let vm = JSVirtualMachine()!
         let context = JSContext(virtualMachine: vm)!
-        let limit = min(timeoutSeconds, 2)
-        setExecutionLimit(JSContextGetGroup(context.jsGlobalContextRef), limit, nil, nil)
-        let deadline = ContinuousClock.now.advanced(by: .seconds(limit))
         var jsError: String?
         context.exceptionHandler = { _, value in
             jsError = value?.toString() ?? "Unknown JS error"
@@ -158,21 +141,8 @@ public struct JSResolverRuntime: Sendable {
         installBootstrap(in: context)
         context.evaluateScript(script)
         try Task.checkCancellation()
-        if ContinuousClock.now >= deadline { throw MediaResolverError.scriptTimeout }
         if let jsError { throw MediaResolverError.invalidScript(jsError) }
         return try registeredManifest(in: context)
-    }
-
-    private func registeredManifest(in context: JSContext) throws -> MediaResolverManifest {
-        guard let registered = context.objectForKeyedSubscript("__voxline_registered"),
-              !registered.isUndefined, !registered.isNull else {
-            throw MediaResolverError.invalidScript(String(localized: "脚本未调用 defineResolver(...) 注册解析器。", bundle: voxlineLocalizationBundle))
-        }
-        guard let resolveFn = registered.forProperty("resolve"), !resolveFn.isUndefined,
-              context.evaluateScript("typeof __voxline_registered.resolve === 'function'")?.toBool() == true else {
-            throw MediaResolverError.invalidScript(String(localized: "解析器缺少 resolve(input, ctx) 函数。", bundle: voxlineLocalizationBundle))
-        }
-        return try parseManifest(from: registered)
     }
 
     public func resolve(script: String, input: MediaResolverInput,
@@ -180,12 +150,61 @@ public struct JSResolverRuntime: Sendable {
         guard let scheme = input.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
+        return try await execute(
+            script: script,
+            settings: settings,
+            invocation: "__voxline_registered.resolve(__voxline_input, ctx)",
+            input: ["url": input.url.absoluteString, "preferAudioOnly": input.preferAudioOnly]
+        ) { value, manifest in
+            try Self.parseCollection(from: value, manifest: manifest)
+        }
+    }
+
+    /// Invokes a resolver's optional `resolveSubtitle(subtitle, ctx)` hook to fetch and convert
+    /// site-specific caption payloads into standard SRT/VTT text on demand.
+    public func resolveSubtitle(script: String, subtitle: ResolvedMediaSubtitle,
+                                settings: [String: String] = [:]) async throws -> String {
+        guard let scheme = subtitle.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
+            throw MediaResolverError.unsupportedScheme
+        }
+        var payload: [String: Any] = [
+            "label": subtitle.label,
+            "format": subtitle.format.rawValue,
+            "url": subtitle.url.absoluteString,
+            "headers": subtitle.headers
+        ]
+        if let language = subtitle.language { payload["language"] = language }
+        return try await execute(
+            script: script,
+            settings: settings,
+            invocation: """
+                (typeof __voxline_registered.resolveSubtitle === 'function'
+                    ? __voxline_registered.resolveSubtitle(__voxline_input, ctx)
+                    : Promise.reject(new Error('Resolver does not implement resolveSubtitle')))
+                """,
+            input: payload
+        ) { value, _ in
+            guard value.isString, let text = value.toString(),
+                  !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw SubtitleImportError.emptyFile
+            }
+            return text
+        }
+    }
+
+    private func execute<Result: Sendable>(
+        script: String,
+        settings: [String: String],
+        invocation: String,
+        input: [String: Any],
+        parse: @escaping @Sendable (JSValue, MediaResolverManifest) throws -> Result
+    ) async throws -> Result {
         try Task.checkCancellation()
-        guard let setExecutionLimit else { throw MediaResolverError.scriptRuntimeUnavailable }
         let queue = DispatchQueue(label: "dev.voxline.js-resolver.\(UUID().uuidString)")
-        let state = ExecutionState(queue: queue)
+        let state = ExecutionState<Result>(queue: queue)
         let client = httpClient
         let timeout = timeoutSeconds
+        let inputBox = UncheckedSendable(input)
 
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
@@ -201,13 +220,9 @@ public struct JSResolverRuntime: Sendable {
                     guard !state.isFinished else { return }
                     let vm = JSVirtualMachine()!
                     let context = JSContext(virtualMachine: vm)!
-                    let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
-                    setExecutionLimit(JSContextGetGroup(context.jsGlobalContextRef), timeout, nil, nil)
                     state.retain(vm: vm, context: context)
                     context.exceptionHandler = { _, value in
-                        let error: MediaResolverError = ContinuousClock.now >= deadline
-                            ? .scriptTimeout : .scriptFailed(value?.toString() ?? "JS exception")
-                        state.finish(.failure(error))
+                        state.finish(.failure(MediaResolverError.scriptFailed(value?.toString() ?? "JS exception")))
                     }
                     installBootstrap(in: context)
                     installBridge(in: context, queue: queue, client: client, state: state)
@@ -220,8 +235,7 @@ public struct JSResolverRuntime: Sendable {
 
                     let onSuccess: @convention(block) (JSValue) -> Void = { value in
                         do {
-                            let parsed = try Self.parseCollection(from: value, manifest: manifest)
-                            state.finish(.success(parsed))
+                            state.finish(.success(try parse(value, manifest)))
                         } catch {
                             state.finish(.failure(error))
                         }
@@ -232,18 +246,13 @@ public struct JSResolverRuntime: Sendable {
                     }
                     context.setObject(onSuccess, forKeyedSubscript: "__voxline_onSuccess" as NSString)
                     context.setObject(onFailure, forKeyedSubscript: "__voxline_onFailure" as NSString)
-
-                    let inputDict: [String: Any] = [
-                        "url": input.url.absoluteString,
-                        "preferAudioOnly": input.preferAudioOnly
-                    ]
-                    context.setObject(inputDict, forKeyedSubscript: "__voxline_input" as NSString)
+                    context.setObject(inputBox.value, forKeyedSubscript: "__voxline_input" as NSString)
                     context.setObject(settings, forKeyedSubscript: "__voxline_settings" as NSString)
                     context.evaluateScript("""
                         (function() {
                             try {
                                 var ctx = __voxline_makeCtx(__voxline_settings);
-                                Promise.resolve(__voxline_registered.resolve(__voxline_input, ctx))
+                                Promise.resolve(\(invocation))
                                     .then(function(result) { __voxline_onSuccess(result); })
                                     .catch(function(err) { __voxline_onFailure(err); });
                             } catch (err) {
@@ -258,10 +267,23 @@ public struct JSResolverRuntime: Sendable {
         }
     }
 
+    private func registeredManifest(in context: JSContext) throws -> MediaResolverManifest {
+        guard let registered = context.objectForKeyedSubscript("__voxline_registered"),
+              !registered.isUndefined, !registered.isNull else {
+            throw MediaResolverError.invalidScript(String(localized: "脚本未调用 defineResolver(...) 注册解析器。", bundle: voxlineLocalizationBundle))
+        }
+        guard let resolveFn = registered.forProperty("resolve"), !resolveFn.isUndefined,
+              context.evaluateScript("typeof __voxline_registered.resolve === 'function'")?.toBool() == true else {
+            throw MediaResolverError.invalidScript(String(localized: "解析器缺少 resolve(input, ctx) 函数。", bundle: voxlineLocalizationBundle))
+        }
+        return try parseManifest(from: registered)
+    }
+
     private func installBootstrap(in context: JSContext) {
+        let isChinese = voxlineLocalizationBundle.preferredLocalizations.first?.hasPrefix("zh") == true
         context.evaluateScript("""
             var __voxline_registered = null;
-            function localized(zh, en) { return \(voxlineLocalizationBundle.preferredLocalizations.first?.hasPrefix("zh") == true ? "zh" : "en"); }
+            function localized(zh, en) { return \(isChinese ? "zh" : "en"); }
             function defineResolver(def) {
                 if (!def || typeof def !== 'object') {
                     throw new Error('defineResolver expects an object');
@@ -299,8 +321,8 @@ public struct JSResolverRuntime: Sendable {
             """)
     }
 
-    private func installBridge(in context: JSContext, queue: DispatchQueue,
-                               client: any ResolverHTTPClient, state: ExecutionState) {
+    private func installBridge<T: Sendable>(in context: JSContext, queue: DispatchQueue,
+                                            client: any ResolverHTTPClient, state: ExecutionState<T>) {
         let md5Block: @convention(block) (String) -> String = { text in
             Insecure.MD5.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
         }
@@ -477,16 +499,18 @@ public struct JSResolverRuntime: Sendable {
                           let url = URL(string: urlString),
                           let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
                     let rawFormat = (rawSub["format"] as? String)?.lowercased() ?? url.pathExtension.lowercased()
-                    guard let format = ResolvedMediaSubtitle.Format(rawValue: rawFormat) else { continue }
+                    guard let format = SubtitleFileFormat(rawValue: rawFormat) else { continue }
                     let label = ((rawSub["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
                         .flatMap { $0.isEmpty ? nil : $0 } ?? format.rawValue.uppercased()
                     let language = (rawSub["language"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let usesTransform = (rawSub["transform"] as? Bool) ?? false
                     var headers: [String: String] = [:]
                     if let rawHeaders = rawSub["headers"] as? [String: Any] {
                         for (key, value) in rawHeaders { headers[key] = String(describing: value) }
                     }
                     subtitles.append(ResolvedMediaSubtitle(label: label, language: language?.isEmpty == true ? nil : language,
-                                                           format: format, url: url, headers: headers))
+                                                           format: format, url: url, headers: headers,
+                                                           usesResolverTransform: usesTransform))
                 }
             }
             items.append(ResolvedMediaItem(title: itemTitle, streams: streams, subtitles: subtitles))
@@ -496,10 +520,15 @@ public struct JSResolverRuntime: Sendable {
                                        title: collectionTitle?.isEmpty == true ? nil : collectionTitle, items: items)
     }
 
-    private final class ExecutionState: @unchecked Sendable {
+    private struct UncheckedSendable<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    private final class ExecutionState<ResultValue: Sendable>: @unchecked Sendable {
         private struct Storage {
             var finished = false
-            var continuation: CheckedContinuation<ResolvedMediaCollection, any Error>?
+            var continuation: CheckedContinuation<ResultValue, any Error>?
             var tasks: [Task<Void, Never>] = []
             var vm: JSVirtualMachine?
             var context: JSContext?
@@ -512,7 +541,7 @@ public struct JSResolverRuntime: Sendable {
 
         var isFinished: Bool { lock.withLock { $0.finished } }
 
-        func setContinuation(_ continuation: CheckedContinuation<ResolvedMediaCollection, any Error>) -> Bool {
+        func setContinuation(_ continuation: CheckedContinuation<ResultValue, any Error>) -> Bool {
             let accepted = lock.withLock { state in
                 guard !state.finished else { return false }
                 state.continuation = continuation
@@ -548,8 +577,8 @@ public struct JSResolverRuntime: Sendable {
             if cancelImmediately { task.cancel() }
         }
 
-        func finish(_ result: Result<ResolvedMediaCollection, any Error>) {
-            let (continuation, tasks, retained) = lock.withLock { state -> (CheckedContinuation<ResolvedMediaCollection, any Error>?, [Task<Void, Never>], (JSVirtualMachine?, JSContext?, [JSManagedValue])) in
+        func finish(_ result: Result<ResultValue, any Error>) {
+            let (continuation, tasks, retained) = lock.withLock { state -> (CheckedContinuation<ResultValue, any Error>?, [Task<Void, Never>], (JSVirtualMachine?, JSContext?, [JSManagedValue])) in
                 guard !state.finished else { return (nil, [], (nil, nil, [])) }
                 state.finished = true
                 let cont = state.continuation

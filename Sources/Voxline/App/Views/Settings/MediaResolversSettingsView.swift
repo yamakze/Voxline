@@ -13,17 +13,12 @@ public struct MediaResolversSettingsView: View {
     @State private var showURLImporter = false
     @State private var remoteScriptURLText = ""
     @State private var isImportingURL = false
+    @State private var isInstalling = false
     @State private var editingResolver: InstalledMediaResolver?
     @State private var pendingImport: MediaResolverStore.ScriptImport?
     @State private var deletingResolver: InstalledMediaResolver?
     @State private var errorMessage: String?
     @State private var statusBanner: String?
-
-    @State private var testURLText = ""
-    @State private var testResolverID: String?
-    @State private var isTesting = false
-    @State private var testResultSummary: String?
-    @State private var testTask: Task<Void, Never>?
 
     public init() {}
 
@@ -53,7 +48,6 @@ public struct MediaResolversSettingsView: View {
                     ForEach(store.resolvers) { resolver in
                         resolverRow(resolver)
                     }
-                    testResolverCard
                 }
                 .padding(16)
             }
@@ -78,7 +72,7 @@ public struct MediaResolversSettingsView: View {
             case .success(let urls):
                 guard let url = urls.first else { return }
                 Task {
-                    do { pendingImport = try await store.inspectImport(from: url) }
+                    do { pendingImport = try await store.inspectFileImport(at: url) }
                     catch { errorMessage = error.localizedDescription }
                 }
             }
@@ -87,7 +81,10 @@ public struct MediaResolversSettingsView: View {
         .alert(L("安装解析器？"), isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
                presenting: pendingImport) { pending in
             Button(L("安装")) {
+                guard !isInstalling else { return }
+                isInstalling = true
                 Task {
+                    defer { isInstalling = false }
                     do {
                         try await store.install(pending)
                         errorMessage = nil
@@ -95,6 +92,7 @@ public struct MediaResolversSettingsView: View {
                     } catch { errorMessage = error.localizedDescription }
                 }
             }
+            .disabled(isInstalling)
             Button(L("取消"), role: .cancel) {}
         } message: { pending in
             let name = "\(pending.manifest.name) \(pending.manifest.version) (\(pending.id))"
@@ -131,7 +129,6 @@ public struct MediaResolversSettingsView: View {
                  ? L("将删除本地覆盖脚本并恢复 App 内置版本。")
                  : L("将从本设备删除该脚本及其配置与钥匙串凭据。"))
         }
-        .onDisappear { testTask?.cancel() }
     }
 
     private var importButtons: some View {
@@ -220,45 +217,6 @@ public struct MediaResolversSettingsView: View {
             .foregroundStyle(tint)
     }
 
-    private var testResolverCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(L("测试解析器")).font(.subheadline.weight(.semibold))
-            HStack(spacing: 8) {
-                TextField(L("输入媒体链接测试匹配与输出"), text: $testURLText)
-                    .textFieldStyle(.roundedBorder)
-                Picker(L("解析器"), selection: $testResolverID) {
-                    Text(L("自动匹配")).tag(nil as String?)
-                    ForEach(store.resolvers.filter(\.isEnabled)) { resolver in
-                        Text(resolver.manifest.name).tag(Optional(resolver.id))
-                    }
-                }
-                .labelsHidden()
-                .frame(maxWidth: 160)
-                Button(isTesting ? L("停止") : L("测试")) {
-                    if isTesting {
-                        testTask?.cancel()
-                    } else {
-                        runTest()
-                    }
-                }
-                .buttonStyle(.bordered)
-                .disabled(testURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && !isTesting)
-            }
-            if isTesting {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(L("正在执行解析…")).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if let summary = testResultSummary {
-                Text(summary).font(.caption.monospaced()).foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-            }
-        }
-        .padding(12)
-        .background(Color.voxlineControlBackground, in: .rect(cornerRadius: 10))
-    }
-
     private var importURLSheet: some View {
         ModalSheetScaffold(title: L("从链接导入解析器"), icon: "link.badge.plus", width: 460, minHeight: 220, maxHeight: 280) {
             Form {
@@ -275,8 +233,7 @@ public struct MediaResolversSettingsView: View {
             Button(L("取消")) { showURLImporter = false }.disabled(isImportingURL)
         } footerTrailing: {
             Button(isImportingURL ? L("导入中…") : L("导入")) {
-                guard let url = URL(string: remoteScriptURLText.trimmingCharacters(in: .whitespacesAndNewlines)),
-                      ["https", "http"].contains(url.scheme?.lowercased()) else {
+                guard let url = URL(string: remoteScriptURLText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
                     errorMessage = MediaResolverError.invalidURL.localizedDescription
                     return
                 }
@@ -284,7 +241,7 @@ public struct MediaResolversSettingsView: View {
                 Task {
                     defer { isImportingURL = false }
                     do {
-                        let pending = try await store.inspectImport(from: url)
+                        let pending = try await store.inspectRemoteImport(from: url)
                         errorMessage = nil
                         remoteScriptURLText = ""
                         showURLImporter = false
@@ -296,31 +253,6 @@ public struct MediaResolversSettingsView: View {
             }
             .buttonStyle(.borderedProminent)
             .disabled(isImportingURL || remoteScriptURLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        }
-    }
-
-    private func runTest() {
-        guard let url = URL(string: testURLText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-            errorMessage = MediaResolverError.invalidURL.localizedDescription
-            return
-        }
-        errorMessage = nil
-        testResultSummary = nil
-        isTesting = true
-        testTask = Task {
-            defer { isTesting = false; testTask = nil }
-            do {
-                let result = try await store.resolve(url: url, preferAudioOnly: false, resolverID: testResolverID)
-                let lines = result.items.prefix(5).map { item in
-                    let formats = item.streams.map { "\($0.label) (\($0.format.rawValue))" }.joined(separator: ", ")
-                    return "• \(item.title) [\(formats)]"
-                }
-                testResultSummary = L("\(result.resolverName) → \(result.items.count) 项") + "\n" + lines.joined(separator: "\n")
-            } catch is CancellationError {
-                return
-            } catch {
-                errorMessage = error.localizedDescription
-            }
         }
     }
 

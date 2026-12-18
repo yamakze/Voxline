@@ -80,12 +80,14 @@ public final class MediaResolverStore {
     public static let shared = MediaResolverStore()
     public private(set) var resolvers: [InstalledMediaResolver] = []
     public private(set) var errorMessage: String?
+
+    private enum LoadState { case idle, loading(Task<Void, Never>), loaded, failed }
+    private var loadState: LoadState = .idle
     private let file: URL
     private let runtime: JSResolverRuntime
     private let credentialVault: any MediaResolverCredentialVault
     private var config = MediaResolverStoreConfig()
     private var builtins: [InstalledMediaResolver] = []
-    private var loading: Task<Void, Never>?
 
     public init(directory: URL? = nil,
                 runtime: JSResolverRuntime = JSResolverRuntime(),
@@ -97,8 +99,13 @@ public final class MediaResolverStore {
     }
 
     public func load() async {
-        if let loading { return await loading.value }
+        switch loadState {
+        case .loaded: return
+        case .loading(let task): return await task.value
+        case .idle, .failed: break
+        }
         let task = Task {
+            errorMessage = nil
             do {
                 let file = file
                 config = try await Task.detached {
@@ -108,9 +115,6 @@ public final class MediaResolverStore {
                 let direct = BuiltinMediaResolvers.directManifest
                 var list = [InstalledMediaResolver(manifest: direct, origin: .direct, isEnabled: true,
                                                    script: nil, settingsID: direct.id)]
-                defer {
-                    resolvers = list.map { var item = $0; item.isEnabled = !config.disabled.contains(item.id); return item }
-                }
                 for definition in BuiltinMediaResolvers.Script.allCases {
                     let script = try definition.source()
                     let manifest = try await runtime.inspectManifest(script: script)
@@ -118,18 +122,31 @@ public final class MediaResolverStore {
                                       script: script, settingsID: manifest.id))
                 }
                 builtins = list
+                var scriptErrors: [String] = []
                 for (id, entry) in config.scripts.sorted(by: { $0.key < $1.key }) {
                     do {
                         let manifest = try await runtime.inspectManifest(script: entry.source)
                         guard manifest.id == id, id != direct.id else { throw MediaResolverError.invalidManifest(id) }
                         list.removeAll { $0.id == id }
                         list.append(customResolver(manifest, entry))
-                    } catch { errorMessage = "\(id) · \(error.localizedDescription)" }
+                    } catch { scriptErrors.append("\(id) · \(error.localizedDescription)") }
                 }
-            } catch { errorMessage = error.localizedDescription }
+                resolvers = list.map { var item = $0; item.isEnabled = !config.disabled.contains(item.id); return item }
+                if !scriptErrors.isEmpty { errorMessage = scriptErrors.joined(separator: "\n") }
+                loadState = .loaded
+            } catch {
+                errorMessage = error.localizedDescription
+                loadState = .failed
+            }
         }
-        loading = task
+        loadState = .loading(task)
         await task.value
+    }
+
+    private func requireLoadedConfig() throws {
+        guard case .loaded = loadState else {
+            throw MediaResolverError.invalidScript(errorMessage ?? String(localized: "解析器配置尚未就绪，请重试。", bundle: voxlineLocalizationBundle))
+        }
     }
 
     private func customResolver(_ manifest: MediaResolverManifest, _ entry: MediaResolverStoreConfig.Script) -> InstalledMediaResolver {
@@ -144,19 +161,31 @@ public final class MediaResolverStore {
         fileprivate let source: String
     }
 
-    public func inspectImport(from url: URL) async throws -> ScriptImport {
-        let source: String
-        if url.isFileURL {
-            source = try await Task.detached {
-                let access = url.startAccessingSecurityScopedResource()
-                defer { if access { url.stopAccessingSecurityScopedResource() } }
-                return try String(contentsOf: url, encoding: .utf8)
-            }.value
-        } else {
-            let response = try await runtime.httpClient.send(ResolverHTTPRequest(url: url, method: "GET"))
-            guard (200..<300).contains(response.status) else { throw MediaResolverError.networkFailed("HTTP \(response.status)") }
-            source = response.text
+    public func inspectFileImport(at url: URL) async throws -> ScriptImport {
+        await load()
+        try requireLoadedConfig()
+        guard url.isFileURL else { throw MediaResolverError.invalidURL }
+        let source = try await Task.detached {
+            let access = url.startAccessingSecurityScopedResource()
+            defer { if access { url.stopAccessingSecurityScopedResource() } }
+            return try String(contentsOf: url, encoding: .utf8)
+        }.value
+        return try await buildScriptImport(from: source)
+    }
+
+    public func inspectRemoteImport(from url: URL) async throws -> ScriptImport {
+        await load()
+        try requireLoadedConfig()
+        guard let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+              url.host?.isEmpty == false else {
+            throw MediaResolverError.invalidURL
         }
+        let response = try await runtime.httpClient.send(ResolverHTTPRequest(url: url, method: "GET"))
+        guard (200..<300).contains(response.status) else { throw MediaResolverError.networkFailed("HTTP \(response.status)") }
+        return try await buildScriptImport(from: response.text)
+    }
+
+    private func buildScriptImport(from source: String) async throws -> ScriptImport {
         let manifest = try await runtime.inspectManifest(script: source)
         guard manifest.id != BuiltinMediaResolvers.directID else {
             throw MediaResolverError.invalidManifest(String(localized: "不能覆盖系统内置直链解析器 ID。", bundle: voxlineLocalizationBundle))
@@ -165,6 +194,7 @@ public final class MediaResolverStore {
     }
 
     public func install(_ pending: ScriptImport) async throws {
+        try requireLoadedConfig()
         let id = pending.id
         guard pending.replacing == resolvers.first(where: { $0.id == id }) else { throw MediaResolverError.invalidManifest(id) }
         // Every installation gets fresh credentials. Bundled settings remain private to the bundled script.
@@ -173,6 +203,7 @@ public final class MediaResolverStore {
     }
 
     public func removeCustom(id: String) async throws {
+        try requireLoadedConfig()
         guard config.scripts[id] != nil else { throw MediaResolverError.resolverNotFound(id) }
         try await replaceCustom(id: id, with: nil, resolver: builtins.first { $0.id == id })
     }
@@ -194,6 +225,7 @@ public final class MediaResolverStore {
     }
 
     public func setEnabled(_ enabled: Bool, id: String) throws {
+        try requireLoadedConfig()
         guard let index = resolvers.firstIndex(where: { $0.id == id }) else { throw MediaResolverError.resolverNotFound(id) }
         var next = config
         if enabled { next.disabled.remove(id) } else { next.disabled.insert(id) }
@@ -220,29 +252,41 @@ public final class MediaResolverStore {
     }
 
     public func saveSettings(_ values: [String: String], for id: String) async throws {
+        try requireLoadedConfig()
         guard let resolver = resolvers.first(where: { $0.id == id }) else {
             throw MediaResolverError.resolverNotFound(id)
         }
         var plain: [String: String] = [:]
-        for field in resolver.manifest.settings {
+        for field in resolver.manifest.settings where !field.secret {
             let trimmed = values[field.key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            if field.secret {
-                try await credentialVault.write(trimmed.isEmpty ? nil : trimmed, resolverID: resolver.settingsID, key: field.key)
-            } else if !trimmed.isEmpty {
-                plain[field.key] = trimmed
-            }
+            if !trimmed.isEmpty { plain[field.key] = trimmed }
         }
         var next = config
         next.plainSettings[resolver.settingsID] = plain.isEmpty ? nil : plain
         try persist(next)
+        for field in resolver.manifest.settings where field.secret {
+            let trimmed = values[field.key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            try await credentialVault.write(trimmed.isEmpty ? nil : trimmed, resolverID: resolver.settingsID, key: field.key)
+        }
+    }
+
+    public func resolveSubtitle(_ subtitle: ResolvedMediaSubtitle, resolverID: String) async throws -> String {
+        await load()
+        guard let resolver = resolvers.first(where: { $0.id == resolverID }), let script = resolver.script else {
+            throw MediaResolverError.resolverNotFound(resolverID)
+        }
+        let values = try await settingsValues(for: resolverID)
+        return try await runtime.resolveSubtitle(script: script, subtitle: subtitle, settings: values)
     }
 
     private func matchingResolvers(for url: URL) -> [(InstalledMediaResolver, Int)] {
-        resolvers
+        let hasDirectExtension = ResolvedMediaFormat.from(pathExtension: url.pathExtension) != nil
+        return resolvers
             .filter(\.isEnabled)
             .compactMap { resolver -> (InstalledMediaResolver, Int)? in
-                // Direct links rank below a matching path (60) but above a global wildcard (10).
-                if resolver.origin == .direct { return (resolver, 50) }
+                // Explicit host matches score >= 200. Direct media URLs with a known extension (150)
+                // rank ahead of wildcard path guesses (60), while extensionless direct probes (50) follow them.
+                if resolver.origin == .direct { return (resolver, hasDirectExtension ? 150 : 50) }
                 guard let score = resolver.manifest.matchSpecificity(for: url) else { return nil }
                 return (resolver, score)
             }
@@ -277,8 +321,8 @@ public final class MediaResolverStore {
             catch MediaResolverError.emptyResult { continue }
             catch is CancellationError { throw CancellationError() }
             catch {
-                // Never reinterpret an explicit site error (invalid part, segmented video) as a direct link.
-                if score > 50 { throw error }
+                // Only explicit host matches (>= 200) abort fallback; wildcard path guesses can fall back to direct links.
+                if score >= 200 { throw error }
                 lastError = error
             }
         }

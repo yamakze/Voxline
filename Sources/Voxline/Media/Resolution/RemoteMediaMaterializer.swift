@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import VoxlineCore
 
 public struct MediaImportSource: Sendable {
@@ -20,6 +21,7 @@ public struct MediaImportSource: Sendable {
 /// Voxline pipeline inspects, transcribes, plays back, and exports them identically to local media.
 public actor RemoteMediaMaterializer {
     public static let shared = RemoteMediaMaterializer()
+    private static let logger = Logger(subsystem: "dev.voxline.media", category: "Materializer")
 
     private let storage: ManagedMediaStore
     private let httpClient: any ResolverHTTPClient
@@ -30,8 +32,11 @@ public actor RemoteMediaMaterializer {
     }
 
     public typealias Selection = (title: String, stream: ResolvedMediaStream, subtitle: ResolvedMediaSubtitle?)
+    public typealias SubtitleTransformer = @Sendable (ResolvedMediaSubtitle) async throws -> String
 
-    public func materialize(_ selections: [Selection], progress: @escaping @Sendable (Int, Double?) -> Void) async throws -> [MediaImportSource] {
+    public func materialize(_ selections: [Selection],
+                            subtitleTransformer: SubtitleTransformer? = nil,
+                            progress: @escaping @Sendable (Int, Double?) -> Void) async throws -> [MediaImportSource] {
         var files = [URL]()
         do {
             var sources = [MediaImportSource]()
@@ -41,7 +46,9 @@ public actor RemoteMediaMaterializer {
                 let url = try await download(stream: selection.stream, suggestedTitle: selection.title) { progress(index, $0) }
                 files.append(url)
                 var subtitle: SubtitleImportSelection?
-                if let selected = selection.subtitle { subtitle = try await downloadSubtitle(selected) }
+                if let selected = selection.subtitle {
+                    subtitle = try await downloadSubtitle(selected, transformer: subtitleTransformer)
+                }
                 sources.append(.init(url: url, managed: true, title: selection.title, subtitle: subtitle))
             }
             try Task.checkCancellation()
@@ -53,7 +60,7 @@ public actor RemoteMediaMaterializer {
     }
 
     private func download(stream: ResolvedMediaStream, suggestedTitle: String,
-                         onProgress: @escaping @Sendable (Double?) -> Void = { _ in }) async throws -> URL {
+                          onProgress: @escaping @Sendable (Double?) -> Void = { _ in }) async throws -> URL {
         guard let scheme = stream.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
@@ -67,36 +74,28 @@ public actor RemoteMediaMaterializer {
             try await downloadDirectFile(stream: stream, to: destination, onProgress: onProgress)
             return destination
         } catch {
-            try FileManager.default.removeItem(at: container)
+            do { try FileManager.default.removeItem(at: container) }
+            catch let removeError as CocoaError where removeError.code == .fileNoSuchFile {}
+            catch { Self.logger.error("Cannot discard failed download container: \(error.localizedDescription)") }
             throw error
         }
     }
 
-    public func downloadSubtitle(_ subtitle: ResolvedMediaSubtitle) async throws -> SubtitleImportSelection {
-        let response = try await httpClient.send(ResolverHTTPRequest(
-            url: subtitle.url, method: "GET", headers: subtitle.headers
-        ))
-        guard (200..<300).contains(response.status) else {
-            throw MediaResolverError.downloadFailed("HTTP \(response.status)")
-        }
+    public func downloadSubtitle(_ subtitle: ResolvedMediaSubtitle,
+                                 transformer: SubtitleTransformer? = nil) async throws -> SubtitleImportSelection {
         let entries: [SubtitleImportEntry]
-        switch subtitle.format {
-        case .srt, .vtt:
-            entries = try SubtitleImporter.parse(response.body, format: subtitle.format == .srt ? .srt : .vtt)
-        case .bcc:
-            struct Captions: Decodable {
-                struct Line: Decodable { let from, to: Double; let content: String }
-                let body: [Line]
+        if subtitle.usesResolverTransform {
+            guard let transformer else { throw SubtitleImportError.emptyFile }
+            let text = try await transformer(subtitle)
+            entries = try SubtitleImporter.parse(text, format: subtitle.format)
+        } else {
+            let response = try await httpClient.send(ResolverHTTPRequest(
+                url: subtitle.url, method: "GET", headers: subtitle.headers
+            ))
+            guard (200..<300).contains(response.status) else {
+                throw MediaResolverError.downloadFailed("HTTP \(response.status)")
             }
-            let lines = try JSONDecoder().decode(Captions.self, from: response.body).body
-            guard !lines.isEmpty else { throw SubtitleImportError.emptyFile }
-            entries = try lines.enumerated().map { index, line in
-                guard let start = Int64(exactly: (line.from * 1000).rounded()),
-                      let end = Int64(exactly: (line.to * 1000).rounded()),
-                      start >= 0, end > start, !line.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                else { throw SubtitleImportError.invalidRecord(index + 1) }
-                return SubtitleImportEntry(startMilliseconds: start, endMilliseconds: end, text: line.content)
-            }
+            entries = try SubtitleImporter.parse(response.body, format: subtitle.format)
         }
         let name = "\(Self.sanitizedFilename(subtitle.label)).\(subtitle.format.rawValue)"
         return SubtitleImportSelection(entries: entries, origin: .file(name: name))

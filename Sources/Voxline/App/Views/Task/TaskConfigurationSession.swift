@@ -32,6 +32,7 @@ final class TaskConfigurationSession {
     let originalTask: ProcessingTask
     private let inspector: MediaInspector
     private let mediaStore: LocalMediaStore
+    private let managedMedia: ManagedMediaStore
     let serviceStore: TranslationServiceStore
     let cloudStore: CloudTranscriptionServiceStore
     private let prepareLanguages: (String, String) async throws -> Void
@@ -39,13 +40,15 @@ final class TaskConfigurationSession {
     @ObservationIgnored private var scopedURLs: [URL] = []
 
     init(task value: ProcessingTask, inspector: MediaInspector = .shared,
-         mediaStore: LocalMediaStore = .shared, serviceStore: TranslationServiceStore = .shared,
+         mediaStore: LocalMediaStore = .shared, managedMedia: ManagedMediaStore = .shared,
+         serviceStore: TranslationServiceStore = .shared,
          cloudStore: CloudTranscriptionServiceStore = .shared,
          prepareLanguages: @escaping (String, String) async throws -> Void = { source, target in
              _ = try await AppleTranslationCoordinator.languagePair(sourceID: source, targetID: target)
          }) {
         self.inspector = inspector
         self.mediaStore = mediaStore
+        self.managedMedia = managedMedia
         self.serviceStore = serviceStore
         self.cloudStore = cloudStore
         self.prepareLanguages = prepareLanguages
@@ -92,11 +95,11 @@ final class TaskConfigurationSession {
     func removeCandidate(_ candidate: ImportCandidate) {
         guard !isSaving else { return }
         candidates.removeAll { $0.id == candidate.id }
-        if candidate.isManaged { ManagedMediaStore.shared.discard([candidate.url]) }
+        if candidate.isManaged { managedMedia.discard([candidate.url]) }
     }
 
     func releaseScopedResources() {
-        ManagedMediaStore.shared.discard(candidates.filter(\.isManaged).map(\.url))
+        managedMedia.discard(candidates.filter(\.isManaged).map(\.url))
         candidates.removeAll()
         for url in scopedURLs { url.stopAccessingSecurityScopedResource() }
         scopedURLs.removeAll()
@@ -240,14 +243,14 @@ final class TaskConfigurationSession {
         try updated.validate()
         try onCommit(updated)
         let associated = Set(updated.items.filter { $0.media != nil }.map(\.id))
-        ManagedMediaStore.shared.discard(candidates.filter { $0.isManaged && !associated.contains($0.id) }.map(\.url))
+        managedMedia.discard(candidates.filter { $0.isManaged && !associated.contains($0.id) }.map(\.url))
         candidates.removeAll()
         return updated
     }
 
     func importMedia(_ sources: [MediaImportSource]) {
         guard importTask == nil, !isSaving else {
-            ManagedMediaStore.shared.discard(sources.filter(\.isManaged).map(\.url))
+            managedMedia.discard(sources.filter(\.isManaged).map(\.url))
             errorMessage = TaskConfigurationError.importInProgress.localizedDescription
             return
         }
@@ -260,7 +263,7 @@ final class TaskConfigurationSession {
             for source in sources where seen.insert(source.url).inserted {
                 let url = source.url
                 if Task.isCancelled {
-                    if source.isManaged { ManagedMediaStore.shared.discard([url]) }
+                    if source.isManaged { managedMedia.discard([url]) }
                     continue
                 }
                 let access = url.startAccessingSecurityScopedResource()
@@ -269,7 +272,7 @@ final class TaskConfigurationSession {
                 let kind: TaskMediaKind
                 do { kind = try MediaInspector.kind(of: url) }
                 catch {
-                    if source.isManaged { ManagedMediaStore.shared.discard([url]) }
+                    if source.isManaged { managedMedia.discard([url]) }
                     errorMessage = "\(url.lastPathComponent)：\(error.localizedDescription)"
                     continue
                 }

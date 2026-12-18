@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 import VoxlineCore
 
 @Observable
@@ -54,7 +55,10 @@ public final class TaskLibrary {
     private let sharedPublicationInterval: Duration
     @ObservationIgnored private var publicationWork: Task<Void, Never>?
     @ObservationIgnored private var immediatePublicationWork: Task<Void, Never>?
+    @ObservationIgnored private var reclaimWork: Task<Void, Never>?
+    @ObservationIgnored private var pendingReclaimIDs: Set<UUID> = []
     @ObservationIgnored private var refreshGeneration = UUID()
+    private static let logger = Logger(subsystem: "dev.voxline.workflow", category: "TaskLibrary")
 
     public init(tasksDirectory: URL, recentDocumentURLs: @escaping @MainActor () -> [URL] = { [] },
                 noteRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
@@ -114,18 +118,33 @@ public final class TaskLibrary {
             return item.media != nil && next.media != item.media ? item.id : nil
         })
         guard !removed.isEmpty else { return }
-        Task { await reclaimRemovedMedia(removed, excluding: targetURL) }
+        scheduleReclaimRemovedMedia(removed, excluding: targetURL)
     }
 
-    private func reclaimRemovedMedia(_ ids: Set<UUID>, excluding url: URL) async {
+    private func scheduleReclaimRemovedMedia(_ ids: Set<UUID>, excluding url: URL) {
+        pendingReclaimIDs.formUnion(ids)
+        reclaimWork?.cancel()
+        reclaimWork = Task { [weak self] in
+            guard let self else { return }
+            let targetIDs = self.pendingReclaimIDs
+            await self.reclaimRemovedMedia(targetIDs, excluding: url, reportErrors: false)
+            if !Task.isCancelled { self.pendingReclaimIDs.subtract(targetIDs) }
+        }
+    }
+
+    private func reclaimRemovedMedia(_ ids: Set<UUID>, excluding url: URL, reportErrors: Bool = true) async {
         let tasks = tasksDirectory, shared = sharedDocuments?.directory
         let known = entries.compactMap(\.url) + recentDocumentURLs()
         do {
             let scan = try await Task.detached(priority: .utility) {
                 try Self.scanOtherTasks(excluding: url, tasksDirectory: tasks, sharedDirectory: shared, knownURLs: known)
             }.value
+            guard !Task.isCancelled else { return }
             guard !scan.hasUndownloadedCloudTask, scan.warnings.isEmpty else {
-                if !scan.warnings.isEmpty { libraryError = TaskDeletionError.cleanupFailed(scan.warnings).localizedDescription }
+                if !scan.warnings.isEmpty {
+                    let message = TaskDeletionError.cleanupFailed(scan.warnings).localizedDescription
+                    if reportErrors { libraryError = message } else { Self.logger.warning("\(message)") }
+                }
                 return
             }
             let retained = scan.tasks + entries.compactMap(\.task)
@@ -133,8 +152,16 @@ public final class TaskLibrary {
             let failures = await Task.detached(priority: .utility) {
                 cleanup.removeResources(ids: ids, retaining: retained)
             }.value
-            if !failures.isEmpty { libraryError = TaskDeletionError.cleanupFailed(failures).localizedDescription }
-        } catch { libraryError = error.localizedDescription }
+            guard !Task.isCancelled else { return }
+            if !failures.isEmpty {
+                let message = TaskDeletionError.cleanupFailed(failures).localizedDescription
+                if reportErrors { libraryError = message } else { Self.logger.error("\(message)") }
+            }
+        } catch {
+            if error is CancellationError { return }
+            if reportErrors { libraryError = error.localizedDescription }
+            else { Self.logger.error("Background media reclaim failed: \(error.localizedDescription)") }
+        }
     }
 
     private func publishSavedTask(_ task: ProcessingTask, at targetURL: URL, previousMedia: [MediaIdentity?]?,

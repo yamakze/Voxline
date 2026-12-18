@@ -78,7 +78,7 @@ struct MediaPropertyTests {
         try Data([1]).write(to: url)
         let identity = try MediaIdentity(fileName: "clip.mp4", byteCount: 1, fingerprint: String(repeating: "a", count: 64),
                                          durationMilliseconds: 1000, audioTrackID: 1)
-        let store = LocalMediaStore(directory: support.appending(path: LocalMediaStore.directoryPath))
+        let store = LocalMediaStore(directory: support.appending(path: LocalMediaStore.directoryPath), managedMedia: managed)
         let first = UUID(), second = UUID()
         for id in [first, second] { try await store.save(mediaID: id, identity: identity, url: url) }
         let replacement = try managed.createContainer().appending(path: "clip.mp4")
@@ -90,11 +90,16 @@ struct MediaPropertyTests {
         }
         let restored = try #require(try await store.resolve(mediaID: first, identity: identity))
         #expect(restored.url.standardizedFileURL == url.standardizedFileURL)
-        managed.discard([replacement])
-        #expect(LocalMediaStore.removeAssociations(ids: [first], applicationSupport: support).isEmpty)
+        // Successful relink keeps `url` while `second` still references it, then reclaims `url` once `second` also relinks.
+        try await store.relink(mediaID: first, identity: identity, url: replacement) {}
         #expect(FileManager.default.fileExists(atPath: url.path))
-        #expect(LocalMediaStore.removeAssociations(ids: [second], applicationSupport: support).isEmpty)
+        try await store.relink(mediaID: second, identity: identity, url: replacement) {}
         #expect(!FileManager.default.fileExists(atPath: url.path))
+        #expect(FileManager.default.fileExists(atPath: replacement.path))
+        #expect(LocalMediaStore.removeAssociations(ids: [first], applicationSupport: support).isEmpty)
+        #expect(FileManager.default.fileExists(atPath: replacement.path))
+        #expect(LocalMediaStore.removeAssociations(ids: [second], applicationSupport: support).isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: replacement.path))
     }
 
     @Test func subMillisecondGapBridgesOnlyWhenRoundingWouldOverlap() {

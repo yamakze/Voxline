@@ -43,8 +43,8 @@ struct TaskConfigurationSessionTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = try ManagedMediaStore.shared.createContainer().appending(path: "speech.wav")
-        defer { ManagedMediaStore.shared.discard([url]) }
+        let managed = ManagedMediaStore(applicationSupport: root)
+        let url = try managed.createContainer().appending(path: "speech.wav")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
         buffer.frameLength = buffer.frameCapacity
@@ -57,8 +57,8 @@ struct TaskConfigurationSessionTests {
         try Data().write(to: broken)
         let task = ProcessingTask(title: "Prepare media")
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("tasks"))
-        let mediaStore = LocalMediaStore(directory: root.appendingPathComponent("associations"))
-        let session = TaskConfigurationSession(task: task, mediaStore: mediaStore)
+        let mediaStore = LocalMediaStore(directory: root.appendingPathComponent("associations"), managedMedia: managed)
+        let session = TaskConfigurationSession(task: task, mediaStore: mediaStore, managedMedia: managed)
         session.importMedia([.init(url: url, managed: true), .init(url: broken)])
         while session.isInspecting { try await Task.sleep(for: .milliseconds(10)) }
         let candidate = try #require(session.candidates.first)
