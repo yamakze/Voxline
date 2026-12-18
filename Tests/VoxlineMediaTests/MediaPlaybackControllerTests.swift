@@ -94,7 +94,8 @@ struct MediaPlaybackControllerTests {
         #expect(!controller.isPlaying && player.timeControlStatus == .paused)
         #expect(controller.playbackRate == 2)
         controller.togglePlayPause()
-        #expect(player.rate == 2)
+        // Playback may first complete an exact seek before applying the requested rate.
+        try await waitFor { player.rate == 2 && controller.isPlaying }
         // Wait for the end notification, rather than a periodic sample just before the end.
         try await waitFor { controller.currentTimeSeconds == controller.durationSeconds && !controller.isPlaying }
         #expect(controller.activeSubtitle == nil && controller.completedSubtitleEndMilliseconds == 1000)

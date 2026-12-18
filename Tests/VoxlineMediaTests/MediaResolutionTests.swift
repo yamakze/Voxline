@@ -178,7 +178,7 @@ struct MediaResolutionTests {
                 url: URL(string: "https://cdn.example.com/download/42")!,
                 headers: [
                     "content-type": "audio/mpeg",
-                    "content-length": "987654",
+                    "content-length": "1", "content-range": "bytes 0-0/987654",
                     "content-disposition": "attachment; filename=\"Weekly Talk.mp3\""
                 ]
             )
@@ -203,6 +203,8 @@ struct MediaResolutionTests {
                 <rss><channel><title>Tech Cast</title>
                 <item><title>Ep 1 &amp; Intro</title>
                 <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" length="12345" /></item>
+                <item><enclosure url="https://cdn.example.com/v" type="video/mp4" /></item>
+                <item><enclosure url="https://cdn.example.com/live" type="application/x-mpegURL" /></item>
                 </channel></rss>
                 """
                 return ResolverHTTPResponse(status: 200, url: request.url, body: Data(xml.utf8))
@@ -214,6 +216,14 @@ struct MediaResolutionTests {
                 let json = """
                 {"code":0,"data":{"bvid":"BV1xx411c7mD","title":"Bili Demo","cid":101,"pages":[{"page":1,"cid":101,"part":"P1"}]}}
                 """
+                return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+            }
+            if url.contains("/player/wbi/v2") {
+                let json = #"{"data":{"subtitle":{"subtitles":[{"lan":"zh","subtitle_url":"//cdn.example.com/captions"}]}}}"#
+                return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+            }
+            if url.hasSuffix("/captions") {
+                let json = #"{"body":[{"from":1.23,"to":2.5,"content":"hello"}]}"#
                 return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
             }
             if url.contains("fnval=16") {
@@ -240,23 +250,32 @@ struct MediaResolutionTests {
         let runtime = JSResolverRuntime(httpClient: client)
 
         let podcast = try await runtime.resolve(
-            script: BuiltinMediaResolvers.podcastScript,
+            script: BuiltinMediaResolvers.Script.podcast.source(),
             input: .init(url: URL(string: "https://podcast.example.com/feed.xml")!)
         )
         #expect(podcast.title == "Tech Cast")
         #expect(podcast.items.first?.title == "Ep 1 & Intro")
-        #expect(podcast.items.first?.streams.first?.format == .mp3)
+        #expect(podcast.items.flatMap(\.streams).map(\.format) == [.mp3, .mp4, .hls])
 
         let bilibili = try await runtime.resolve(
-            script: BuiltinMediaResolvers.bilibiliScript,
+            script: BuiltinMediaResolvers.Script.bilibili.source(),
             input: .init(url: URL(string: "https://b23.tv/short")!, preferAudioOnly: false),
             settings: ["cookie": "SESSDATA=abc"]
         )
         #expect(bilibili.items.first?.title == "Bili Demo")
         #expect(bilibili.items.first?.streams.map(\.format) == [.mp4, .m4a])
 
+        let caption = try #require(bilibili.items.first?.subtitles.first)
+        let selection = try await RemoteMediaMaterializer(httpClient: client).downloadSubtitle(caption)
+        #expect(selection.entries.first?.startMilliseconds == 1230)
+        #expect(selection.entries.first?.text == "hello")
+        await #expect(throws: MediaResolverError.scriptFailed("Invalid part: 4")) {
+            _ = try await runtime.resolve(script: BuiltinMediaResolvers.Script.bilibili.source(),
+                input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD?p=4")!))
+        }
+
         let bridge = try await runtime.resolve(
-            script: BuiltinMediaResolvers.remoteBridgeScript,
+            script: BuiltinMediaResolvers.Script.remoteBridge.source(),
             input: .init(url: URL(string: "https://youtu.be/dQw4w9WgXcQ")!),
             settings: ["endpoint": "http://127.0.0.1:9000", "apiKey": "k123", "mode": "cobalt"]
         )

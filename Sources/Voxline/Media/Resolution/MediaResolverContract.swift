@@ -21,14 +21,14 @@ public struct MediaResolverSettingField: Codable, Equatable, Identifiable, Senda
     }
 }
 
-public struct MediaResolverManifest: Codable, Equatable, Identifiable, Sendable {
+public struct MediaResolverManifest: Equatable, Identifiable, Sendable {
     public let id: String
     public let name: String
     public let version: String
     public let summary: String?
     public let author: String?
     public let hosts: [String]
-    public let pathPatterns: [String]
+    private let pathPatterns: [NSRegularExpression?]
     public let settings: [MediaResolverSettingField]
 
     public init(id: String, name: String, version: String, summary: String? = nil, author: String? = nil,
@@ -39,7 +39,7 @@ public struct MediaResolverManifest: Codable, Equatable, Identifiable, Sendable 
         self.summary = summary
         self.author = author
         self.hosts = hosts
-        self.pathPatterns = pathPatterns
+        self.pathPatterns = pathPatterns.map { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
         self.settings = settings
     }
 
@@ -68,10 +68,8 @@ public struct MediaResolverManifest: Codable, Equatable, Identifiable, Sendable 
                 throw MediaResolverError.invalidManifest(String(localized: "解析器配置项标签不能为空。", bundle: voxlineLocalizationBundle))
             }
         }
-        for pattern in pathPatterns {
-            guard (try? NSRegularExpression(pattern: pattern)) != nil else {
-                throw MediaResolverError.invalidManifest(String(localized: "解析器路径匹配规则无效。", bundle: voxlineLocalizationBundle))
-            }
+        if pathPatterns.contains(nil) {
+            throw MediaResolverError.invalidManifest(String(localized: "解析器路径匹配规则无效。", bundle: voxlineLocalizationBundle))
         }
     }
 
@@ -98,8 +96,7 @@ public struct MediaResolverManifest: Codable, Equatable, Identifiable, Sendable 
         let target = url.path + (url.query.map { "?\($0)" } ?? "")
         let range = NSRange(target.startIndex..., in: target)
         let matchedPath = pathPatterns.contains { pattern in
-            (try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]))?
-                .firstMatch(in: target, range: range) != nil
+            pattern?.firstMatch(in: target, range: range) != nil
         }
         guard matchedPath else { return hostScore >= 200 ? hostScore : nil }
         return hostScore + 50
@@ -177,11 +174,12 @@ public struct ResolvedMediaSubtitle: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let label: String
     public let language: String?
-    public let format: SubtitleFileFormat
+    public enum Format: String, Sendable { case srt, vtt, bcc }
+    public let format: Format
     public let url: URL
     public let headers: [String: String]
 
-    public init(id: UUID = UUID(), label: String, language: String? = nil, format: SubtitleFileFormat,
+    public init(id: UUID = UUID(), label: String, language: String? = nil, format: Format,
                 url: URL, headers: [String: String] = [:]) {
         self.id = id
         self.label = label

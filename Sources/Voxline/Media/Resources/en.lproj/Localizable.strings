@@ -80,3 +80,4 @@
 "解析器缺少 resolve(input, ctx) 函数。" = "Resolver is missing a resolve(input, ctx) function.";
 "不能覆盖系统内置直链解析器 ID。" = "Cannot override the built-in direct URL resolver ID.";
 "当前系统不支持导出此 HLS 流。" = "This system cannot export this HLS stream.";
+"直接识别 MP4、MOV、M4V、M4A、MP3、WAV 静态直链及 HLS 播放列表。" = "Direct MP4, MOV, M4V, M4A, MP3, WAV links and HLS playlists.";

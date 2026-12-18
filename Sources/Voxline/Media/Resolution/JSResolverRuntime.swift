@@ -70,11 +70,11 @@ public struct URLSessionResolverHTTPClient: ResolverHTTPClient {
             guard let http = response as? HTTPURLResponse else {
                 throw MediaResolverError.networkFailed("Non-HTTP response")
             }
-            if http.expectedContentLength > Int64(Self.maxResponseBytes) {
+            if request.method != "HEAD", http.expectedContentLength > Int64(Self.maxResponseBytes) {
                 throw MediaResolverError.responseTooLarge
             }
             var data = Data()
-            if http.expectedContentLength > 0 {
+            if request.method != "HEAD", http.expectedContentLength > 0 {
                 data.reserveCapacity(Int(http.expectedContentLength))
             }
             for try await byte in bytes {
@@ -89,6 +89,8 @@ public struct URLSessionResolverHTTPClient: ResolverHTTPClient {
             }
             return ResolverHTTPResponse(status: http.statusCode, url: http.url ?? request.url,
                                         headers: normalizedHeaders, body: data)
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as MediaResolverError {
             throw error
         } catch is CancellationError {
@@ -151,6 +153,10 @@ public struct JSResolverRuntime: Sendable {
         try Task.checkCancellation()
         if ContinuousClock.now >= deadline { throw MediaResolverError.scriptTimeout }
         if let jsError { throw MediaResolverError.invalidScript(jsError) }
+        return try registeredManifest(in: context)
+    }
+
+    private func registeredManifest(in context: JSContext) throws -> MediaResolverManifest {
         guard let registered = context.objectForKeyedSubscript("__voxline_registered"),
               !registered.isUndefined, !registered.isNull else {
             throw MediaResolverError.invalidScript(String(localized: "脚本未调用 defineResolver(...) 注册解析器。", bundle: voxlineLocalizationBundle))
@@ -167,7 +173,6 @@ public struct JSResolverRuntime: Sendable {
         guard let scheme = input.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
-        let manifest = try await inspectManifest(script: script)
         try Task.checkCancellation()
         let queue = DispatchQueue(label: "dev.voxline.js-resolver.\(UUID().uuidString)")
         let state = ExecutionState(queue: queue)
@@ -197,6 +202,10 @@ public struct JSResolverRuntime: Sendable {
                     installBridge(in: context, queue: queue, client: client, state: state)
                     context.evaluateScript(script)
                     guard !state.isFinished else { return }
+
+                    let manifest: MediaResolverManifest
+                    do { manifest = try registeredManifest(in: context) }
+                    catch { state.finish(.failure(error)); return }
 
                     let onSuccess: @convention(block) (JSValue) -> Void = { value in
                         do {
@@ -241,6 +250,7 @@ public struct JSResolverRuntime: Sendable {
     private func installBootstrap(in context: JSContext) {
         context.evaluateScript("""
             var __voxline_registered = null;
+            function localized(zh, en) { return \(voxlineLocalizationBundle.preferredLocalizations.first?.hasPrefix("zh") == true ? "zh" : "en"); }
             function defineResolver(def) {
                 if (!def || typeof def !== 'object') {
                     throw new Error('defineResolver expects an object');
@@ -420,7 +430,8 @@ public struct JSResolverRuntime: Sendable {
                         throw MediaResolverError.unsupportedMediaFormat(rawFormat)
                     }
                     format = parsed
-                } else if let guessed = ResolvedMediaFormat.from(pathExtension: url.pathExtension) {
+                } else if let guessed = (rawStream["mimeType"] as? String).flatMap(ResolvedMediaFormat.from(mimeType:))
+                            ?? ResolvedMediaFormat.from(pathExtension: url.pathExtension) {
                     format = guessed
                 } else {
                     throw MediaResolverError.unsupportedMediaFormat(url.pathExtension.isEmpty ? "unknown" : url.pathExtension)
@@ -455,7 +466,7 @@ public struct JSResolverRuntime: Sendable {
                           let url = URL(string: urlString),
                           let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https" else { continue }
                     let rawFormat = (rawSub["format"] as? String)?.lowercased() ?? url.pathExtension.lowercased()
-                    guard let format = SubtitleFileFormat(rawValue: rawFormat) else { continue }
+                    guard let format = ResolvedMediaSubtitle.Format(rawValue: rawFormat) else { continue }
                     let label = ((rawSub["label"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines))
                         .flatMap { $0.isEmpty ? nil : $0 } ?? format.rawValue.uppercased()
                     let language = (rawSub["language"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -109,10 +109,11 @@ public final class MediaResolverStore {
                 }.value
                 let direct = BuiltinMediaResolvers.directManifest
                 builtins = [.init(manifest: direct, origin: .direct, isEnabled: true, script: nil, settingsID: direct.id)]
-                for definition in BuiltinMediaResolvers.builtInScripts {
-                    let manifest = try await runtime.inspectManifest(script: definition.script)
+                for definition in BuiltinMediaResolvers.Script.allCases {
+                    let script = try definition.source()
+                    let manifest = try await runtime.inspectManifest(script: script)
                     builtins.append(.init(manifest: manifest, origin: .bundled, isEnabled: true,
-                                          script: definition.script, settingsID: manifest.id))
+                                          script: script, settingsID: manifest.id))
                 }
                 var list = builtins
                 for (id, entry) in config.scripts.sorted(by: { $0.key < $1.key }) {
@@ -235,12 +236,13 @@ public final class MediaResolverStore {
         try persist(next)
     }
 
-    public func matchingResolvers(for url: URL) -> [InstalledMediaResolver] {
+    private func matchingResolvers(for url: URL) -> [(InstalledMediaResolver, Int)] {
         resolvers
             .filter(\.isEnabled)
             .compactMap { resolver -> (InstalledMediaResolver, Int)? in
-                guard resolver.origin != .direct,
-                      let score = resolver.manifest.matchSpecificity(for: url) else { return nil }
+                // Direct links rank below a matching path (60) but above a global wildcard (10).
+                if resolver.origin == .direct { return (resolver, 50) }
+                guard let score = resolver.manifest.matchSpecificity(for: url) else { return nil }
                 return (resolver, score)
             }
             .sorted { lhs, rhs in
@@ -248,7 +250,6 @@ public final class MediaResolverStore {
                 if (lhs.0.origin == .bundled) != (rhs.0.origin == .bundled) { return rhs.0.origin == .bundled }
                 return lhs.0.id < rhs.0.id
             }
-            .map(\.0)
     }
 
     public func resolve(url: URL, preferAudioOnly: Bool = false,
@@ -257,6 +258,7 @@ public final class MediaResolverStore {
               url.host?.isEmpty == false else {
             throw MediaResolverError.invalidURL
         }
+        await load()
         let input = MediaResolverInput(url: url, preferAudioOnly: preferAudioOnly)
 
         if let resolverID {
@@ -266,36 +268,19 @@ public final class MediaResolverStore {
             return try await resolve(resolver: target, input: input)
         }
 
-        // Automatic routing order:
-        // 1. Site-specific enabled JS resolvers (specificity >= 50)
-        // 2. Native direct URL resolver (if enabled)
-        // 3. Global wildcard JS resolvers (e.g. Remote Bridge) whose required settings are populated
-        let matched = matchingResolvers(for: url)
-        let siteSpecific = matched.filter { ($0.manifest.matchSpecificity(for: url) ?? 0) >= 50 }
-        let wildcards = matched.filter { ($0.manifest.matchSpecificity(for: url) ?? 0) < 50 }
-
         var lastError: Error?
-        for resolver in siteSpecific {
+        for (resolver, score) in matchingResolvers(for: url) {
+            try Task.checkCancellation()
             do { return try await resolve(resolver: resolver, input: input) }
             catch MediaResolverError.missingRequiredSetting { continue }
+            catch MediaResolverError.emptyResult { continue }
             catch is CancellationError { throw CancellationError() }
-            catch { lastError = error }
+            catch {
+                // Never reinterpret an explicit site error (invalid part, segmented video) as a direct link.
+                if score > 50 { throw error }
+                lastError = error
+            }
         }
-
-        if let direct = resolvers.first(where: { $0.origin == .direct && $0.isEnabled }) {
-            do { return try await resolve(resolver: direct, input: input) }
-            catch is CancellationError { throw CancellationError() }
-            catch MediaResolverError.emptyResult { /* fall through to wildcards */ }
-            catch { lastError = error }
-        }
-
-        for resolver in wildcards {
-            do { return try await resolve(resolver: resolver, input: input) }
-            catch MediaResolverError.missingRequiredSetting { continue }
-            catch is CancellationError { throw CancellationError() }
-            catch { lastError = error }
-        }
-
         if let lastError { throw lastError }
         throw MediaResolverError.noMatchingResolver
     }

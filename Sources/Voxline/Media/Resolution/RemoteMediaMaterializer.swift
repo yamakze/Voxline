@@ -79,7 +79,25 @@ public actor RemoteMediaMaterializer {
         guard (200..<300).contains(response.status) else {
             throw MediaResolverError.downloadFailed("HTTP \(response.status)")
         }
-        let entries = try SubtitleImporter.parse(response.body, format: subtitle.format)
+        let entries: [SubtitleImportEntry]
+        switch subtitle.format {
+        case .srt, .vtt:
+            entries = try SubtitleImporter.parse(response.body, format: subtitle.format == .srt ? .srt : .vtt)
+        case .bcc:
+            struct Captions: Decodable {
+                struct Line: Decodable { let from, to: Double; let content: String }
+                let body: [Line]
+            }
+            let lines = try JSONDecoder().decode(Captions.self, from: response.body).body
+            guard !lines.isEmpty else { throw SubtitleImportError.emptyFile }
+            entries = try lines.enumerated().map { index, line in
+                guard let start = Int64(exactly: (line.from * 1000).rounded()),
+                      let end = Int64(exactly: (line.to * 1000).rounded()),
+                      start >= 0, end > start, !line.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                else { throw SubtitleImportError.invalidRecord(index + 1) }
+                return SubtitleImportEntry(startMilliseconds: start, endMilliseconds: end, text: line.content)
+            }
+        }
         let name = "\(Self.sanitizedFilename(subtitle.label)).\(subtitle.format.rawValue)"
         return SubtitleImportSelection(entries: entries, origin: .file(name: name))
     }
