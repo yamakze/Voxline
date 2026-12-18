@@ -48,7 +48,7 @@ final class IOSActivityGuard {
         endBackgroundTask()
     }
 
-    func endBackgroundTask() {
+    private func endBackgroundTask() {
         guard let backgroundTask else { return }
         self.backgroundTask = nil
         UIApplication.shared.endBackgroundTask(backgroundTask.identifier)
@@ -79,7 +79,6 @@ final class IOSTaskLibrary {
     var errorMessage: String?
     private let activityGuard: IOSActivityGuard
     private var queueActivityID: UUID?
-    var backgroundTask: (requestID: UUID, identifier: UIBackgroundTaskIdentifier)? { activityGuard.backgroundTask }
     var tasks: [ProcessingTask] {
         storage.entries.compactMap(\.task)
     }
@@ -157,14 +156,6 @@ final class IOSTaskLibrary {
     func handleScenePhaseChange(to phase: ScenePhase) {
         syncQueueActivity()
         activityGuard.handleScenePhaseChange(to: phase)
-    }
-
-    func expireBackgroundTask(requestID: UUID) {
-        activityGuard.expireBackgroundTask(requestID: requestID)
-    }
-
-    func endBackgroundTask() {
-        activityGuard.endBackgroundTask()
     }
 }
 #endif

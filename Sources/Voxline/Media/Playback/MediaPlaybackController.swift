@@ -163,9 +163,6 @@ public final class MediaPlaybackController {
                     case .readyToPlay:
                         self.isReady = true
                         self.isLoading = false
-                        #if os(iOS)
-                        self.activatePlaybackAudioSession()
-                        #endif
                     case .failed:
                         self.isReady = false
                         self.isLoading = false
@@ -275,16 +272,24 @@ public final class MediaPlaybackController {
         durationSeconds = 0
         playbackRate = 1
         #if os(iOS)
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        if audioSessionActive {
+            do {
+                try AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+                audioSessionActive = false
+            } catch { Self.logger.error("Cannot deactivate audio session: \(error.localizedDescription)") }
+        }
         #endif
     }
 
     #if os(iOS)
+    private var audioSessionActive = false
+
     private func activatePlaybackAudioSession() {
         let session = AVAudioSession.sharedInstance()
         do {
             try session.setCategory(.playback, mode: .moviePlayback)
             try session.setActive(true)
+            audioSessionActive = true
         } catch {
             Self.logger.error("Failed to configure iOS playback audio session: \(error.localizedDescription)")
         }

@@ -369,7 +369,8 @@ struct TranscriptionProviderTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_MODEL_DIRECTORY"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_MODEL_DIRECTORY"] != nil &&
+                      ProcessInfo.processInfo.environment["VOXLINE_PCM_DIRECTORY"] != nil))
     func realSampleProvider() async throws {
         let environment = ProcessInfo.processInfo.environment
         let models = try #require(environment["VOXLINE_MODEL_DIRECTORY"])
@@ -432,7 +433,8 @@ struct TranscriptionProviderTests {
         try await store.unload(modelID: settings.modelID)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_MODEL_DIRECTORY"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_MODEL_DIRECTORY"] != nil &&
+                      ProcessInfo.processInfo.environment["VOXLINE_PCM_DIRECTORY"] != nil))
     func realProviderLanguageAndCancellation() async throws {
         let environment = ProcessInfo.processInfo.environment
         let models = try #require(environment["VOXLINE_MODEL_DIRECTORY"])

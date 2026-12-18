@@ -17,12 +17,6 @@ public struct IOSRootView: View {
 
     public init() {}
 
-    private var hasActiveModelDownload: Bool {
-        modelManager.modelStatuses.values.contains {
-            if case .downloading = $0 { true } else if case .checking = $0 { true } else { false }
-        }
-    }
-
     public var body: some View {
         TabView(selection: $selectedTab) {
             IOSTaskLibraryView()
@@ -44,13 +38,9 @@ public struct IOSRootView: View {
         .onChange(of: library.queue.taskID, initial: true) { _, _ in
             library.syncQueueActivity()
         }
-        .onChange(of: hasActiveModelDownload, initial: true) { _, active in
+        .onChange(of: modelManager.hasActiveDownloads, initial: true) { _, active in
             if active, downloadActivityID == nil {
-                downloadActivityID = IOSActivityGuard.shared.begin {
-                    for (id, status) in ModelManager.shared.modelStatuses {
-                        if case .downloading = status { ModelManager.shared.cancelDownload(modelID: id) }
-                    }
-                }
+                downloadActivityID = IOSActivityGuard.shared.begin { modelManager.cancelAllDownloads() }
             } else if !active, let id = downloadActivityID {
                 downloadActivityID = nil
                 IOSActivityGuard.shared.end(id)

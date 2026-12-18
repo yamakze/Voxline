@@ -27,7 +27,10 @@ public actor WhisperModelStore {
     private var operating = false {
         didSet {
             for observer in activityObservers.values { observer.yield(operating) }
-            if !operating, pendingMemoryPressureUnload { clearLoadedModel() }
+            if !operating {
+                if pendingMemoryPressureUnload { clearLoadedModel() }
+                if loadedKit == nil { memoryPressureMonitor = nil }
+            }
         }
     }
     private var activityObservers: [UUID: AsyncStream<Bool>.Continuation] = [:]
@@ -127,16 +130,17 @@ public actor WhisperModelStore {
         let modelDirectory = hub.localRepoLocation(.init(id: WhisperModels.repository)).appendingPathComponent(modelID)
         let tokenizer = hub.localRepoLocation(.init(id: model.tokenizerRepository))
         // Release the previous worker before loading another model to avoid holding both sets of weights.
-        clearLoadedModel()
-        let kit = try await Self.loadedModel(model: modelDirectory, tokenizer: tokenizer, modelID: modelID)
-        try Task.checkCancellation()
-        loadedKit = kit
-        loadedModelID = modelID
+        loadedKit = nil
+        loadedModelID = nil
         if memoryPressureMonitor == nil {
             memoryPressureMonitor = MemoryPressureMonitor { [weak self] in
                 Task { await self?.unloadIfIdle() }
             }
         }
+        let kit = try await Self.loadedModel(model: modelDirectory, tokenizer: tokenizer, modelID: modelID)
+        try Task.checkCancellation()
+        loadedKit = kit
+        loadedModelID = modelID
     }
 
     private func clearLoadedModel() {
@@ -154,7 +158,7 @@ public actor WhisperModelStore {
     /// Releases a resident model immediately when idle, or defers release until the active operation ends.
     public func unloadIfIdle() {
         if operating {
-            if loadedKit != nil { pendingMemoryPressureUnload = true }
+            pendingMemoryPressureUnload = true
             return
         }
         clearLoadedModel()

@@ -22,7 +22,7 @@ lint:
 	"$$toolchain/swift" -I "$$host" -L "$$host" -Xlinker -rpath -Xlinker "$$host" Scripts/check-module-boundaries.swift
 test: lint
 	python3 Tests/Distribution/test_altstore.py
-	swift test --no-parallel --filter 'VoxlineCoreTests|VoxlineMediaTests|VoxlineTranslationTests|VoxlineWorkflowTests|VoxlineAppTests'
+	swift test --no-parallel --filter 'VoxlineCoreTests|VoxlineMediaTests|VoxlineTranslationTests|VoxlineWorkflowTests|VoxlineAppTests|VoxlineWhisperKitTests'
 ios:
 	Scripts/build-ios.sh simulator $(CONFIGURATION)
 ios-run:

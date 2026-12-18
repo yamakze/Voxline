@@ -173,6 +173,12 @@ public final class ModelManager {
         operations[modelID] = Operation(id: operationID, task: task)
     }
 
+    public var hasActiveDownloads: Bool { !operations.isEmpty }
+
+    public func cancelAllDownloads() {
+        for id in operations.keys { cancelDownload(modelID: id) }
+    }
+
     public func cancelDownload(modelID: String) {
         guard let operation = operations[modelID] else { return }
         operation.task.cancel()

@@ -127,8 +127,12 @@ struct ModelInstallationTests {
         #expect(await changes.next() == true)
         await #expect(throws: WhisperTranscriptionError.busy) { try await store.delete(modelID: modelID) }
         #expect(FileManager.default.fileExists(atPath: root.appendingPathComponent("installation.json").path))
+        await store.unloadIfIdle()
         try await loading.value
         #expect(await changes.next() == false)
+        let evicted = try await store.inventory(modelID: modelID)
+        guard case .installed = evicted.state else { Issue.record("Pressure during load left a resident model"); return }
+        try await store.load(modelID: modelID)
         let loaded = try await store.inventory(modelID: modelID)
         guard case .loaded = loaded.state else { Issue.record("Real model did not load"); return }
         try await store.delete(modelID: modelID)

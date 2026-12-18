@@ -7,7 +7,7 @@ import VoxlineMedia
 
 @Suite("Export session integration", .serialized) @MainActor
 struct ExportSessionIntegrationTests {
-    @Test func minimizedExportFinishesWithPlayableVideoAndSubtitleTrack() async throws {
+    @Test(.timeLimit(.minutes(1))) func minimizedExportFinishesWithPlayableVideoAndSubtitleTrack() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -25,7 +25,7 @@ struct ExportSessionIntegrationTests {
         session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
         try #require(session.isExporting)
         shelf.dismiss(.embedding(session))
-        while session.isExporting { await Task.yield() }
+        while session.isExporting { try await Task.sleep(for: .milliseconds(10)) }
         #expect(session.errorMessage == nil)
         let retained = try #require(shelf.exports.first)
         #expect(retained.session === session)
@@ -37,13 +37,13 @@ struct ExportSessionIntegrationTests {
 
         let burnIn = SubtitleBurnInSession(item: item, mediaStore: store)
         burnIn.refreshPreview()
-        while burnIn.isPreparing { await Task.yield() }
+        while burnIn.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
         try #require(burnIn.plan != nil && burnIn.previewImage != nil)
         burnIn.close()
         #expect(burnIn.plan == nil && burnIn.previewImage == nil)
     }
 
-    @Test func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {
+    @Test(.timeLimit(.minutes(1))) func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {
         let shelf = VideoExportShelf()
         let item = TaskMediaItem(title: "Missing source", kind: .video, source: .unassociated)
         let session = SubtitleEmbeddingSession(item: item, task: nil)
@@ -51,7 +51,7 @@ struct ExportSessionIntegrationTests {
         session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
         shelf.minimize(.embedding(session))
         shelf.dismiss(.embedding(session))
-        while session.isExporting { await Task.yield() }
+        while session.isExporting { try await Task.sleep(for: .milliseconds(10)) }
         #expect(shelf.exports.count == 1)
         let retained = try #require(shelf.exports.first)
         #expect(retained.session === session)

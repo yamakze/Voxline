@@ -1,7 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreMedia
 import Foundation
-import Synchronization
 import VoxlineCore
 
 public enum SubtitleEmbeddingError: LocalizedError {
@@ -241,65 +240,20 @@ public enum SubtitleEmbeddingExporter {
     }
 }
 
-/// Serializes native finish/cancel calls. Cancellation resumes only after cancelWriting has stopped
-/// the writer, so temporary-file cleanup cannot race a still-running native finalization.
+/// Once native finalization starts, wait for its callback before removing the temporary file.
+/// The caller checks cancellation before validating or publishing the output.
 final class SubtitleEmbeddingFinalization: @unchecked Sendable {
-    private struct State: Sendable {
-        var continuation: CheckedContinuation<Void, Never>?
-        var finished = false
-        var cancelled = false
-    }
-
     private let writer: AVAssetWriter
-    private let queue = DispatchQueue(label: "Voxline.SubtitleEmbedding.Finalization")
-    private let state = Mutex(State())
-
     init(writer: AVAssetWriter) { self.writer = writer }
 
     func wait() async {
-        await withTaskCancellationHandler {
-            await withCheckedContinuation { continuation in
-                let alreadyFinished = state.withLock { current in
-                    if current.finished { return true }
-                    current.continuation = continuation
-                    return false
-                }
-                if alreadyFinished { continuation.resume() }
-                else {
-                    queue.async {
-                        guard !self.state.withLock({ $0.cancelled }) else { return }
-                        self.writer.finishWriting {
-                            self.queue.async { self.complete() }
-                        }
-                    }
+        if Task.isCancelled { writer.cancelWriting(); return }
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                self.writer.finishWriting {
+                    withExtendedLifetime(self.writer) { continuation.resume() }
                 }
             }
-        } onCancel: { self.cancel() }
-    }
-
-    private func cancel() {
-        let shouldCancel = state.withLock { current in
-            guard !current.finished, !current.cancelled else { return false }
-            current.cancelled = true
-            return true
-        }
-        guard shouldCancel else { return }
-        queue.async {
-            self.writer.cancelWriting()
-            // Cancellation may suppress the finish callback. A late callback is harmless.
-            self.complete()
         }
     }
-
-    private func complete() {
-        let waiting = state.withLock { current -> CheckedContinuation<Void, Never>? in
-            guard !current.finished else { return nil }
-            current.finished = true
-            let waiting = current.continuation
-            current.continuation = nil
-            return waiting
-        }
-        waiting?.resume()
-    }
-
 }
