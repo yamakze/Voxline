@@ -28,7 +28,10 @@ enum CloudAudioUpload {
             }
             try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else { throw CloudTranscriptionError.invalidResponse }
-            if (200..<300).contains(http.statusCode) { return data }
+            if (200..<300).contains(http.statusCode) {
+                await CloudRequestScope.current?.uploaded(serviceID)
+                return data
+            }
             // Only replay an explicit transient HTTP rejection. A transport timeout can follow a paid upload.
             guard HTTPRetryDelay.transientStatuses.contains(http.statusCode), attempt < 3 else {
                 throw CloudTranscriptionError.http(status: http.statusCode, requestID: http.value(forHTTPHeaderField: "x-request-id"))

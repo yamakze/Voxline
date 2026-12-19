@@ -282,7 +282,11 @@ public final class TaskProcessingQueue {
         var failedRanges: [TranscriptionChunkRange] = []
         var firstBlock = true
         var translationFailure: TaskMediaStatus?
-        let width = parameters.transcription.cloud?.protocolKind.usesSpeechChunks == true ? 4 : 2
+        var width: Int {
+            guard let cloud = parameters.transcription.cloud else { return 1 }
+            let ceiling = cloud.protocolKind.usesSpeechChunks ? 4 : 2
+            return CloudRequestScope.current?.uploadLimit(for: cloud.serviceID, maximum: ceiling) ?? ceiling
+        }
         var pending: [(TranscriptionChunkCheckpoint, TranscriptionAudio)] = []
         var replies: [UUID: Result<TranscriptionEvidence, Error>] = [:]
         var inFlight = 0

@@ -11,6 +11,7 @@ public final class CloudRequestScope {
         let serviceID: UUID
     }
     private var reads: [Credential: Task<String?, Error>] = [:]
+    private var recoverySuccesses: [UUID: Int] = [:]
     private var cooldowns: [UUID: ContinuousClock.Instant] = [:]
 
     static func read(_ vault: any TranslationCredentialVault, serviceID: UUID, revision: UUID) async throws -> String? {
@@ -27,8 +28,20 @@ public final class CloudRequestScope {
     }
 
     func throttle(_ id: UUID, seconds: TimeInterval) {
+        recoverySuccesses[id] = 0
         let deadline = ContinuousClock.now.advanced(by: .seconds(seconds))
         cooldowns[id] = max(cooldowns[id] ?? deadline, deadline)
+    }
+
+    // After a throttle, reopen one slot per four successful uploads, within the provider ceiling.
+    public func uploadLimit(for id: UUID, maximum: Int) -> Int {
+        guard let count = recoverySuccesses[id] else { return maximum }
+        return min(maximum, 1 + count / 4)
+    }
+
+    func uploaded(_ id: UUID) {
+        guard let deadline = cooldowns[id], deadline <= .now else { return }
+        recoverySuccesses[id, default: 0] += 1
     }
 
     func waitForCapacity(_ id: UUID) async throws {

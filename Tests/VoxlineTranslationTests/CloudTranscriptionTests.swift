@@ -8,6 +8,19 @@ import VoxlineMedia
 
 @Suite("Cloud transcription protocol", .serialized)
 struct CloudTranscriptionTests {
+    @MainActor @Test func throttledUploadsRecoverGraduallyWithinTheirServiceLimit() {
+        let scope = CloudRequestScope()
+        let id = UUID()
+        scope.throttle(id, seconds: 0)
+        #expect(scope.uploadLimit(for: id, maximum: 4) == 1)
+        #expect(scope.uploadLimit(for: UUID(), maximum: 4) == 4)
+        for _ in 0..<4 { scope.uploaded(id) }
+        #expect(scope.uploadLimit(for: id, maximum: 4) == 2)
+        for _ in 0..<12 { scope.uploaded(id) }
+        #expect(scope.uploadLimit(for: id, maximum: 2) == 2)
+        #expect(scope.uploadLimit(for: id, maximum: 4) == 4)
+    }
+
     private func settings(modelID: String = "whisper-1", baseURL: URL = URL(string: "https://asr.example/v1")!) throws -> TranscriptionSettings {
         try CloudTranscriptionServiceConfig(name: "ASR", baseURL: baseURL, modelID: modelID).settings(languageCode: "en")
     }

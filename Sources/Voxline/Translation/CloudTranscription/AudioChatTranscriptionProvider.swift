@@ -94,7 +94,7 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
             if let language = settings.languageCode { options["language"] = language }
             payload["asr_options"] = options
         }
-        return try JSONSerialization.data(withJSONObject: payload)
+        return try JSONSerialization.data(withJSONObject: payload, options: .withoutEscapingSlashes)
     }
 
 }

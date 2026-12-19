@@ -23,13 +23,14 @@ public enum TranscriptionAudioUpload {
         try Task.checkCancellation()
         let byteCount = Int(file.length) * 2
         let payloadSize = padToSecond ? 32_000 : byteCount
-        var data = Data("RIFF".utf8)
+        var data = Data(capacity: 44 + payloadSize)
+        data.append(contentsOf: "RIFF".utf8)
         func appendInteger<T: FixedWidthInteger>(_ value: T) {
             var littleEndian = value.littleEndian
             withUnsafeBytes(of: &littleEndian) { data.append(contentsOf: $0) }
         }
         appendInteger(UInt32(36 + payloadSize))
-        data.append(Data("WAVEfmt ".utf8))
+        data.append(contentsOf: "WAVEfmt ".utf8)
         appendInteger(UInt32(16))
         appendInteger(UInt16(1))
         appendInteger(UInt16(1))
@@ -37,7 +38,7 @@ public enum TranscriptionAudioUpload {
         appendInteger(UInt32(32_000))
         appendInteger(UInt16(2))
         appendInteger(UInt16(16))
-        data.append(Data("data".utf8))
+        data.append(contentsOf: "data".utf8)
         appendInteger(UInt32(payloadSize))
         data.append(contentsOf: UnsafeRawBufferPointer(start: samples, count: byteCount))
         if padToSecond { data.append(Data(count: payloadSize - byteCount)) }
