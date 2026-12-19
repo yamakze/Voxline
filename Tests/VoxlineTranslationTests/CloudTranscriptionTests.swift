@@ -29,7 +29,7 @@ struct CloudTranscriptionTests {
         ASRStubProtocol.response.withLock { $0 = (200, Data(#"{"text":"Hello.","segments":[{"start":0.25,"end":1.5,"text":"Hello.","avg_logprob":-0.1}]}"#.utf8)) }
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try OpenAITranscriptionProvider(settings: settings, apiKey: "test-only-key", session: session, evidenceDirectory: root)
+        let provider = try OpenAITranscriptionProvider(settings: settings, apiKey: { "test-only-key" }, pcm16: { try Data(contentsOf: $0.localURL) }, session: session, evidenceDirectory: root)
         let evidence = try await provider.transcribe(audio: audio)
         #expect(evidence.outcome == .completed)
         #expect(evidence.segments.first?.startSeconds == 120.25)
@@ -69,9 +69,9 @@ struct CloudTranscriptionTests {
         ASRStubProtocol.response.withLock { $0 = (200, Data(response.utf8)) }
         let provider: any TranscriptionProvider
         if protocolKind == .audioTranscriptions {
-            provider = try OpenAITranscriptionProvider(settings: config, apiKey: "", session: session, evidenceDirectory: audioURL)
+            provider = try OpenAITranscriptionProvider(settings: config, apiKey: { "" }, pcm16: { try Data(contentsOf: $0.localURL) }, session: session, evidenceDirectory: audioURL)
         } else {
-            provider = try AudioChatTranscriptionProvider(settings: config, apiKey: "", padShortAudio: { _ in Data() },
+            provider = try AudioChatTranscriptionProvider(settings: config, apiKey: { "" }, padShortAudio: { _ in Data() },
                 session: session, evidenceDirectory: audioURL)
         }
         let evidence = try await provider.transcribe(audio: audio)
@@ -80,7 +80,7 @@ struct CloudTranscriptionTests {
         #expect(result.cues.map(\.sourceText) == ["Hello."])
     }
 
-    @Test func failuresNeverRetryAndRetainEvidenceWithoutUpstreamPrivateBody() async throws {
+    @Test func transientHTTPRetriesAreBoundedAndKeepEvidencePrivate() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -91,7 +91,7 @@ struct CloudTranscriptionTests {
         defer { session.invalidateAndCancel() }
         ASRStubProtocol.response.withLock { $0 = (503, Data("private-upstream-value".utf8)) }
         ASRStubProtocol.count.withLock { $0 = 0 }
-        let provider = try OpenAITranscriptionProvider(settings: settings(), apiKey: "", session: session, evidenceDirectory: root)
+        let provider = try OpenAITranscriptionProvider(settings: settings(), apiKey: { "" }, pcm16: { try Data(contentsOf: $0.localURL) }, session: session, evidenceDirectory: root)
         do { _ = try await provider.transcribe(audio: audio); Issue.record("Expected failure") }
         catch let error as TranscriptionFailure {
             #expect(error.evidence.outcome == .failed)
@@ -99,13 +99,80 @@ struct CloudTranscriptionTests {
             #expect(!error.localizedDescription.contains("private-upstream-value"))
             #expect(error.evidenceURL != nil)
         }
-        #expect(ASRStubProtocol.count.withLock { $0 } == 1)
+        #expect(ASRStubProtocol.count.withLock { $0 } == 4)
+        ASRStubProtocol.response.withLock { $0.0 = 401 }
+        await #expect(throws: TranscriptionFailure.self) { try await provider.transcribe(audio: audio) }
+        #expect(ASRStubProtocol.count.withLock { $0 } == 5)
         ASRStubProtocol.response.withLock { $0 = (200, Data(#"{"text":"Unaligned text","segments":[]}"#.utf8)) }
         do { _ = try await provider.transcribe(audio: audio); Issue.record("Missing timestamps accepted") }
         catch let error as TranscriptionFailure {
             #expect(error.evidence.outcome == .failed)
             #expect(error.evidence.partialDecodedText == "Unaligned text")
         }
+    }
+
+    @Test @MainActor func retryAfterServiceEditDoesNotUploadToStaleEndpoint() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = TestCredentialVault()
+        let store = CloudTranscriptionServiceStore(storageURL: root.appendingPathComponent("services.json"), vault: vault, autoLoad: false)
+        let service = CloudTranscriptionServiceConfig(name: "Speech", baseURL: URL(string: "https://asr.example/v1")!,
+            modelID: "test", protocolKind: .geminiAudioChat)
+        try await store.addOrUpdate(service, apiKey: "first")
+        let settings = try service.settings()
+        let url = root.appendingPathComponent("audio.wav")
+        try Data("audio".utf8).write(to: url)
+        let audio = try TranscriptionAudio(localURL: url, sourceStartMilliseconds: 0, durationMilliseconds: 2000)
+        let session = session()
+        defer { session.invalidateAndCancel() }
+        ASRStubProtocol.response.withLock { $0 = (429, Data()) }
+        ASRStubProtocol.count.withLock { $0 = 0 }
+        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { try await store.apiKey(for: settings) },
+            padShortAudio: TranscriptionAudioUpload.paddedToOneSecond, session: session, evidenceDirectory: root, wait: { _ in
+                var edited = service
+                edited.baseURL = URL(string: "https://changed.example/v1")!
+                try await store.addOrUpdate(edited, apiKey: "new")
+            })
+        try await CloudRequestScope.$current.withValue(CloudRequestScope()) {
+            do {
+                _ = try await provider.transcribe(audio: audio)
+                Issue.record("Expected changed endpoint")
+            } catch let failure as TranscriptionFailure {
+                guard case .changedEndpoint = failure.cause as? CloudTranscriptionError else { throw failure }
+            }
+        }
+        #expect(ASRStubProtocol.count.withLock { $0 } == 1)
+    }
+
+    @Test func floatUploadIsPCM16WithUnchangedSourceAndSampleCount() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let input = root.appendingPathComponent("source.wav")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let frames: AVAudioFrameCount = 120 * 16_000
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        let samples = try #require(buffer.floatChannelData?[0])
+        for i in 0..<Int(frames) { samples[i] = i.isMultiple(of: 2) ? 0.25 : -0.25 }
+        try autoreleasepool {
+            let writer = try AVAudioFile(forWriting: input, settings: format.settings)
+            try writer.write(from: buffer)
+        }
+        let original = try Data(contentsOf: input)
+        let audio = try TranscriptionAudio(localURL: input, sourceStartMilliseconds: 30000, durationMilliseconds: 120000)
+        let provider = try OpenAITranscriptionProvider(settings: settings(), apiKey: { "" },
+            pcm16: { try TranscriptionAudioUpload.pcm16($0) }, evidenceDirectory: root)
+        let body = root.appendingPathComponent("body.multipart")
+        try provider.writeMultipart(audio: audio, to: body, boundary: "vox")
+        let data = try Data(contentsOf: body)
+        let start = try #require(data.range(of: Data("RIFF".utf8))).lowerBound
+        let end = try #require(data.range(of: Data("\r\n--vox--".utf8))).lowerBound
+        #expect(end - start == 44 + 2 * Int(frames))
+        #expect(data[start+34] == 16)
+        #expect(Array(data[(start+44)..<(start+48)]) == [0, 32, 0, 224])
+        #expect(try Data(contentsOf: input) == original)
+        #expect(end - start < original.count / 2)
     }
 
     @Test func multipartUsesProtocolFieldsAndCancelsActiveHTTP() async throws {
@@ -120,7 +187,7 @@ struct CloudTranscriptionTests {
         let audio = try TranscriptionAudio(localURL: input, sourceStartMilliseconds: 0, durationMilliseconds: 1000)
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try OpenAITranscriptionProvider(settings: settings(modelID: modelID), apiKey: "test-only-key", session: session, evidenceDirectory: root)
+        let provider = try OpenAITranscriptionProvider(settings: settings(modelID: modelID), apiKey: { "test-only-key" }, pcm16: { try Data(contentsOf: $0.localURL) }, session: session, evidenceDirectory: root)
         try provider.writeMultipart(audio: audio, to: body, boundary: "test-boundary")
         let payload = try Data(contentsOf: body)
         let text = String(decoding: payload, as: UTF8.self)
@@ -168,7 +235,7 @@ struct CloudTranscriptionTests {
             modelID: "gemini-test", protocolKind: .geminiAudioChat).settings(languageCode: "en")
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: "test-key", padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, session: session, evidenceDirectory: root)
+        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { "test-key" }, padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, session: session, evidenceDirectory: root)
         let request = try #require(JSONSerialization.jsonObject(with: provider.requestBody(audioData: Data("RIFF".utf8), duration: 2)) as? [String: Any])
         let messages = try #require(request["messages"] as? [[String: Any]])
         let parts = try #require(messages.first?["content"] as? [[String: Any]])
@@ -241,7 +308,7 @@ struct CloudTranscriptionTests {
         let session = session()
         defer { session.invalidateAndCancel() }
         let delays = Mutex<[TimeInterval]>([])
-        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: "", padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, session: session,
+        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { "" }, padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, session: session,
             evidenceDirectory: root, wait: { delay in delays.withLock { $0.append(delay) } })
         let request = try #require(JSONSerialization.jsonObject(with: provider.requestBody(audioData: Data("RIFF".utf8), duration: 2)) as? [String: Any])
         let messages = try #require(request["messages"] as? [[String: Any]])
@@ -291,7 +358,7 @@ struct CloudTranscriptionTests {
             modelID: "qwen3-asr-flash", protocolKind: .qwenAudioChat).settings()
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: "", padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, session: session, evidenceDirectory: root)
+        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { "" }, padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, session: session, evidenceDirectory: root)
         let padded = try TranscriptionAudioUpload.paddedToOneSecond(audio)
         let paddedURL = root.appendingPathComponent("padded.wav")
         try padded.write(to: paddedURL)
@@ -329,7 +396,7 @@ struct CloudTranscriptionTests {
         let pending = checkpoint.chunks.filter { !$0.isCompleted }
         #expect(pending.count == fixture.audioPaths.count)
         let root = URL(fileURLWithPath: fixturePath).deletingLastPathComponent().appendingPathComponent("qwen-retry-evidence")
-        let provider = try AudioChatTranscriptionProvider(settings: task.parameters.transcription, apiKey: key, padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, evidenceDirectory: root)
+        let provider = try AudioChatTranscriptionProvider(settings: task.parameters.transcription, apiKey: { key }, padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) }, evidenceDirectory: root)
         for (chunk, path) in zip(pending, fixture.audioPaths) {
             let audio = try TranscriptionAudio(localURL: URL(fileURLWithPath: path),
                 sourceStartMilliseconds: chunk.range.sourceStartMilliseconds, durationMilliseconds: chunk.range.durationMilliseconds)

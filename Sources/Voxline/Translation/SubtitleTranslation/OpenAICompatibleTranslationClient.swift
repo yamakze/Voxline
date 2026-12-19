@@ -44,7 +44,7 @@ public struct OpenAICompatibleTranslationClient: Sendable {
         case 200..<300: break
         case 401, 403: throw apiKey.isEmpty ? SubtitleTranslationError.missingCredential : SubtitleTranslationError.authenticationFailed
         case 429: throw SubtitleTranslationError.rateLimited(retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
-        case 408, 500, 502, 503, 504:
+        case let status where HTTPRetryDelay.transientStatuses.contains(status):
             throw SubtitleTranslationError.temporarilyUnavailable(statusCode: http.statusCode,
                 retryAfter: http.value(forHTTPHeaderField: "Retry-After"))
         default: throw SubtitleTranslationError.httpFailure(http.statusCode)

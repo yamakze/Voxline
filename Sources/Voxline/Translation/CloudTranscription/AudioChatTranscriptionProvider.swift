@@ -4,14 +4,14 @@ import VoxlineCore
 /// Vendor presets share transport while preserving their distinct audio and response contracts.
 public struct AudioChatTranscriptionProvider: TranscriptionProvider {
     private let settings: TranscriptionSettings
-    private let apiKey: String
+    private let apiKey: @Sendable () async throws -> String
     private let session: URLSession
     private let evidenceDirectory: URL
     private let onProgress: @Sendable (TranscriptionProgress) -> Void
     private let padShortAudio: @Sendable (TranscriptionAudio) throws -> Data
     private let wait: @Sendable (TimeInterval) async throws -> Void
 
-    public init(settings: TranscriptionSettings, apiKey: String,
+    public init(settings: TranscriptionSettings, apiKey: @escaping @Sendable () async throws -> String,
                 padShortAudio: @escaping @Sendable (TranscriptionAudio) throws -> Data, session: URLSession = .shared,
                 evidenceDirectory: URL? = nil, mediaID: UUID = UUID(),
                 onProgress: @escaping @Sendable (TranscriptionProgress) -> Void = { _ in },
@@ -45,24 +45,8 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
                 var request = URLRequest(url: cloud.baseURL.appendingPathComponent("chat/completions"))
                 request.httpMethod = "POST"; request.timeoutInterval = 300
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
-                let delegate = AudioUploadProgress(onProgress: onProgress)
-                var attempt = 0
-                let responseData: Data
-                while true {
-                    try Task.checkCancellation()
-                    let (data, response) = try await session.upload(for: request, from: payload, delegate: delegate)
-                    guard let http = response as? HTTPURLResponse else { throw CloudTranscriptionError.invalidResponse }
-                    if (200..<300).contains(http.statusCode) { responseData = data; break }
-                    if [429, 503].contains(http.statusCode), attempt < 3 {
-                        attempt += 1
-                        let delay = HTTPRetryDelay.seconds(retryAfter: http.value(forHTTPHeaderField: "Retry-After"), attempt: attempt)
-                        onProgress(.retryingAudio(attempt: attempt, delaySeconds: delay))
-                        try await wait(delay)
-                        continue
-                    }
-                    throw CloudTranscriptionError.http(status: http.statusCode, requestID: http.value(forHTTPHeaderField: "x-request-id"))
-                }
+                let responseData = try await CloudAudioUpload.json(payload).send(request, serviceID: cloud.serviceID,
+                    session: session, apiKey: apiKey, progress: onProgress, wait: wait)
                 // Preserve successful raw recognition even if structural parsing or timing later fails.
                 CloudTranscriptionEvidence.recordResponse(responseData, to: evidenceDirectory)
                 let response = try JSONDecoder().decode(ChatResponse.self, from: responseData)

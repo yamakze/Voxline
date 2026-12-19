@@ -4,13 +4,6 @@ import VoxlineMedia
 import VoxlineWhisperKit
 import VoxlineTranslation
 
-extension TranscriptionSettings {
-    var scheduling: (extractionBlocks: Int, requests: Int) {
-        guard let cloud else { return (1, 1) }
-        return cloud.protocolKind.usesSpeechChunks ? (1, 4) : (2, 2)
-    }
-}
-
 /// External operations of a media run. Checkpoints remain owned by the queue.
 public protocol MediaTranscriptionPipeline: Sendable {
     func prewarm(_ settings: TranscriptionSettings) async
@@ -100,13 +93,16 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
             guard #available(macOS 26, iOS 26, *) else { throw AppleSpeechError.unavailable }
             provider = try AppleSpeechProvider(settings: settings, progress: progress)
         case .openAICompatible:
-            let key = try await CloudTranscriptionServiceStore.shared.apiKey(for: settings)
+            let key: @Sendable () async throws -> String = {
+                try await CloudTranscriptionServiceStore.shared.apiKey(for: settings)
+            }
             if settings.cloud?.protocolKind.usesSpeechChunks == true {
                 provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: key,
                     padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) },
                     evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
             } else {
                 provider = try OpenAITranscriptionProvider(settings: settings, apiKey: key,
+                    pcm16: { try TranscriptionAudioUpload.pcm16($0) },
                     evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
             }
         case .whisperKit:

@@ -603,7 +603,8 @@ struct TaskProcessingQueueTests {
         try library.save(configured)
         try queue.start(taskID: configured.id)
         await queue.waitUntilIdle()
-        #expect(library.task(for: configured.id)?.items.allSatisfy { $0.status == .failed(reason: TranslationServiceError.unknownService.localizedDescription) } == true)
+        #expect(library.task(for: configured.id)?.items[0].status == .failed(reason: TranslationServiceError.unknownService.localizedDescription))
+        #expect(library.task(for: configured.id)?.items[1].status == .needsTranslation)
     }
 
     @Test func manualTimingOverlapKeepsEditAndCompletesRecognitionWhileOtherMediaContinue() async throws {
@@ -625,6 +626,59 @@ struct TaskProcessingQueueTests {
         #expect(result.items[0].checkpoint?.chunks[1].isCompleted == true)
         #expect(result.items[1].status == .completed)
         #expect(queue.errorMessage == nil)
+    }
+
+    @Test func slidingRequestsRefillBeforeFirstReplyAndCommitInTimelineOrder() async throws {
+        let (directory, library, original) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let endpoint = URL(string: "https://test.example/v1")!
+        var task = original
+        try task.updateParameters(.init(transcription: .init(provider: .openAICompatible, modelID: "asr",
+            cloud: .init(serviceID: UUID(), baseURL: endpoint)), translation: try .init(baseURL: endpoint,
+            modelID: "text", targetLanguage: "zh", serviceID: UUID(), batchSize: 1)))
+        try library.save(task)
+        let audio = ControlledPipeline(holdFirstDecode: true, streamBlocks: true, chunkCount: 4)
+        let translation = ControlledTranslationPipeline(holdFirstCall: true, concurrent: true)
+        let queue = TaskProcessingQueue(library: library, pipeline: audio, translationPipeline: translation)
+        try queue.start(taskID: task.id)
+        await audio.waitForHeldDecode()
+        for _ in 0..<200 where await audio.settingsUsed.count < 4 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await audio.settingsUsed.count == 4)
+        #expect(library.task(for: task.id)?.items[0].cues.isEmpty == true)
+        await audio.releaseDecode()
+        await translation.waitForRequest()
+        for _ in 0..<200 where await translation.requests.count < 4 { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(await translation.requests.count == 4)
+        await translation.releaseRequest()
+        await queue.waitUntilIdle()
+        let saved = try #require(library.task(for: task.id))
+        #expect(saved.items[0].cues.map(\.startMilliseconds) == [0, 1000, 2000, 3000])
+        #expect(saved.status == .completed)
+    }
+
+    @Test(arguments: [401, 403, 429, 503])
+    func serviceRejectionStopsNewUploadsButCommitsInFlightSuccess(status: Int) async throws {
+        let (directory, library, original) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var task = original
+        try task.updateParameters(.init(transcription: .init(provider: .openAICompatible, modelID: "asr",
+            cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://test.example/v1")!))))
+        try library.save(task)
+        let audio = ControlledPipeline(failFirstChunkOf: task.items[0].id, holdStartMilliseconds: 1000,
+                                       chunkCount: 4, rejection: status)
+        let queue = TaskProcessingQueue(library: library, pipeline: audio, translationPipeline: TranslationNotExpected())
+        try queue.start(taskID: task.id)
+        await audio.waitForHeldDecode()
+        await audio.releaseDecode()
+        await queue.waitUntilIdle()
+        let saved = try #require(library.task(for: task.id))
+        #expect(saved.items[0].cues.map(\.startMilliseconds) == [1000])
+        #expect(await audio.settingsUsed.count == 2)
+        #expect(saved.items[1].status == .pending)
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        #expect(await audio.settingsUsed.count == 9)
+        #expect(library.task(for: task.id)?.status == .completed)
     }
 
     @Test func cloudRequestsOverlapAndCommitInTimelineOrder() async throws {
@@ -871,13 +925,13 @@ struct TaskProcessingQueueTests {
         let paused = try #require(library.task(for: task.id))
         #expect(paused.status == .translationPaused)
         #expect(paused.items[0].status.isTranslationPaused)
-        #expect(paused.items[1].status == .completed)
+        #expect(paused.items[1].status == .needsTranslation)
         #expect(paused.items[0].checkpoint?.translationBatches.map(\.isCompleted) == [true, false])
         let badge = paused.items[0]
         #expect(badge.transcriptionState == .completed && badge.translationState == .paused)
         #expect(queue.translationRetryWait == nil)
         let calls = await translation.requests
-        #expect(calls.count == 7 && Array(calls[1...4]).allSatisfy { $0 == calls[1] })
+        #expect(calls.count == 5 && Array(calls[1...4]).allSatisfy { $0 == calls[1] })
         let transcriptionEvents = await transcription.events
         let reopened = TaskLibrary(tasksDirectory: directory)
         try reopened.commitCheckpoint(taskID: task.id) {
@@ -888,7 +942,7 @@ struct TaskProcessingQueueTests {
         try resumed.start(taskID: task.id, mediaID: task.items[0].id)
         await resumed.waitUntilIdle()
         let completed = try TaskDocumentCodec.decode(Data(contentsOf: reopened.defaultURL(for: task.id)))
-        #expect(completed.status == .completed)
+        #expect(completed.items[0].status == .completed)
         #expect(completed.items[0].cues[0].translation == .succeeded(text: "人工译文", sourceRevision: 1))
         #expect(completed.items[0].checkpoint?.translationBatches[0] == successfulBatch)
         #expect(completed.items[1] == paused.items[1])
@@ -1234,13 +1288,17 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
     private var observer: CheckedContinuation<Void, Never>?
     private let cuesPerChunk: Int
     private let audioURL: URL?
+    private let chunkCount: Int
+    private let rejection: Int?
     private let retainCloudRecognitionOnFailure: Bool
     private(set) var events: [String] = []
     private(set) var settingsUsed: [TranscriptionSettings] = []
 
     init(failFirstChunkOf: UUID? = nil, holdFirstDecode: Bool = false, holdStartMilliseconds: Int64? = nil,
          cuesPerChunk: Int = 1, audioURL: URL? = nil, retainCloudRecognitionOnFailure: Bool = false, interruptExtraction: Bool = false,
-         streamBlocks: Bool = false) {
+         streamBlocks: Bool = false, chunkCount: Int = 2, rejection: Int? = nil) {
+        self.chunkCount = chunkCount
+        self.rejection = rejection
         self.streamBlocks = streamBlocks
         self.interruptExtraction = interruptExtraction
         failingMedia = failFirstChunkOf
@@ -1283,9 +1341,10 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
                 try TranscriptionAudioSlicer.slice(audio, range: .init(sourceStartMilliseconds: Int64(start), durationMilliseconds: 10_000))
             }
         }
-        return try [0, 2000].map { start in
+        let length = Int64(4000 / chunkCount)
+        return try (0..<chunkCount).map { index in
             try TranscriptionAudio(localURL: URL(fileURLWithPath: "/tmp/\(item.id).wav"),
-                sourceStartMilliseconds: Int64(start), durationMilliseconds: 2000)
+                sourceStartMilliseconds: Int64(index) * length, durationMilliseconds: length)
         }
     }
 
@@ -1316,6 +1375,11 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
         if failingMedia?.uuidString == id && audio.sourceStartMilliseconds == 0 {
             failingMedia = nil
             evidence.outcome = .failed
+            if let rejection {
+                let cause = CloudTranscriptionError.http(status: rejection, requestID: nil)
+                evidence.failureReason = cause.localizedDescription
+                throw TranscriptionFailure(cause: cause, evidence: evidence, evidenceURL: nil)
+            }
             evidence.failureReason = "Test alignment failure"
             if retainCloudRecognitionOnFailure {
                 evidence.cloudResult = .init(text: "Old stale cloud text", segments: nil, timingSource: .audioRange)

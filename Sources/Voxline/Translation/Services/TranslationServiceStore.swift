@@ -51,6 +51,7 @@ public final class TranslationServiceStore {
     public private(set) var testingServiceID: UUID?
     public private(set) var testResult: [UUID: Result<String, any Error>] = [:]
     private let storageURL: URL
+    @ObservationIgnored private var credentialRevision = UUID()
     private let vault: any TranslationCredentialVault
     private let client: OpenAICompatibleTranslationClient
     private var initialLoad: Task<Void, Never>?
@@ -65,6 +66,7 @@ public final class TranslationServiceStore {
 
     public func load() async {
         guard !isSaving, !isLoading else { errorMessage = TranslationServiceError.busy.localizedDescription; return }
+        credentialRevision = UUID()
         isLoading = true
         errorMessage = nil
         defer { isLoading = false }
@@ -80,6 +82,7 @@ public final class TranslationServiceStore {
     public func addOrUpdate(_ service: TranslationServiceConfig, apiKey: String) async throws {
         guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
         try service.validate()
+        credentialRevision = UUID()
         isSaving = true
         defer { isSaving = false }
         var updated = services
@@ -103,6 +106,7 @@ public final class TranslationServiceStore {
     public func remove(id: UUID) async throws {
         guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
         guard services.contains(where: { $0.id == id }) else { throw TranslationServiceError.unknownService }
+        credentialRevision = UUID()
         isSaving = true
         defer { isSaving = false }
         let updated = services.filter { $0.id != id }
@@ -126,7 +130,9 @@ public final class TranslationServiceStore {
         guard errorMessage == nil else { throw TranslationServiceError.configurationUnavailable }
         guard let id = api.serviceID, let service = services.first(where: { $0.id == id }) else { throw TranslationServiceError.unknownService }
         guard service.baseURL == api.baseURL else { throw TranslationServiceError.changedEndpoint }
-        let key = try await vault.read(serviceID: id)
+        let revision = credentialRevision
+        let key = try await CloudRequestScope.read(vault, serviceID: id, revision: revision)
+        guard revision == credentialRevision else { throw TranslationServiceError.busy }
         guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
         guard errorMessage == nil else { throw TranslationServiceError.configurationUnavailable }
         guard let current = services.first(where: { $0.id == id }) else { throw TranslationServiceError.unknownService }

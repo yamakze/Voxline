@@ -10,6 +10,33 @@ struct TranslationServiceStoreTests {
         .init(id: id, name: name, baseURL: URL(string: "https://test.example/v1")!, modelID: "selected")
     }
 
+    @Test func credentialsCoalesceOnlyWithinOneRunAndInvalidateOnEdit() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let vault = TestCredentialVault()
+        let store = TranslationServiceStore(storageURL: root.appendingPathComponent("services.json"), vault: vault, autoLoad: false)
+        let configured = service()
+        try await store.addOrUpdate(configured, apiKey: "first")
+        let frozen = try TranslationSettings(baseURL: configured.baseURL, modelID: "test", targetLanguage: "en", serviceID: configured.id)
+        let before = await vault.reads
+        try await CloudRequestScope.$current.withValue(CloudRequestScope()) {
+            async let first = store.apiKey(for: frozen)
+            async let second = store.apiKey(for: frozen)
+            let keys = try await [first, second]
+            #expect(keys == ["first", "first"])
+            #expect(await vault.reads == before + 1)
+            try await store.addOrUpdate(configured, apiKey: "updated")
+            let value = try await store.apiKey(for: frozen)
+            #expect(value == "updated")
+        }
+        let previous = await vault.reads
+        try await CloudRequestScope.$current.withValue(CloudRequestScope()) {
+            let value = try await store.apiKey(for: frozen)
+            #expect(value == "updated")
+        }
+        #expect(await vault.reads == previous + 1)
+    }
+
     @Test func customParametersPersistAndServiceEditsLeaveFrozenTaskSettingsIntact() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -162,7 +189,11 @@ struct TranslationServiceStoreTests {
 
 actor TestCredentialVault: TranslationCredentialVault {
     private var values: [UUID: String] = [:]
-    func read(serviceID: UUID) -> String? { values[serviceID] }
+    private(set) var reads = 0
+    func read(serviceID: UUID) -> String? {
+        reads += 1
+        return values[serviceID]
+    }
     func contains(serviceID: UUID) -> Bool { values[serviceID] != nil }
     func write(_ key: String?, serviceID: UUID) throws {
         values[serviceID] = key

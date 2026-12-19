@@ -4,16 +4,19 @@ import VoxlineCore
 /// Audio Transcriptions protocol: WAV upload and verbose_json segment timestamps.
 public struct OpenAITranscriptionProvider: TranscriptionProvider {
     private let settings: TranscriptionSettings
-    private let apiKey: String
+    private let pcm16: @Sendable (TranscriptionAudio) throws -> Data
+    private let apiKey: @Sendable () async throws -> String
     private let session: URLSession
     private let evidenceDirectory: URL
     private let onProgress: @Sendable (TranscriptionProgress) -> Void
 
-    public init(settings: TranscriptionSettings, apiKey: String, session: URLSession = .shared,
+    public init(settings: TranscriptionSettings, apiKey: @escaping @Sendable () async throws -> String,
+                pcm16: @escaping @Sendable (TranscriptionAudio) throws -> Data, session: URLSession = .shared,
                 evidenceDirectory: URL? = nil, mediaID: UUID = UUID(),
                 onProgress: @escaping @Sendable (TranscriptionProgress) -> Void = { _ in }) throws {
         try settings.validate()
         guard settings.provider == .openAICompatible, settings.cloud?.protocolKind == .audioTranscriptions else { throw CloudTranscriptionError.invalidConfiguration }
+        self.pcm16 = pcm16
         self.settings = settings; self.apiKey = apiKey; self.session = session; self.onProgress = onProgress
         self.evidenceDirectory = (evidenceDirectory ?? URL.cachesDirectory.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath))
             .appendingPathComponent(mediaID.uuidString)
@@ -37,16 +40,10 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
             request.httpMethod = "POST"
             request.timeoutInterval = 300
             request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            if !apiKey.isEmpty { request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
-            let delegate = AudioUploadProgress(onProgress: onProgress)
-            let (data, response) = try await session.upload(for: request, fromFile: bodyURL, delegate: delegate)
+            let data = try await CloudAudioUpload.file(bodyURL).send(request, serviceID: cloud.serviceID,
+                session: session, apiKey: apiKey, progress: onProgress, wait: { try await Task.sleep(for: .seconds($0)) })
             try FileManager.default.removeItem(at: bodyURL)
             uploadURL = nil
-            guard let response = response as? HTTPURLResponse else { throw CloudTranscriptionError.invalidResponse }
-            guard (200..<300).contains(response.statusCode) else {
-                // Never expose upstream bodies containing credentials or unrelated private data.
-                throw CloudTranscriptionError.http(status: response.statusCode, requestID: response.value(forHTTPHeaderField: "x-request-id"))
-            }
             CloudTranscriptionEvidence.recordResponse(data, to: evidenceDirectory)
             let result = try JSONDecoder().decode(VerboseTranscription.self, from: data)
             evidence.partialDecodedText = result.text
@@ -72,19 +69,15 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
     func writeMultipart(audio: TranscriptionAudio, to url: URL, boundary: String) throws {
         guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
         let output = try FileHandle(forWritingTo: url)
-        let input = try FileHandle(forReadingFrom: audio.localURL)
         // File handles close before URLSession reads or cleanup removes the temporary body.
-        defer { output.closeFile(); input.closeFile() }
+        defer { output.closeFile() }
         let fields = [("model", settings.modelID), ("response_format", "verbose_json"), ("timestamp_granularities[]", "segment")]
             + (settings.languageCode.map { [("language", $0)] } ?? [])
         for (name, value) in fields {
             try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
         }
         try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8))
-        while let data = try input.read(upToCount: 1_048_576), !data.isEmpty {
-            try Task.checkCancellation()
-            try output.write(contentsOf: data)
-        }
+        try output.write(contentsOf: pcm16(audio))
         try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
     }
 
@@ -99,20 +92,5 @@ private struct VerboseTranscription: Decodable {
         let text: String
         let avg_logprob: Double?
         let no_speech_prob: Double?
-    }
-}
-
-final class AudioUploadProgress: NSObject, URLSessionTaskDelegate, Sendable {
-    let onProgress: @Sendable (TranscriptionProgress) -> Void
-    init(onProgress: @escaping @Sendable (TranscriptionProgress) -> Void) { self.onProgress = onProgress }
-    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
-                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        onProgress(.uploadingAudio(sentBytes: totalBytesSent, totalBytes: totalBytesExpectedToSend))
-        if totalBytesExpectedToSend > 0, totalBytesSent == totalBytesExpectedToSend { onProgress(.awaitingTranscription) }
-    }
-    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
-                    newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void) {
-        // A new destination must be configured explicitly before uploading audio or authentication.
-        completionHandler(nil)
     }
 }

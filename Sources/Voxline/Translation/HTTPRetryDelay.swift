@@ -3,6 +3,7 @@ import Synchronization
 
 /// Shared HTTP backoff calculation; each operation owns retry eligibility and its attempt limit.
 enum HTTPRetryDelay {
+    static let transientStatuses: Set<Int> = [408, 429, 500, 502, 503, 504]
     private static let httpDateFormatter = Mutex<DateFormatter>({
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")

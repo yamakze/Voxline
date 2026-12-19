@@ -18,6 +18,8 @@ public final class TaskProcessingQueue {
     private var cancelledIDs: Set<UUID> = []
     private var forcedChunkID: UUID?
     private var stopRequested = false
+    private var transcriptionBlocked = false
+    private var translationBlocked = false
     private var progressID: UUID?
     public private(set) var taskID: UUID?
     public private(set) var mediaID: UUID?
@@ -163,7 +165,13 @@ public final class TaskProcessingQueue {
         isCancelling = false
         taskFailure = nil
         publicationErrorMessage = nil
-        worker = Task { await self.consume(taskID: taskID, parameters: parameters, mediaIDs: mediaIDs, translationBatchIDs: translationBatchIDs) }
+        transcriptionBlocked = false
+        translationBlocked = false
+        worker = Task {
+            await CloudRequestScope.$current.withValue(CloudRequestScope()) {
+                await self.consume(taskID: taskID, parameters: parameters, mediaIDs: mediaIDs, translationBatchIDs: translationBatchIDs)
+            }
+        }
     }
 
     private func consume(taskID: UUID, parameters: TaskParameters, mediaIDs: [UUID], translationBatchIDs: [UUID]? = nil) async {
@@ -233,6 +241,8 @@ public final class TaskProcessingQueue {
             }
             return
         }
+        // A run uses one frozen transcription service. Imported subtitles can still be translated.
+        if transcriptionBlocked { return }
         try await updateMedia(taskID: taskID, mediaID: mediaID) { $0.status = .running(stage: .audioExtraction) }
         let extractionID = UUID()
         progressID = extractionID
@@ -241,7 +251,7 @@ public final class TaskProcessingQueue {
         // The producer may prepare one more PCM block while the current block is recognized.
         let (stream, output) = AudioBatchStream.makeStream()
         let target = forcedChunkID.flatMap { id in item.checkpoint?.chunks.first { $0.id == id } }
-        async let producer: Void = pipeline.produceAudio(item: item, settings: parameters.transcription, target: target?.range, output: output) { progress in
+        async let _: Void = pipeline.produceAudio(item: item, settings: parameters.transcription, target: target?.range, output: output) { progress in
             Task { @MainActor in
                 guard self.progressID == extractionID else { return }
                 switch progress {
@@ -252,12 +262,45 @@ public final class TaskProcessingQueue {
                 }
             }
         }
+        defer { extractionFraction = nil; progressID = nil }
+        try await withThrowingTaskGroup(of: SpeechReply.self) { group in
+            try await consumeAudio(stream, taskID: taskID, mediaID: mediaID, media: media, parameters: parameters,
+                                   target: target, extractionID: extractionID, group: &group)
+        }
+    }
+
+    private typealias SpeechReply = (UUID, Result<TranscriptionEvidence, Error>)
+
+    private func consumeAudio(_ stream: AudioBatchStream, taskID: UUID, mediaID: UUID, media: MediaIdentity,
+                              parameters: TaskParameters, target: TranscriptionChunkCheckpoint?, extractionID: UUID,
+                              group: inout ThrowingTaskGroup<SpeechReply, Error>) async throws {
         async let warmup: Void = pipeline.prewarm(parameters.transcription)
         var iterator = stream.makeAsyncIterator()
-        var planned: [TranscriptionChunkRange] = []
+        var failedRanges: [TranscriptionChunkRange] = []
         var firstBlock = true
         var translationFailure: TaskMediaStatus?
-        defer { extractionFraction = nil; progressID = nil }
+        let width = parameters.transcription.cloud?.protocolKind.usesSpeechChunks == true ? 4 : 2
+        var pending: [(TranscriptionChunkCheckpoint, TranscriptionAudio)] = []
+        var replies: [UUID: Result<TranscriptionEvidence, Error>] = [:]
+        var inFlight = 0
+
+        // Bound both concurrent uploads and out-of-order results behind a slow earlier chunk.
+        func drain(_ group: inout ThrowingTaskGroup<SpeechReply, Error>, all: Bool) async throws -> Bool {
+            while inFlight > 0 && (all || transcriptionBlocked || inFlight >= width || pending.count >= width * 2) {
+                guard let (id, reply) = try await group.next() else { throw CheckpointError.unknownWork }
+                inFlight -= 1
+                replies[id] = reply
+                if case .failure(let error) = reply, Self.blocksTranscription(error) { transcriptionBlocked = true }
+                while let (chunk, input) = pending.first, let result = replies.removeValue(forKey: chunk.id) {
+                    pending.removeFirst()
+                    guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
+                        chunk: chunk, input: input, response: result, failedRanges: &failedRanges) else { return false }
+                    progressID = pending.first?.0.id
+                }
+            }
+            return !transcriptionBlocked
+        }
+
         while true {
             let audio: [TranscriptionAudio]
             do {
@@ -268,14 +311,10 @@ public final class TaskProcessingQueue {
                 }
                 accepted.finish()
                 try Task.checkCancellation()
-                // Start immediately, then pair full-length uploads. Audio Chat already supplies many slices.
-                if !firstBlock, parameters.transcription.scheduling.extractionBlocks == 2,
-                   let (next, signal) = try await iterator.next() {
-                    signal.finish()
-                    audio = batch + next
-                } else { audio = batch }
+                audio = batch
                 firstBlock = false
             } catch {
+                guard try await drain(&group, all: true) else { return }
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                     $0.status = Task.isCancelled || error is CancellationError ? .cancelled : .failed(reason: error.localizedDescription)
                 }
@@ -288,8 +327,8 @@ public final class TaskProcessingQueue {
                 await warmup
             }
             if let target {
-                guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, parameters: parameters,
-                                          work: [target], audio: audio, prefetched: [:]) else { return }
+                guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
+                                          chunk: target, input: audio[0], response: nil, failedRanges: &failedRanges) else { return }
                 continue
             }
             let ranges = audio.map { TranscriptionChunkRange(sourceStartMilliseconds: $0.sourceStartMilliseconds,
@@ -300,9 +339,36 @@ public final class TaskProcessingQueue {
                                           through: last.sourceStartMilliseconds + last.durationMilliseconds)
             }
             guard work.count == audio.count else { throw CheckpointError.invalidRecord }
+            let cloud = parameters.transcription.cloud != nil
+            if cloud {
+                for (chunk, input) in zip(work, audio) {
+                    guard try await drain(&group, all: false) else { return }
+                    switch chunk.state {
+                    case .failed(_, .some), .cancelled(.some):
+                        // Recovery must consult saved recognition before starting a paid request.
+                        guard try await drain(&group, all: true),
+                              try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
+                                  chunk: chunk, input: input, response: nil, failedRanges: &failedRanges),
+                              !transcriptionBlocked else { return }
+                    default:
+                        if pending.isEmpty { progressID = chunk.id }
+                        let report = progressReporter(chunk.id, input: input, media: media)
+                        pending.append((chunk, input))
+                        inFlight += 1
+                        group.addTask { [pipeline] in
+                            do {
+                                try Task.checkCancellation()
+                                let evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input,
+                                    settings: parameters.transcription, retrying: false, progress: report)
+                                return (chunk.id, .success(evidence))
+                            } catch { return (chunk.id, .failure(error)) }
+                        }
+                    }
+                }
+            }
             // Overlap external inference with translation, but never have two checkpoint writers.
-            var prefetched: [UUID: Result<TranscriptionEvidence, Error>] = [:]
-            if let settings = parameters.translation, translationFailure == nil, planned.isEmpty,
+            var prefetched: Result<TranscriptionEvidence, Error>?
+            if let settings = parameters.translation, translationFailure == nil, !translationBlocked, failedRanges.isEmpty,
                let current = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
                current.cues.count >= settings.batchSize, current.cues.count - settings.batchSize >= 2,
                let record = current.checkpoint, record.chunks.first?.isSettled == true {
@@ -322,10 +388,7 @@ public final class TaskProcessingQueue {
                     let ids = try await updateMedia(taskID: taskID, mediaID: mediaID) {
                         try $0.prepareTranslationBatches(cueIDBatches: batches)
                     }
-                    let window = Self.inferenceWindow(work, audio: audio, from: 0, settings: parameters.transcription)
-                    async let next = Self.requestWindow(window) { [pipeline] input in
-                        try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription, retrying: false) { _ in }
-                    }
+                    async let next = prefetchLocal(work.first, input: audio[0], mediaID: mediaID, settings: parameters.transcription)
                     try await translateBatches(taskID: taskID, mediaID: mediaID, settings: settings, batchIDs: ids)
                     progressText = String(localized: "正在转写", bundle: voxlineLocalizationBundle)
                     prefetched = await next
@@ -338,179 +401,164 @@ public final class TaskProcessingQueue {
                     }
                 }
             }
-            guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, parameters: parameters,
-                                      work: work, audio: audio, prefetched: prefetched) else { return }
-            guard let record = library.task(for: taskID)?.items.first(where: { $0.id == mediaID })?.checkpoint else {
-                throw CheckpointError.missingCheckpoint
+            if cloud { continue }
+            for (position, chunk) in work.enumerated() {
+                guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
+                    chunk: chunk, input: audio[position], response: position == 0 ? prefetched : nil,
+                    failedRanges: &failedRanges) else { return }
             }
-            let ids = Set(work.map(\.id))
-            planned += record.chunks.filter { ids.contains($0.id) && !$0.isSettled }.map(\.range)
         }
-        await producer
+        guard try await drain(&group, all: true) else { return }
         try await updateMedia(taskID: taskID, mediaID: mediaID) {
             if target != nil { try $0.settleProcessingStatus() }
-            else { try $0.finishExtraction(ranges: planned) }
-            if let translationFailure, planned.isEmpty { $0.status = translationFailure }
+            else { try $0.finishExtraction(ranges: failedRanges) }
+            if let translationFailure, failedRanges.isEmpty { $0.status = translationFailure }
         }
         if let translation = parameters.translation, translationFailure == nil {
             try await translateMedia(taskID: taskID, mediaID: mediaID, settings: translation)
         }
     }
 
-    /// A window owns only external calls. The queue remains the sole writer of durable state.
-    nonisolated private static func requestWindow<Input: Sendable, Output: Sendable>(
-        _ inputs: [(UUID, Input)], request: @escaping @Sendable (Input) async throws -> Output
-    ) async -> [UUID: Result<Output, Error>] {
-        await withTaskGroup(of: (UUID, Result<Output, Error>).self) { group in
-            for (id, input) in inputs {
-                group.addTask {
-                    do {
-                        try Task.checkCancellation()
-                        return (id, .success(try await request(input)))
-                    } catch { return (id, .failure(error)) }
-                }
-            }
-            var responses: [UUID: Result<Output, Error>] = [:]
-            for await (id, response) in group { responses[id] = response }
-            return responses
+    private func prefetchLocal(_ chunk: TranscriptionChunkCheckpoint?, input: TranscriptionAudio,
+                               mediaID: UUID, settings: TranscriptionSettings) async -> Result<TranscriptionEvidence, Error>? {
+        guard settings.cloud == nil, let chunk else { return nil }
+        switch chunk.state {
+        case .failed(_, .some), .cancelled(.some): return nil
+        default: break
+        }
+        do {
+            try Task.checkCancellation()
+            let result = try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: settings, retrying: false) { _ in }
+            return .success(result)
+        } catch { return .failure(error) }
+    }
+
+    private static func blocksTranscription(_ error: any Error) -> Bool {
+        let cause = (error as? TranscriptionFailure)?.cause ?? error
+        if cause is TranslationServiceError { return true }
+        switch cause as? CloudTranscriptionError {
+        case .unconfiguredService, .changedEndpoint, .invalidConfiguration: return true
+        case .http(let status, _): return [401, 403, 429, 503].contains(status)
+        default: return false
         }
     }
 
-    private static func inferenceWindow(_ work: [TranscriptionChunkCheckpoint], audio: [TranscriptionAudio],
-                                        from position: Int, settings: TranscriptionSettings) -> [(UUID, TranscriptionAudio)] {
-        let width = settings.scheduling.requests
-        return work.indices.dropFirst(position).prefix(width).prefix { index in
-            switch work[index].state {
-            case .failed(_, .some), .cancelled(.some): return false
-            default: return true
+    private func progressReporter(_ decodingID: UUID, input: TranscriptionAudio, media: MediaIdentity)
+        -> @Sendable (TranscriptionProgress) -> Void {
+        let percent = Int(Double(input.sourceStartMilliseconds) / Double(media.durationMilliseconds) * 100)
+        return { progress in
+            Task { @MainActor in
+                guard self.progressID == decodingID else { return }
+                let detail: String
+                switch progress {
+                case .uploadingAudio(let sent, let total):
+                    detail = String(localized: "正在上传音频", bundle: voxlineLocalizationBundle)
+                    if total > 0 {
+                        self.progressText = String(localized: "正在上传音频 \(Int(Double(sent) / Double(total) * 100))%", bundle: voxlineLocalizationBundle)
+                        return
+                    }
+                case .awaitingTranscription: detail = String(localized: "等待转写服务", bundle: voxlineLocalizationBundle)
+                case .retryingAudio(let attempt, let delay): detail = String(localized: "转写重试 \(attempt)／3，等待 \(Int(delay.rounded(.up))) 秒", bundle: voxlineLocalizationBundle)
+                case .readingAudio: detail = String(localized: "读取音频", bundle: voxlineLocalizationBundle)
+                case .loadingModel: detail = String(localized: "正在准备转写", bundle: voxlineLocalizationBundle)
+                case .detectingLanguage: detail = String(localized: "识别语言", bundle: voxlineLocalizationBundle)
+                case .decoding: detail = String(localized: "正在转写", bundle: voxlineLocalizationBundle)
+                case .completed: detail = String(localized: "正在保存字幕", bundle: voxlineLocalizationBundle)
+                }
+                let text = String(localized: "\(detail) · \(percent)%", bundle: voxlineLocalizationBundle)
+                if self.progressText != text { self.progressText = text }
             }
-        }.map { (work[$0].id, audio[$0]) }
+        }
     }
 
-    private func recognize(taskID: UUID, mediaID: UUID, media: MediaIdentity, parameters: TaskParameters,
-                           work: [TranscriptionChunkCheckpoint], audio: [TranscriptionAudio],
-                           prefetched: [UUID: Result<TranscriptionEvidence, Error>]) async throws -> Bool {
-        var responses = prefetched
-        guard let chunks = library.task(for: taskID)?.items.first(where: { $0.id == mediaID })?.checkpoint?.chunks else {
-            throw CheckpointError.missingCheckpoint
+    private func recognize(taskID: UUID, mediaID: UUID, media: MediaIdentity, settings: TranscriptionSettings,
+                           chunk: TranscriptionChunkCheckpoint, input: TranscriptionAudio,
+                           response: Result<TranscriptionEvidence, Error>?, failedRanges: inout [TranscriptionChunkRange]) async throws -> Bool {
+        let chunkID = chunk.id
+        if Task.isCancelled {
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+            return false
         }
-        let positions = Dictionary(uniqueKeysWithValues: chunks.enumerated().map { ($0.element.id, $0.offset) })
-        var throttled = false
-        for (position, chunk) in work.enumerated() {
-            if throttled && responses.isEmpty { return false }
-            let input = audio[position]
-            let chunkID = chunk.id
-            if Task.isCancelled {
-                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
-                return false
+        guard let index = library.task(for: taskID)?.items.first(where: { $0.id == mediaID })?.checkpoint?.chunks
+                .firstIndex(where: { $0.id == chunkID }), chunk.range.sourceStartMilliseconds == input.sourceStartMilliseconds,
+              chunk.range.durationMilliseconds == input.durationMilliseconds else { throw CheckpointError.unknownWork }
+        let savedRecognition: TranscriptionEvidence?
+        switch chunk.state {
+        case .failed(_, let evidence), .cancelled(let evidence):
+            if let evidence, evidence.settings == settings {
+                savedRecognition = evidence
+            } else { savedRecognition = nil }
+        default: savedRecognition = nil
+        }
+        let sourceID = try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.beginTranscriptionChunk(chunkID, at: index) }
+        let decodingID = UUID()
+        progressID = decodingID
+        let percent = Int(Double(input.sourceStartMilliseconds) / Double(media.durationMilliseconds) * 100)
+        progressText = String(localized: "正在转写 \(percent)%", bundle: voxlineLocalizationBundle)
+        let evidence: TranscriptionEvidence
+        do {
+            if chunkID != forcedChunkID, let savedRecognition, let recovered = try pipeline.recoverRecognition(savedRecognition) {
+                evidence = recovered
+            } else if let response {
+                evidence = try response.get()
+            } else {
+                evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: settings,
+                    retrying: savedRecognition != nil || chunkID == forcedChunkID,
+                    progress: progressReporter(decodingID, input: input, media: media))
             }
-            guard let index = positions[chunkID], chunk.range.sourceStartMilliseconds == input.sourceStartMilliseconds,
-                  chunk.range.durationMilliseconds == input.durationMilliseconds else { throw CheckpointError.unknownWork }
-            let savedRecognition: TranscriptionEvidence?
-            switch chunks[index].state {
-            case .failed(_, let evidence), .cancelled(let evidence):
-                if let evidence, evidence.settings == parameters.transcription {
-                    savedRecognition = evidence
-                } else { savedRecognition = nil }
-            default: savedRecognition = nil
-            }
-            let sourceID = try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.beginTranscriptionChunk(chunkID, at: index) }
-            let decodingID = UUID()
-            progressID = decodingID
-            let percent = Int(Double(input.sourceStartMilliseconds) / Double(media.durationMilliseconds) * 100)
-            progressText = String(localized: "正在转写 \(percent)%", bundle: voxlineLocalizationBundle)
-            let evidence: TranscriptionEvidence
-            do {
-                if chunkID != forcedChunkID, let savedRecognition, let recovered = try pipeline.recoverRecognition(savedRecognition) {
-                    evidence = recovered
-                } else {
-                    let report: @Sendable (TranscriptionProgress) -> Void = { progress in
-                        Task { @MainActor in
-                            guard self.progressID == decodingID else { return }
-                            let detail: String
-                            switch progress {
-                            case .uploadingAudio(let sent, let total):
-                                detail = String(localized: "正在上传音频", bundle: voxlineLocalizationBundle)
-                                if total > 0 {
-                                    self.progressText = String(localized: "正在上传音频 \(Int(Double(sent) / Double(total) * 100))%", bundle: voxlineLocalizationBundle)
-                                    return
-                                }
-                            case .awaitingTranscription: detail = String(localized: "等待转写服务", bundle: voxlineLocalizationBundle)
-                            case .retryingAudio(let attempt, let delay): detail = String(localized: "转写重试 \(attempt)／3，等待 \(Int(delay.rounded(.up))) 秒", bundle: voxlineLocalizationBundle)
-                            case .readingAudio: detail = String(localized: "读取音频", bundle: voxlineLocalizationBundle)
-                            case .loadingModel: detail = String(localized: "正在准备转写", bundle: voxlineLocalizationBundle)
-                            case .detectingLanguage: detail = String(localized: "识别语言", bundle: voxlineLocalizationBundle)
-                            case .decoding: detail = String(localized: "正在转写", bundle: voxlineLocalizationBundle)
-                            case .completed: detail = String(localized: "正在保存字幕", bundle: voxlineLocalizationBundle)
-                            }
-                            let text = String(localized: "\(detail) · \(percent)%", bundle: voxlineLocalizationBundle)
-                            if self.progressText != text { self.progressText = text }
-                        }
-                    }
-                    if responses.isEmpty, parameters.transcription.scheduling.requests > 1 {
-                        let window = Self.inferenceWindow(work, audio: audio, from: position, settings: parameters.transcription)
-                        if window.count > 1 {
-                            responses = await Self.requestWindow(window) { [pipeline] input in
-                                try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription, retrying: false, progress: report)
-                            }
-                        }
-                    }
-                    if let response = responses.removeValue(forKey: chunkID) {
-                        evidence = try response.get()
-                    } else {
-                        evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: parameters.transcription,
-                            retrying: savedRecognition != nil || chunkID == forcedChunkID, progress: report)
-                    }
-                }
-            } catch {
-                progressID = nil
-                let failure = error as? TranscriptionFailure
-                if Task.isCancelled || error is CancellationError || failure?.isCancelled == true {
-                    var cancelledEvidence = failure?.evidence
-                    cancelledEvidence?.outcome = .cancelled
-                    try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                        try $0.recordTranscriptionCancellation(chunkID, sourceID: sourceID, evidence: cancelledEvidence)
-                    }
-                    return false
-                }
-                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                    try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: failure?.evidence ?? savedRecognition)
-                }
-                if let failure, case .http(let status, _) = failure.cause as? CloudTranscriptionError,
-                   [429, 503].contains(status) { throttled = true }
-                continue
-            }
+        } catch {
             progressID = nil
-            if Task.isCancelled {
-                var cancelledEvidence = evidence
-                cancelledEvidence.outcome = .cancelled
-                cancelledEvidence.failureReason = String(localized: "处理已取消，保留未提交的转写证据。", bundle: voxlineLocalizationBundle)
+            let failure = error as? TranscriptionFailure
+            if Task.isCancelled || error is CancellationError || failure?.isCancelled == true {
+                var cancelledEvidence = failure?.evidence
+                cancelledEvidence?.outcome = .cancelled
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                     try $0.recordTranscriptionCancellation(chunkID, sourceID: sourceID, evidence: cancelledEvidence)
                 }
                 return false
             }
-            let result: SubtitleSegmentationResult
-            do { result = try SubtitleSegmenter.segment(evidence, sourceID: sourceID, mediaDurationMilliseconds: media.durationMilliseconds) }
-            catch {
-                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                    try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
-                }
-                continue
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: failure?.evidence ?? savedRecognition)
             }
-            // Saving is outside the Provider catch: I/O failure must stop the queue rather than be
-            // mistaken for a failed inference and allow later work to overwrite unsaved results.
-            do {
-                try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.commitTranscriptionChunk(chunkID, result: result, at: index) }
-            } catch let error as DomainValidationError {
-                // A newly submitted range can conflict with manual timing. Keep the edit and the
-                // raw inference, fail this range, and let the other media continue.
-                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                    try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
-                }
+            if settings.cloud != nil && Self.blocksTranscription(error) {
+                transcriptionBlocked = true
+                taskFailure = TaskFailure(taskID: taskID, message: error.localizedDescription)
             }
+            failedRanges.append(chunk.range)
+            return true
         }
-        return !throttled
+        progressID = nil
+        if Task.isCancelled {
+            var cancelledEvidence = evidence
+            cancelledEvidence.outcome = .cancelled
+            cancelledEvidence.failureReason = String(localized: "处理已取消，保留未提交的转写证据。", bundle: voxlineLocalizationBundle)
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try $0.recordTranscriptionCancellation(chunkID, sourceID: sourceID, evidence: cancelledEvidence)
+            }
+            return false
+        }
+        let result: SubtitleSegmentationResult
+        do { result = try SubtitleSegmenter.segment(evidence, sourceID: sourceID, mediaDurationMilliseconds: media.durationMilliseconds) }
+        catch {
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
+            }
+            failedRanges.append(chunk.range)
+            return true
+        }
+        // Saving is outside the Provider catch: I/O failure must stop the queue rather than be
+        // mistaken for a failed inference and allow later work to overwrite unsaved results.
+        do {
+            try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.commitTranscriptionChunk(chunkID, result: result, at: index) }
+        } catch let error as DomainValidationError {
+            // A newly submitted range can conflict with manual timing. Keep the edit and the
+            // raw inference, fail this range, and let the other media continue.
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
+            }
+            failedRanges.append(chunk.range)
+        }
+        return true
     }
 
     private func translateMedia(taskID: UUID, mediaID: UUID, settings: TranslationSettings) async throws {
@@ -519,6 +567,10 @@ public final class TaskProcessingQueue {
         guard checkpoint.transcriptionSettled else { return }
         if Task.isCancelled {
             try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+            return
+        }
+        if translationBlocked {
+            try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.settleProcessingStatus() }
             return
         }
         let plan = try item.recoveryPlan(media: checkpoint.media, parameters: checkpoint.parameters, ranges: checkpoint.chunks.map(\.range))
@@ -545,44 +597,64 @@ public final class TaskProcessingQueue {
     private func translateBatches(taskID: UUID, mediaID: UUID, settings: TranslationSettings, batchIDs: [UUID]) async throws {
         defer { translationRetryWait = nil }
         guard let initial = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }) else { throw CheckpointError.taskUnavailable }
-        var workIndex = try TranslationCheckpointIndex(item: initial)
+        let index = try TranslationCheckpointIndex(item: initial)
+        try await withThrowingTaskGroup(of: TranslationReply.self) { group in
+            try await translatePending(taskID: taskID, mediaID: mediaID, settings: settings, batchIDs: batchIDs,
+                                       index: index, group: &group)
+        }
+    }
+
+    private typealias TranslationReply = (id: UUID, request: SubtitleTranslationRequest, response: Result<[TranslationBatchOutput], Error>)
+
+    private func translatePending(taskID: UUID, mediaID: UUID, settings: TranslationSettings, batchIDs: [UUID],
+                                  index: TranslationCheckpointIndex, group: inout ThrowingTaskGroup<TranslationReply, Error>) async throws {
+        defer { group.cancelAll() }
         var pendingBatchIDs = batchIDs
+        var workIndex = index
         var splitChildren = Set<UUID>()
-        var sent: [UUID: (request: SubtitleTranslationRequest, response: Result<[TranslationBatchOutput], Error>)] = [:]
+        var sent: [UUID: TranslationReply] = [:]
         var batchPosition = 0
+        var inFlight = 0
         batchLoop: while batchPosition < pendingBatchIDs.count {
             if Task.isCancelled {
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
                 return
             }
             if sent.isEmpty, settings.api != nil, translationPipeline.supportsConcurrentRequests,
-               batchPosition + 1 < pendingBatchIDs.count,
+               inFlight > 0 || batchPosition + 1 < pendingBatchIDs.count,
                let snapshot = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
                let batches = snapshot.checkpoint?.translationBatches {
-                let pair = pendingBatchIDs[batchPosition...].prefix(2)
-                var requests: [(UUID, SubtitleTranslationRequest)] = []
-                for id in pair {
+                // Completed translations can commit independently. Refill the free slot immediately.
+                while inFlight < 2, batchPosition + inFlight < pendingBatchIDs.count {
+                    let id = pendingBatchIDs[batchPosition + inFlight]
                     guard let position = workIndex.batchPosition(id, in: batches),
                           batches[position].inputs.allSatisfy({ input in
                               workIndex.cuePosition(input.cueID, in: snapshot.cues).map { input.matches(snapshot.cues[$0]) } == true
                           }) else { break }
-                    requests.append((id, try SubtitleTranslationRequest(inputs: batches[position].inputs, cues: snapshot.cues,
-                        cuePosition: { workIndex.cuePosition($0, in: snapshot.cues) })))
+                    let request = try SubtitleTranslationRequest(inputs: batches[position].inputs, cues: snapshot.cues,
+                        cuePosition: { workIndex.cuePosition($0, in: snapshot.cues) })
+                    group.addTask { [translationPipeline] in
+                        do {
+                            try Task.checkCancellation()
+                            return (id, request, .success(try await translationPipeline.translate(settings: settings, request: request)))
+                        } catch { return (id, request, .failure(error)) }
+                    }
+                    inFlight += 1
                 }
-                if requests.count == 2 {
+                if inFlight > 0 {
                     progressText = String(localized: "正在翻译 \(snapshot.cues.filter(\.hasTranslation).count * 100 / max(1, snapshot.cues.count))%", bundle: voxlineLocalizationBundle)
-                    let responses = await Self.requestWindow(requests) { [translationPipeline] request in
-                        try await translationPipeline.translate(settings: settings, request: request)
-                    }
-                    for (id, request) in requests {
-                        guard let response = responses[id] else { throw CheckpointError.unknownWork }
-                        sent[id] = (request, response)
-                    }
-                    // Persist a successful sibling before entering backoff or splitting a failed request.
-                    if case .failure = responses[pendingBatchIDs[batchPosition]],
-                       case .success = responses[pendingBatchIDs[batchPosition + 1]] {
-                        pendingBatchIDs.swapAt(batchPosition, batchPosition + 1)
-                    }
+                    // Drain siblings on error so no result is lost while splitting or retrying.
+                    repeat {
+                        guard let reply = try await group.next() else { throw CheckpointError.unknownWork }
+                        inFlight -= 1
+                        sent[reply.id] = reply
+                        if case .success = reply.response {
+                            if reply.id != pendingBatchIDs[batchPosition] {
+                                pendingBatchIDs.swapAt(batchPosition, batchPosition + 1)
+                            }
+                            break
+                        }
+                    } while inFlight > 0
                 }
             }
             let batchID = pendingBatchIDs[batchPosition]
@@ -659,6 +731,15 @@ public final class TaskProcessingQueue {
                     }
                     let delay = (error as? SubtitleTranslationError)?.retryDelay(attempt: retries + 1, jitter: retryJitter())
                     guard let delay, retries < 3 else {
+                        if settings.api != nil {
+                            switch error as? SubtitleTranslationError {
+                            case .authenticationFailed, .missingCredential, .rateLimited, .temporarilyUnavailable(503, _):
+                                translationBlocked = true
+                            default:
+                                if error is TranslationServiceError { translationBlocked = true }
+                            }
+                        }
+                        if translationBlocked { taskFailure = TaskFailure(taskID: taskID, message: error.localizedDescription) }
                         try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                             try $0.recordTranslationFailure(batchID, reason: error.localizedDescription, pauseForRetry: delay != nil)
                         }

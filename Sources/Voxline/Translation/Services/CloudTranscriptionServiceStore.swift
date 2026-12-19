@@ -32,6 +32,7 @@ public final class CloudTranscriptionServiceStore {
     public private(set) var isSaving = false
     public private(set) var errorMessage: String?
     private let storageURL: URL
+    @ObservationIgnored private var credentialRevision = UUID()
     private let vault: any TranslationCredentialVault
     private var initialLoad: Task<Void, Never>?
 
@@ -43,6 +44,7 @@ public final class CloudTranscriptionServiceStore {
 
     public func load() async {
         guard !isLoading, !isSaving else { errorMessage = TranslationServiceError.busy.localizedDescription; return }
+        credentialRevision = UUID()
         isLoading = true
         defer { isLoading = false }
         do {
@@ -59,6 +61,7 @@ public final class CloudTranscriptionServiceStore {
     public func addOrUpdate(_ service: CloudTranscriptionServiceConfig, apiKey: String) async throws {
         guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
         _ = try service.settings()
+        credentialRevision = UUID()
         isSaving = true
         defer { isSaving = false }
         var updated = services
@@ -81,6 +84,7 @@ public final class CloudTranscriptionServiceStore {
     public func remove(id: UUID) async throws {
         guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
         guard services.contains(where: { $0.id == id }) else { throw CloudTranscriptionError.unconfiguredService }
+        credentialRevision = UUID()
         isSaving = true
         defer { isSaving = false }
         let updated = services.filter { $0.id != id }
@@ -103,7 +107,9 @@ public final class CloudTranscriptionServiceStore {
         guard errorMessage == nil else { throw TranslationServiceError.configurationUnavailable }
         guard let service = services.first(where: { $0.id == cloud.serviceID }) else { throw CloudTranscriptionError.unconfiguredService }
         guard service.baseURL == cloud.baseURL && service.protocolKind == cloud.protocolKind else { throw CloudTranscriptionError.changedEndpoint }
-        let key = try await vault.read(serviceID: cloud.serviceID)
+        let revision = credentialRevision
+        let key = try await CloudRequestScope.read(vault, serviceID: cloud.serviceID, revision: revision)
+        guard revision == credentialRevision else { throw TranslationServiceError.busy }
         // Actor reentrancy must not attach an old credential to a newly changed destination.
         guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
         guard let current = services.first(where: { $0.id == cloud.serviceID }), current.baseURL == cloud.baseURL, current.protocolKind == cloud.protocolKind else { throw CloudTranscriptionError.changedEndpoint }
