@@ -39,12 +39,12 @@ struct MacWorkspaceCommands: Commands {
                 Button(L("外观")) { settingsTab = .appearance }.keyboardShortcut("1")
                 Button(L("模型管理")) { settingsTab = .models }.keyboardShortcut("2")
                 Button(L("iCloud 同步")) { settingsTab = .sync }.keyboardShortcut("3")
-                Button(L("媒体解析器")) { settingsTab = .resolvers }.keyboardShortcut("4")
-                Button(L("更新")) { settingsTab = .updates }.keyboardShortcut("5")
+                Button(L("更新")) { settingsTab = .updates }.keyboardShortcut("4")
             } else {
                 Button(L("全部任务")) { files?.navigate(.allTasks) }.keyboardShortcut("1").disabled(files == nil)
                 Button(L("翻译服务")) { files?.navigate(.translationServices) }.keyboardShortcut("2").disabled(files == nil)
                 Button(L("云端转写")) { files?.navigate(.cloudTranscriptionServices) }.keyboardShortcut("3").disabled(files == nil)
+                Button(L("媒体解析器")) { files?.navigate(.mediaResolvers) }.keyboardShortcut("4").disabled(files == nil)
             }
         }
         CommandGroup(replacing: .newItem) {

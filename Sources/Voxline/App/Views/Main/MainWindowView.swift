@@ -21,7 +21,7 @@ public struct MainWindowView: View {
     public init() {}
 
     public enum NavigationItem: Hashable {
-        case allTasks, task(UUID), translationServices, cloudTranscriptionServices
+        case allTasks, task(UUID), translationServices, cloudTranscriptionServices, mediaResolvers
     }
 
     public var body: some View {
@@ -73,6 +73,7 @@ public struct MainWindowView: View {
             Section(L("服务")) {
                 sidebarLink(.translationServices, title: L("翻译服务"), icon: "character.book.closed", count: translationStore.services.count)
                 sidebarLink(.cloudTranscriptionServices, title: L("云端转写"), icon: "waveform.badge.mic", count: cloudStore.services.count)
+                sidebarLink(.mediaResolvers, title: L("媒体解析器"), icon: "puzzlepiece.extension")
             }
         }
         .listStyle(.sidebar)
@@ -90,7 +91,7 @@ public struct MainWindowView: View {
         }
     }
 
-    private func sidebarLink(_ item: NavigationItem, title: String, icon: String, count: Int) -> some View {
+    private func sidebarLink(_ item: NavigationItem, title: String, icon: String, count: Int = 0) -> some View {
         NavigationLink(value: item) {
             HStack {
                 Label(title, systemImage: icon)
@@ -110,6 +111,7 @@ public struct MainWindowView: View {
             else { ContentUnavailableView(L("任务未找到"), systemImage: "exclamationmark.triangle") }
         case .translationServices: TranslationServicesSettingsView()
         case .cloudTranscriptionServices: CloudTranscriptionServicesSettingsView()
+        case .mediaResolvers: MediaResolversSettingsView()
         }
     }
 

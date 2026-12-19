@@ -23,34 +23,28 @@ public struct MediaResolversSettingsView: View {
     public init() {}
 
     public var body: some View {
-        VStack(spacing: 0) {
-            #if os(macOS)
-            HStack {
-                Text(L("媒体解析器")).font(.headline)
-                Spacer()
-                importButtons
-            }
-            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 10)
-            Divider()
-            #endif
-
-            if let banner = statusBanner {
-                InlineBanner(banner, tone: .info, icon: "checkmark.circle")
-                    .padding(.horizontal, 16).padding(.top, 10)
-            }
-            if let error = errorMessage ?? store.errorMessage {
-                InlineBanner(error, tone: .error, icon: "exclamationmark.triangle")
-                    .padding(.horizontal, 16).padding(.top, 10)
-            }
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                if let banner = statusBanner {
+                    InlineBanner(banner, tone: .info, icon: "checkmark.circle")
+                }
+                if let error = errorMessage ?? store.errorMessage {
+                    InlineBanner(error, tone: .error, icon: "exclamationmark.triangle")
+                }
+                #if os(macOS)
+                HStack {
+                    Text(L("媒体解析器")).font(.headline).foregroundStyle(.secondary)
+                    Spacer()
+                    importButtons
+                }
+                #endif
+                VStack(spacing: 12) {
                     ForEach(store.resolvers) { resolver in
                         resolverRow(resolver)
                     }
                 }
-                .padding(16)
             }
+            .padding(24)
         }
         #if os(iOS)
         .navigationTitle(L("媒体解析器"))
@@ -64,6 +58,8 @@ public struct MediaResolversSettingsView: View {
                 }
             }
         }
+        #else
+        .toolbar { ToolbarItem(placement: .navigation) { Text(L("媒体解析器")).font(.headline) } }
         #endif
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.javaScript, .plainText], allowsMultipleSelection: false) { result in
             switch result {
@@ -193,8 +189,8 @@ public struct MediaResolversSettingsView: View {
                 Text(resolver.id).font(.caption2.monospaced()).foregroundStyle(.tertiary)
             }
         }
-        .padding(12)
-        .background(Color.voxlineControlBackground, in: .rect(cornerRadius: 10))
+        .padding(14)
+        .nativeControlSurface()
     }
 
     private func badge(for resolver: InstalledMediaResolver) -> some View {
