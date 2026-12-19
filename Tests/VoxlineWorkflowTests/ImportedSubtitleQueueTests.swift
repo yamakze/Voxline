@@ -60,12 +60,56 @@ private actor ForbiddenRecognition: MediaTranscriptionPipeline {
 }
 
 private actor ImportTranslation: SubtitleTranslationPipeline {
+    nonisolated let supportsConcurrentRequests: Bool
     let failSecond: Bool
     var cueIDs: [UUID] = []
-    init(failSecond: Bool) { self.failSecond = failSecond }
+    init(failSecond: Bool, concurrent: Bool = false) { self.failSecond = failSecond; supportsConcurrentRequests = concurrent }
     func translate(settings: TranslationSettings, request: SubtitleTranslationRequest) async throws -> [TranslationBatchOutput] {
         cueIDs.append(contentsOf: request.inputs.map(\.cueID))
         if failSecond, cueIDs.count == 2 { throw SubtitleTranslationError.invalidResponse }
         return request.inputs.map { .init(cueID: $0.cueID, text: "译文 " + $0.sourceText) }
     }
+}
+
+@MainActor @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_BENCHMARK"] != nil))
+func measureLocalWorkflow() async throws {
+    let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: root) }
+    if let path = ProcessInfo.processInfo.environment["VOXLINE_MEDIA"] {
+        let url = URL(fileURLWithPath: path)
+        let source = try await MediaInspector.shared.inspect(url)
+        let identity = try source.identity(audioTrackID: #require(source.audioTracks.first).id)
+        let extractor = AudioExtractor(directory: root)
+        let id = UUID()
+        for cached in [false, true] {
+            let start = ContinuousClock.now
+            let result = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity)
+            #expect(result.reusedCache == cached)
+            print("BENCH extraction", identity.durationMilliseconds, result.chunks.count, cached, start.duration(to: .now))
+        }
+    }
+    let n = 10000
+    let media = try MediaIdentity(fileName: "source.mp4", byteCount: 123, fingerprint: String(repeating: "a", count: 64),
+                                  durationMilliseconds: Int64(n * 1000), audioTrackID: 1)
+    let item = TaskMediaItem(title: "source", kind: .video, source: .associated(media))
+    let settings = try TranslationSettings(baseURL: URL(string: "https://test.example/v1")!, modelID: "model",
+                                           targetLanguage: "zh-Hans", serviceID: UUID(), batchSize: 100)
+    var task = ProcessingTask(items: [item], parameters: .init(transcription: .whisperKitBaseline, translation: settings))
+    let entries: [SubtitleImportEntry] = (0..<n).map { i in
+        let start = Int64(i) * 1000
+        return SubtitleImportEntry(startMilliseconds: start, endMilliseconds: start + 1000, text: "Cue \(i)")
+    }
+    try task.importOriginalSubtitles(mediaID: item.id, entries: entries, origin: .file(name: "source.srt"), comparedTo: item)
+    let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("tasks"))
+    try library.save(task)
+    let translation = ImportTranslation(failSecond: false, concurrent: true)
+    let queue = TaskProcessingQueue(library: library, pipeline: ForbiddenRecognition(), translationPipeline: translation)
+    let start = ContinuousClock.now
+    try queue.start(taskID: task.id)
+    await queue.waitUntilIdle()
+    print("BENCH translation", n, start.duration(to: .now))
+    let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+    #expect(saved.status == .completed)
+    let ids = await translation.cueIDs
+    #expect(ids.count == n && Set(ids) == Set(entries.map(\.id)))
 }
