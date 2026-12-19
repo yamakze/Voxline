@@ -628,6 +628,34 @@ struct TaskProcessingQueueTests {
         #expect(queue.errorMessage == nil)
     }
 
+    @Test func cloudTranslationCommitsStablePrefixWhileFinalSpeechRequestIsPending() async throws {
+        let (directory, library, original) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let endpoint = URL(string: "https://test.example/v1")!
+        var task = original
+        try task.updateParameters(.init(transcription: .init(provider: .openAICompatible, modelID: "asr",
+            cloud: .init(serviceID: UUID(), baseURL: endpoint)), translation: try .init(baseURL: endpoint,
+            modelID: "text", targetLanguage: "zh", serviceID: UUID(), batchSize: 1)))
+        try library.save(task)
+        let audio = ControlledPipeline(holdStartMilliseconds: 3500, chunkCount: 8)
+        let translation = ControlledTranslationPipeline(concurrent: true)
+        let queue = TaskProcessingQueue(library: library, pipeline: audio, translationPipeline: translation)
+        try queue.start(taskID: task.id)
+        await audio.waitForHeldDecode()
+        for _ in 0..<200 where library.task(for: task.id)?.items[0].cues.first?.hasTranslation != true {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        let prefix = library.task(for: task.id)?.items[0].cues ?? []
+        await audio.releaseDecode()
+        await queue.waitUntilIdle()
+        #expect(prefix.first?.hasTranslation == true)
+        #expect(prefix.suffix(2).allSatisfy { !$0.hasTranslation })
+        let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+        #expect(saved.status == .completed)
+        #expect(await translation.requests.flatMap { $0 }.count == 8)
+        #expect(saved.items[0].cues.count == 8)
+    }
+
     @Test func slidingRequestsRefillBeforeFirstReplyAndCommitInTimelineOrder() async throws {
         let (directory, library, original) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }
