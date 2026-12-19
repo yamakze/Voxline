@@ -114,6 +114,7 @@ make test             # Run core test suites
 make ios              # Build for iOS Simulator
 make ios-run          # Launch inside iOS Simulator
 make ipa              # Build unsigned Release IPA (dist/ios/Voxline-unsigned.ipa)
+make clean            # Remove build caches and indexes, keeping dependencies and dist/
 ```
 
 ## Architecture

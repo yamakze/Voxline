@@ -115,6 +115,7 @@ make test             # 运行核心工作流与领域测试套件
 make ios              # 为 iOS 模拟器构建
 make ios-run          # 在 iOS 模拟器中安装并启动
 make ipa              # 构建未签名的 Release IPA（dist/ios/Voxline-unsigned.ipa）
+make clean            # 清理编译缓存和索引，保留依赖和 dist/ 成品
 ```
 
 ## 架构设计
