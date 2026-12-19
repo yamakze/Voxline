@@ -604,6 +604,10 @@ public final class TaskProcessingQueue {
         }
     }
 
+    private enum BatchAction {
+        case send(SubtitleTranslationRequest), committed, failed
+    }
+
     private typealias TranslationReply = (id: UUID, request: SubtitleTranslationRequest, response: Result<[TranslationBatchOutput], Error>)
 
     private func translatePending(taskID: UUID, mediaID: UUID, settings: TranslationSettings, batchIDs: [UUID],
@@ -661,14 +665,32 @@ public final class TaskProcessingQueue {
             let dispatched = sent.removeValue(forKey: batchID)
             let request: SubtitleTranslationRequest
             do {
-                request = try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
+                if Task.isCancelled {
+                    try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+                    return
+                }
+                let action: BatchAction = try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
                     let batch = try item.beginTranslationBatch(batchID, using: workIndex)
-                    if let dispatched {
-                        guard dispatched.request.inputs == batch.inputs else { throw CheckpointError.editedCue }
-                        return dispatched.request
+                    guard let dispatched else {
+                        return .send(try SubtitleTranslationRequest(inputs: batch.inputs, cues: item.cues,
+                            cuePosition: { workIndex.cuePosition($0, in: item.cues) }))
                     }
-                    return try SubtitleTranslationRequest(inputs: batch.inputs, cues: item.cues,
-                        cuePosition: { workIndex.cuePosition($0, in: item.cues) })
+                    guard dispatched.request.inputs == batch.inputs else { throw CheckpointError.editedCue }
+                    guard case .success(let outputs) = dispatched.response else { return .send(dispatched.request) }
+                    // A prefetched success can start and finish in the same durable checkpoint.
+                    do { try item.commitTranslationBatch(batchID, outputs: outputs, using: workIndex) }
+                    catch let error as CheckpointError {
+                        try item.recordTranslationFailure(batchID, reason: error.localizedDescription)
+                        return .failed
+                    }
+                    return .committed
+                }
+                switch action {
+                case .send(let next): request = next
+                case .failed: return
+                case .committed:
+                    batchPosition += 1
+                    continue
                 }
             } catch let error as CheckpointError {
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
