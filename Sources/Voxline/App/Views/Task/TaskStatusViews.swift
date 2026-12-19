@@ -168,7 +168,7 @@ struct MediaProcessingStagesRows: View {
             LabeledContent(L("导入原文")) { StatusSignal(kind: .init(stepState: .completed)) }
         } else {
             LabeledContent(L("提取音频")) { StatusSignal(kind: .init(stepState: item.extractionState)) }
-            LabeledContent(provider == .whisperKit ? L("本地转写") : L("云端转写")) {
+            LabeledContent(provider == .openAICompatible ? L("云端转写") : L("本地转写")) {
                 StatusSignal(kind: .init(stepState: item.transcriptionState))
             }
         }

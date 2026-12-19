@@ -32,6 +32,9 @@ public extension MediaTranscriptionPipeline {
     }
 
     func recoverRecognition(_ evidence: TranscriptionEvidence) throws -> TranscriptionEvidence? {
+        // Apple supplies final timestamps directly. A failed chunk has no separate
+        // alignment step to replay, even when recognition finished before validation failed.
+        if evidence.settings.provider == .appleSpeech { return nil }
         if evidence.cloudResult != nil { return try CloudTranscriptionAlignment.completedEvidence(from: evidence) }
         guard WhisperKitTranscriptionProvider.hasCompleteRecognition(evidence) else { return nil }
         do { return try WhisperKitTranscriptionProvider.recoverCompletedEvidence(evidence) }
@@ -92,7 +95,15 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
     public func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         let provider: any TranscriptionProvider
-        if settings.provider == .openAICompatible {
+        switch settings.provider {
+        case .appleSpeech:
+            #if os(iOS)
+            if #available(iOS 26, *) {
+                return try await AppleSpeechProvider(settings: settings, progress: progress).transcribe(audio: audio)
+            }
+            #endif
+            throw AppleSpeechError.unavailable
+        case .openAICompatible:
             let key = try await CloudTranscriptionServiceStore.shared.apiKey(for: settings)
             if settings.cloud?.protocolKind.usesSpeechChunks == true {
                 provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: key,
@@ -102,7 +113,7 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
                 provider = try OpenAITranscriptionProvider(settings: settings, apiKey: key,
                     evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
             }
-        } else {
+        case .whisperKit:
             let local = try WhisperKitTranscriptionProvider(settings: settings, store: modelStore,
                 evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
             if retrying { return try await local.transcribe(audio: audio, splitWindows: true) }

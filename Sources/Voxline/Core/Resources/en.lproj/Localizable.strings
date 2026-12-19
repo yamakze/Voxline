@@ -101,3 +101,4 @@
 
 "当前已有字幕，请确认替换。" = "Subtitles already exist. Confirm replacement.";
 "字幕开始时间顺序错误。" = "Subtitle start times are out of order.";
+"Apple 转写配置无效，请重新选择原文语言。" = "Invalid Apple Speech settings. Select the source language again.";

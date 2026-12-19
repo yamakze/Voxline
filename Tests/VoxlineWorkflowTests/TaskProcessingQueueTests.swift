@@ -245,6 +245,61 @@ struct TaskProcessingQueueTests {
         #expect(restarted.task(for: task.id) == local)
     }
 
+    @Test func appleSpeechRestartsOnlyUnfinishedAudioWithSavedLocale() async throws {
+        let (directory, library, initial) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settings = TranscriptionSettings(provider: .appleSpeech, modelID: TranscriptionSettings.appleSpeechModelID,
+                                             languageMode: .specified, languageCode: "en-GB")
+        var task = initial
+        try task.updateParameters(.init(transcription: settings))
+        try library.save(task)
+        let first = TaskProcessingQueue(library: library, pipeline: ControlledPipeline(interruptExtraction: true),
+                                        translationPipeline: TranslationNotExpected())
+        try first.start(taskID: task.id)
+        await first.waitUntilIdle()
+        let reopened = TaskLibrary(tasksDirectory: directory)
+        let pipeline = ControlledPipeline()
+        let queue = TaskProcessingQueue(library: reopened, pipeline: pipeline, translationPipeline: TranslationNotExpected())
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        #expect(await pipeline.settingsUsed == [settings])
+        #expect(await pipeline.events.last == "decode:\(task.items[0].id):2000")
+        let saved = try #require(reopened.task(for: task.id))
+        #expect(saved.items[0].status == .completed)
+        #expect(saved.items[0].cues.count == 2)
+    }
+
+    @Test func appleSpeechRejectsAutomaticLanguageAndDoesNotReplayInvalidTimings() throws {
+        let model = TranscriptionSettings.appleSpeechModelID
+        #expect(throws: DomainValidationError.invalidAppleSpeechSettings) {
+            try TranscriptionSettings(provider: .appleSpeech, modelID: model).validate()
+        }
+        let settings = TranscriptionSettings(provider: .appleSpeech, modelID: model,
+                                             languageMode: .specified, languageCode: "en-GB")
+        let input = try TranscriptionAudio(localURL: URL(fileURLWithPath: "/tmp/unused.wav"),
+                                           sourceStartMilliseconds: 0, durationMilliseconds: 1000)
+        var evidence = TranscriptionEvidence(settings: settings, audio: input)
+        evidence.outcome = .completed
+        evidence.segments = [.init(startSeconds: 2, endSeconds: 3, text: "Invalid", words: nil)]
+        #expect(throws: SubtitleSegmentationError.invalidSegment(0)) {
+            try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: 1000)
+        }
+        #expect(try ConfiguredMediaTranscriptionPipeline().recoverRecognition(evidence) == nil)
+    }
+
+    #if os(macOS)
+    @Test func unavailableAppleSpeechDoesNotDispatchToWhisperOrCloud() async throws {
+        let settings = TranscriptionSettings(provider: .appleSpeech, modelID: TranscriptionSettings.appleSpeechModelID,
+                                             languageMode: .specified, languageCode: "en-US")
+        let input = try TranscriptionAudio(localURL: URL(fileURLWithPath: "/tmp/unused.wav"),
+                                            sourceStartMilliseconds: 0, durationMilliseconds: 1000)
+        await #expect(throws: AppleSpeechError.self) {
+            try await ConfiguredMediaTranscriptionPipeline().transcribe(mediaID: UUID(), audio: input,
+                settings: settings, retrying: true, progress: { _ in })
+        }
+    }
+    #endif
+
     @Test func savedCloudRecognitionRealignsAfterRestartWithoutAnotherProviderRequest() async throws {
         let (directory, library, initial) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }

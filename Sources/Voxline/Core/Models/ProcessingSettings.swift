@@ -32,7 +32,7 @@ public struct MediaIdentity: Codable, Equatable, Sendable {
 }
 
 public struct TranscriptionSettings: Codable, Equatable, Sendable {
-    public enum Provider: String, Codable, Sendable { case whisperKit, openAICompatible }
+    public enum Provider: String, Codable, Sendable { case whisperKit, openAICompatible, appleSpeech }
     public enum LanguageMode: String, Codable, Sendable { case automatic, specified }
     public let provider: Provider
     public let modelID: String
@@ -49,11 +49,19 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
         self.cloud = cloud
     }
 
+    public static let appleSpeechModelID = "SpeechTranscriber"
     public static let whisperKitBaseline = TranscriptionSettings(
         provider: .whisperKit, modelID: "openai_whisper-large-v3-v20240930_626MB", languageMode: .automatic)
 
     public func validate() throws {
         switch provider {
+        case .appleSpeech:
+            guard cloud == nil, modelID == Self.appleSpeechModelID, languageMode == .specified,
+                  let languageCode, !languageCode.isEmpty,
+                  languageCode == languageCode.trimmingCharacters(in: .whitespacesAndNewlines) else {
+                throw DomainValidationError.invalidAppleSpeechSettings
+            }
+            return
         case .whisperKit:
             guard cloud == nil else { throw CloudTranscriptionError.invalidConfiguration }
         case .openAICompatible:
@@ -149,6 +157,7 @@ public enum DomainValidationError: Error, LocalizedError, Equatable {
     case invalidMediaIdentity
     case emptyModelID
     case invalidSourceLanguage
+    case invalidAppleSpeechSettings
     case invalidTranslationSettings
     case invalidTranslationBatchSize
     case emptyTranslationSystemPrompt
@@ -165,6 +174,7 @@ public enum DomainValidationError: Error, LocalizedError, Equatable {
         case .unsupportedVersion(let version): String(localized: "不支持项目格式版本 \(version)，请使用兼容版本的 Voxline。", bundle: voxlineLocalizationBundle)
         case .invalidMediaIdentity: String(localized: "媒体文件信息无效。", bundle: voxlineLocalizationBundle)
         case .emptyModelID: String(localized: "转写模型不能为空。", bundle: voxlineLocalizationBundle)
+        case .invalidAppleSpeechSettings: String(localized: "Apple 转写配置无效，请重新选择原文语言。", bundle: voxlineLocalizationBundle)
         case .invalidSourceLanguage: String(localized: "请选择自动识别或明确的原文语言。", bundle: voxlineLocalizationBundle)
         case .invalidTranslationBatchSize: String(localized: "每批字幕数量必须是正整数。", bundle: voxlineLocalizationBundle)
         case .emptyTranslationSystemPrompt: String(localized: "系统提示词不能为空。", bundle: voxlineLocalizationBundle)

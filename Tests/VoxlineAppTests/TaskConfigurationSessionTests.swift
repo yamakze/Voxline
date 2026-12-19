@@ -8,6 +8,30 @@ import VoxlineWorkflow
 
 @Suite("Task preparation commits", .serialized, .timeLimit(.minutes(1))) @MainActor
 struct TaskConfigurationSessionTests {
+    @Test func appleSpeechRequiresExplicitInstalledLanguageAndPreservesOtherEngineDefaults() async throws {
+        let task = ProcessingTask(items: [.init(title: "Audio", kind: .audio, source: .unassociated)])
+        let session = TaskConfigurationSession(task: task)
+        #expect(session.transcriptionProvider == .whisperKit)
+        session.transcriptionProvider = .appleSpeech
+        #expect(session.speechLanguage.isEmpty)
+        session.speechLanguage = "zh-CN"
+        #expect(session.preflightBlockReason != nil)
+        await #expect(throws: AppleSpeechError.self) {
+            try await session.commit(comparedTo: { task }) { _ in Issue.record("Missing assets") }
+        }
+        session.speechAssetsReady = true
+        let saved = try await session.commit(comparedTo: { task }) { _ in }
+        let reopened = TaskConfigurationSession(task: saved)
+        #expect(reopened.transcriptionProvider == .appleSpeech)
+        #expect(reopened.speechLanguage == "zh-CN")
+        #expect(!reopened.speechAssetsReady)
+        session.speechLanguage = "ja-JP"
+        #expect(!session.speechAssetsReady)
+        reopened.transcriptionProvider = .whisperKit
+        let switched = try await reopened.commit(comparedTo: { saved }) { _ in }
+        #expect(switched.parameters.transcription == .whisperKitBaseline)
+    }
+
     @Test func failedSaveRetainsParametersAndManualSubtitlesForRetry() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -9,6 +9,10 @@ import VoxlineTranslation
 final class TaskConfigurationSession {
     var draftTitle: String
     var transcriptionProvider: TranscriptionSettings.Provider
+    var speechLanguage: String {
+        didSet { if speechLanguage != oldValue { speechAssetsReady = false } }
+    }
+    var speechAssetsReady = false
     var selectedCloudServiceID: UUID?
     var modelID: String
     var languageMode: TranscriptionSettings.LanguageMode
@@ -58,8 +62,10 @@ final class TaskConfigurationSession {
         selectedCloudServiceID = value.parameters.transcription.cloud?.serviceID
         modelID = value.parameters.transcription.provider == .whisperKit
             ? value.parameters.transcription.modelID : TranscriptionSettings.whisperKitBaseline.modelID
-        languageMode = value.parameters.transcription.languageMode
-        languageCode = value.parameters.transcription.languageCode ?? "en"
+        let speech = value.parameters.transcription.provider == .appleSpeech
+        speechLanguage = speech ? value.parameters.transcription.languageCode ?? "" : ""
+        languageMode = speech ? .automatic : value.parameters.transcription.languageMode
+        languageCode = speech ? "en" : value.parameters.transcription.languageCode ?? "en"
         if case .appleTranslation(let source) = value.parameters.translation?.engine {
             translationEngine = .apple
             appleSourceLanguage = source
@@ -122,6 +128,9 @@ final class TaskConfigurationSession {
                 return String(localized: "媒体“\(candidate.url.lastPathComponent)”尚未选择音轨。", bundle: appLocalizationBundle)
             }
         }
+        if requiresSpeechRecognition && transcriptionProvider == .appleSpeech && !speechAssetsReady {
+            return AppleSpeechError.missingAssets.localizedDescription
+        }
         if requiresSpeechRecognition && transcriptionProvider == .openAICompatible, selectedCloudServiceID == nil || selectedCloudServiceID != originalTask.parameters.transcription.cloud?.serviceID {
             if cloudStore.isLoading || cloudStore.isSaving { return String(localized: "云端转写服务配置正在读取或保存。", bundle: appLocalizationBundle) }
             if let error = cloudStore.errorMessage { return error }
@@ -160,6 +169,10 @@ final class TaskConfigurationSession {
         let transcription: TranscriptionSettings
         if !requiresSpeechRecognition {
             transcription = originalTask.parameters.transcription
+        } else if transcriptionProvider == .appleSpeech {
+            guard !speechLanguage.isEmpty, speechAssetsReady else { throw AppleSpeechError.missingAssets }
+            transcription = TranscriptionSettings(provider: .appleSpeech, modelID: TranscriptionSettings.appleSpeechModelID,
+                                                  languageMode: .specified, languageCode: speechLanguage)
         } else if transcriptionProvider == .whisperKit {
             transcription = TranscriptionSettings(
                 provider: .whisperKit,
@@ -280,7 +293,9 @@ final class TaskConfigurationSession {
                                                 isManaged: source.isManaged, subtitle: source.subtitle)
                 candidates.append(candidate)
             }
-            let language = languageMode == .specified ? languageCode : nil
+            let language = transcriptionProvider == .appleSpeech
+                ? (speechLanguage.isEmpty ? nil : speechLanguage)
+                : (languageMode == .specified ? languageCode : nil)
             await withTaskGroup(of: (UUID, Result<(MediaInspection, SubtitleImportSelection?), Error>).self) { group in
                 var inFlight = 0
                 @MainActor func applyInspection(_ result: (UUID, Result<(MediaInspection, SubtitleImportSelection?), Error>)?) {

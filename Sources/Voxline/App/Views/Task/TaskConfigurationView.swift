@@ -14,6 +14,7 @@ public struct TaskConfigurationView: View {
     @State private var session: TaskConfigurationSession
     @Environment(\.dismiss) private var dismiss
 
+    @State private var speechLanguages: [String] = []
     @State private var showAdvancedTranslationOptions = false
     @State private var dropTask: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
@@ -105,6 +106,11 @@ public struct TaskConfigurationView: View {
                 .bold().disabled(saveDisabled)
             #endif
         }
+        #if os(iOS)
+        .task {
+            if #available(iOS 26, *) { speechLanguages = await AppleSpeechProvider.supportedLanguages }
+        }
+        #endif
         .sheet(isPresented: $showModelManager) {
             settingsSheet(title: L("模型管理"), onDone: { showModelManager = false }) { ModelManagementView() }
         }
@@ -358,25 +364,41 @@ public struct TaskConfigurationView: View {
                 } else {
                     Picker(L("转写方式"), selection: $session.transcriptionProvider) {
                         Text(L("本地 WhisperKit")).tag(TranscriptionSettings.Provider.whisperKit)
+                        if !speechLanguages.isEmpty || session.transcriptionProvider == .appleSpeech {
+                            Text(L("Apple 转写（本机）")).tag(TranscriptionSettings.Provider.appleSpeech)
+                                .disabled(speechLanguages.isEmpty)
+                        }
                         Text(L("云端 OpenAI 兼容")).tag(TranscriptionSettings.Provider.openAICompatible)
                     }
-                    if session.transcriptionProvider == .whisperKit {
-                        whisperKitParameters
-                    } else {
-                        cloudTranscriptionParameters
-                    }
-                    Picker(L("原文语言"), selection: $session.languageMode) {
-                        Text(L("自动识别")).tag(TranscriptionSettings.LanguageMode.automatic)
-                        Text(L("指定语言")).tag(TranscriptionSettings.LanguageMode.specified)
-                    }
-                    if session.languageMode == .specified {
-                        if session.transcriptionProvider == .whisperKit {
-                            LanguagePicker(title: L("语言"), selection: $session.languageCode, identifiers: WhisperKitLanguages.codes)
+                    if session.transcriptionProvider == .appleSpeech {
+                        #if os(iOS)
+                        if #available(iOS 26, *) {
+                            AppleSpeechSettings(session: session, languages: speechLanguages)
                         } else {
-                            let proto = session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
-                                ? session.originalTask.parameters.transcription.cloud?.protocolKind ?? .audioTranscriptions
-                                : session.selectedCloudServiceID.flatMap { id in cloudStore.services.first { $0.id == id }?.protocolKind } ?? .audioTranscriptions
-                            LanguagePicker(title: L("语言代码"), selection: $session.languageCode, identifiers: proto.languageIdentifiers)
+                            Text(AppleSpeechError.unavailable.localizedDescription)
+                        }
+                        #else
+                        Text(AppleSpeechError.unavailable.localizedDescription)
+                        #endif
+                    } else {
+                        if session.transcriptionProvider == .whisperKit {
+                            whisperKitParameters
+                        } else {
+                            cloudTranscriptionParameters
+                        }
+                        Picker(L("原文语言"), selection: $session.languageMode) {
+                            Text(L("自动识别")).tag(TranscriptionSettings.LanguageMode.automatic)
+                            Text(L("指定语言")).tag(TranscriptionSettings.LanguageMode.specified)
+                        }
+                        if session.languageMode == .specified {
+                            if session.transcriptionProvider == .whisperKit {
+                                LanguagePicker(title: L("语言"), selection: $session.languageCode, identifiers: WhisperKitLanguages.codes)
+                            } else {
+                                let proto = session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
+                                    ? session.originalTask.parameters.transcription.cloud?.protocolKind ?? .audioTranscriptions
+                                    : session.selectedCloudServiceID.flatMap { id in cloudStore.services.first { $0.id == id }?.protocolKind } ?? .audioTranscriptions
+                                LanguagePicker(title: L("语言代码"), selection: $session.languageCode, identifiers: proto.languageIdentifiers)
+                            }
                         }
                     }
                 }

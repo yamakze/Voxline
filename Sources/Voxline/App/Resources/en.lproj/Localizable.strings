@@ -720,3 +720,6 @@
 "安装解析器？" = "Install Resolver?";
 "安装" = "Install";
 "将用 %@ 替换 %@。新脚本不会继承旧配置或凭据。" = "Replace %2$@ with %1$@? The new script will not inherit settings or credentials.";
+"Apple 转写（本机）" = "Apple Speech (On Device)";
+"请选择原文语言" = "Choose a source language";
+"语言资源" = "Language assets";
