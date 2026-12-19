@@ -20,7 +20,7 @@ struct AppleSpeechSettings: View {
             }
         }
         .disabled(download)
-        LabeledContent(L("语言资源")) {
+        LabeledContent(L("语言包")) {
             if session.speechLanguageUnavailable || status == .unsupported {
                 Text(AppleSpeechError.unavailable.localizedDescription)
             } else if session.speechLanguage.isEmpty {

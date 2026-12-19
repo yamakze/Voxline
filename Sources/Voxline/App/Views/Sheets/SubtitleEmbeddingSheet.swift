@@ -95,7 +95,7 @@ public struct SubtitleEmbeddingSheet: View {
                     Label(L("已导出：\(exportedURL.lastPathComponent)"), systemImage: "checkmark.circle.fill")
                         .font(.callout).foregroundStyle(.green)
                     Spacer()
-                    Button(L("在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([exportedURL]) }.controlSize(.small)
+                    Button(L("在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([exportedURL]) }.controlSize(.small)
                 }
             }
         }

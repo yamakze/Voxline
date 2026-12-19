@@ -362,9 +362,9 @@ public struct TaskConfigurationView: View {
                         .font(.subheadline).foregroundStyle(.green, .secondary).padding(.vertical, 4)
                 } else {
                     Picker(L("转写方式"), selection: $session.transcriptionProvider) {
-                        Text(L("本地 WhisperKit")).tag(TranscriptionSettings.Provider.whisperKit)
+                        Text(L("WhisperKit 本机转写")).tag(TranscriptionSettings.Provider.whisperKit)
                         if !session.speechLanguages.isEmpty || session.transcriptionProvider == .appleSpeech {
-                            Text(L("Apple 转写（本机）")).tag(TranscriptionSettings.Provider.appleSpeech)
+                            Text(L("Apple 本机转写")).tag(TranscriptionSettings.Provider.appleSpeech)
                                 .disabled(session.speechLanguages.isEmpty)
                         }
                         Text(L("云端 OpenAI 兼容")).tag(TranscriptionSettings.Provider.openAICompatible)
@@ -403,7 +403,7 @@ public struct TaskConfigurationView: View {
                 if session.translates {
                     Picker(L("翻译服务"), selection: $session.translationEngine) {
                         Text(L("OpenAI 接口")).tag(TaskConfigurationSession.TranslationEngineChoice.api)
-                        Text(L("Apple Translation (本机)")).tag(TaskConfigurationSession.TranslationEngineChoice.apple)
+                        Text(L("Apple 本机翻译")).tag(TaskConfigurationSession.TranslationEngineChoice.apple)
                     }
                     if session.translationEngine == .apple {
                         AppleTranslationLanguageSettings(source: $session.appleSourceLanguage, target: $session.targetLanguage, batchSize: $session.appleBatchSize)
@@ -453,7 +453,7 @@ public struct TaskConfigurationView: View {
             HStack {
                 Text(L("尚未配置云端转写服务")).font(.caption).foregroundStyle(.orange)
                 Spacer()
-                Button(L("去配置…")) { showCloudTranscriptionSettings = true }.buttonStyle(.bordered).controlSize(.small)
+                Button(L("设置服务…")) { showCloudTranscriptionSettings = true }.buttonStyle(.bordered).controlSize(.small)
             }
         } else {
             Picker(L("转写服务"), selection: $session.selectedCloudServiceID) {
@@ -483,7 +483,7 @@ public struct TaskConfigurationView: View {
             HStack {
                 Text(L("尚未配置翻译服务")).font(.caption).foregroundStyle(.orange)
                 Spacer()
-                Button(L("去配置…")) { showTranslationSettings = true }.buttonStyle(.bordered).controlSize(.small)
+                Button(L("设置服务…")) { showTranslationSettings = true }.buttonStyle(.bordered).controlSize(.small)
             }
         } else {
             Picker(L("服务提供商"), selection: $session.selectedServiceID) {

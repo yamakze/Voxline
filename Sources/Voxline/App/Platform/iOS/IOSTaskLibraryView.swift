@@ -54,7 +54,7 @@ struct IOSTaskLibraryView: View {
                 case .failure(let error): library.errorMessage = error.localizedDescription
                 }
             }
-            .errorAlert(L("读取失败"), message: Binding(get: { library.errorMessage }, set: { library.errorMessage = $0 }))
+            .errorAlert(L("任务操作失败"), message: Binding(get: { library.errorMessage }, set: { library.errorMessage = $0 }))
             .task { await library.load() }
             .onDisappear { fileOperation?.cancel() }
             .onOpenURL { importTask($0) }
@@ -71,13 +71,13 @@ struct IOSTaskLibraryView: View {
                 }
                 Button(L("取消"), role: .cancel) { deletingTask = nil }
             } message: { Text(L("将删除设备上的任务及其字幕，源媒体文件不受影响。")) }
-            .alert(L("覆盖同名任务？"), isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } })) {
+            .alert(L("替换现有任务？"), isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } })) {
                 Button(L("取消"), role: .cancel) { replacement = nil }
-                Button(L("覆盖"), role: .destructive) {
+                Button(L("替换"), role: .destructive) {
                     do { if let replacement { try library.save(replacement) }; replacement = nil }
                     catch { library.errorMessage = error.localizedDescription }
                 }
-            } message: { Text(L("已存在同 ID 任务，覆盖将替换已有校对成果。")) }
+            } message: { Text(L("导入的版本将覆盖此任务中已有的字幕和校对修改。")) }
         }
     }
 
@@ -322,7 +322,7 @@ private struct IOSTaskDetailView: View {
             .sheet(isPresented: $showConflictSheet) {
                 TaskConflictResolutionSheet(taskID: taskID, draftTask: task) { syncSettings.refresh() }
             }
-            .errorAlert(L("操作异常"), message: $errorMessage)
+            .errorAlert(L("无法处理“\(task.title)”"), message: $errorMessage)
             .onDisappear { fileOperation?.cancel() }
         } else {
             ContentUnavailableView(L("任务不存在"), systemImage: "tray")

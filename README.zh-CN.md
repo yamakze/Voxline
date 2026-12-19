@@ -41,7 +41,7 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
 
 - 📂 **批量媒体流水线** — 多选导入本地音视频文件（MP4、MOV、M4V、M4A、MP3、WAV），自动解析封装格式、时长、体积及多音轨信息。
 - 🎙️ **WhisperKit 本地转写** — 原生集成 WhisperKit 引擎与 Core ML 硬件加速，支持 Tiny、Base、Small、Large v3 与 Turbo 全系列模型
-- **Apple 本机转写** — 支持此功能的 macOS 26+ 和 iOS 26+ 设备可在任务参数中选择原文语言并按需下载语言资源。默认引擎仍为 WhisperKit。
+- 🎧 **Apple 本地转写** — 使用系统自带的语音识别，按需下载语言包（macOS 26+、iOS 26+，需设备支持）。
 - ☁️ **云端音频转写** — 提供云端转写补充，支持 OpenAI Audio Transcriptions、Google Gemini 与阿里云百炼 Qwen 音频协议。
 - 📄 **已有字幕导入** — 导入 SRT、VTT 原文与译文；添加 MP4、MOV、M4V 视频时自动读取文本字幕轨。译文支持按时间匹配与预览，未匹配内容可保留并稍后分配。
 - 🌐 **双引擎翻译** —

@@ -57,7 +57,7 @@ public struct TranslationServicesSettingsView: View {
             ServiceEditorModal(service: service, store: store) { try await store.addOrUpdate($0, apiKey: $1) }
         }
         .confirmationDialog(L("删除翻译服务？"), isPresented: Binding(get: { deletingService != nil }, set: { if !$0 { deletingService = nil } }), titleVisibility: .visible) {
-            Button(L("删除服务与本地密钥"), role: .destructive) {
+            Button(L("删除服务"), role: .destructive) {
                 guard let service = deletingService else { return }
                 Task {
                     do { try await store.remove(id: service.id); deletingService = nil }
@@ -66,7 +66,7 @@ public struct TranslationServicesSettingsView: View {
             }
             Button(L("取消"), role: .cancel) { deletingService = nil }
         } message: { Text(L("将从本设备删除该服务配置及钥匙串密钥。")) }
-        .errorAlert(L("服务配置未修改"), message: $errorMessage)
+        .errorAlert(L("无法更新翻译服务"), message: $errorMessage)
     }
 }
 

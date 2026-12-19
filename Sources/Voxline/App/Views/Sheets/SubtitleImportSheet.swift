@@ -101,7 +101,7 @@ public struct SubtitleImportSheet: View {
                     }, onDismiss: { selectingAssignment = nil })
                 }
             }
-            .errorAlert(L("导入遇到问题"), message: combinedErrorBinding)
+            .errorAlert(L("无法导入字幕"), message: combinedErrorBinding)
         }
         #if os(macOS)
         .frame(minWidth: 580, idealWidth: 640, minHeight: 460, idealHeight: 560)

@@ -46,7 +46,7 @@ public struct CloudTranscriptionServicesSettingsView: View {
         .sheet(isPresented: $isAddingService) { CloudTranscriptionServiceEditorModal(service: nil, store: store) }
         .sheet(item: $editingService) { CloudTranscriptionServiceEditorModal(service: $0, store: store) }
         .confirmationDialog(L("删除转写服务？"), isPresented: Binding(get: { deletingService != nil }, set: { if !$0 { deletingService = nil } }), titleVisibility: .visible) {
-            Button(L("删除服务与本地密钥"), role: .destructive) {
+            Button(L("删除服务"), role: .destructive) {
                 guard let service = deletingService else { return }
                 Task {
                     do { try await store.remove(id: service.id); deletingService = nil }
@@ -55,7 +55,7 @@ public struct CloudTranscriptionServicesSettingsView: View {
             }
             Button(L("取消"), role: .cancel) { deletingService = nil }
         } message: { Text(L("将从本设备删除该服务配置及钥匙串密钥。")) }
-        .errorAlert(L("服务操作失败"), message: $errorMessage)
+        .errorAlert(L("无法删除转写服务"), message: $errorMessage)
     }
 }
 

@@ -66,9 +66,9 @@ public struct ModelManagementView: View {
         }
         #if os(iOS)
         .navigationTitle(L("模型管理"))
-        .confirmationDialog(L("删除模型文件"), isPresented: deleteDialogBinding, presenting: modelPendingDeletion, actions: deleteActions, message: deleteMessage)
+        .confirmationDialog(L("删除模型文件？"), isPresented: deleteDialogBinding, presenting: modelPendingDeletion, actions: deleteActions, message: deleteMessage)
         #else
-        .alert(L("删除模型文件"), isPresented: deleteDialogBinding, presenting: modelPendingDeletion, actions: deleteActions, message: deleteMessage)
+        .alert(L("删除模型文件？"), isPresented: deleteDialogBinding, presenting: modelPendingDeletion, actions: deleteActions, message: deleteMessage)
         #endif
         .task { await modelManager.refreshAll() }
     }
@@ -79,7 +79,7 @@ public struct ModelManagementView: View {
 
     @ViewBuilder
     private func deleteActions(target: WhisperModelDescriptor) -> some View {
-        Button(L("删除模型文件"), role: .destructive) {
+        Button(L("删除"), role: .destructive) {
             let id = target.id
             Task { await modelManager.delete(modelID: id) }
         }
@@ -88,7 +88,7 @@ public struct ModelManagementView: View {
 
     private func deleteMessage(target: WhisperModelDescriptor) -> some View {
         let mb = Double(modelManager.diskUsage[target.id] ?? 0) / 1_000_000.0
-        return Text(String(format: L("确定要删除 %@ 吗？将释放约 %.0f MB 磁盘空间，后续使用需重新下载。"), locale: .current, target.name, mb))
+        return Text(String(format: L("删除“%@”可释放约 %.0f MB 空间。再次使用此模型时需要重新下载。"), locale: .current, target.name, mb))
     }
 }
 

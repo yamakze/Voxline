@@ -63,7 +63,7 @@ struct ChangeCloudTranscriptionServiceSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button(L("取消")) { dismiss() }.disabled(isSaving) }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button(L("确认更换"), action: applyChange)
+                    Button(L("更换转写服务"), action: applyChange)
                         .buttonStyle(.borderedProminent).disabled(isSaving || isTaskRunning || selectedServiceID == nil)
                 }
             }

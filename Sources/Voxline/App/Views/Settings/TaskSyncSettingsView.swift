@@ -54,13 +54,13 @@ public struct TaskSyncSettingsView: View {
                 migrationConfirmationSheet(folder: folder, summary: summary)
             }
         }
-        .confirmationDialog(L("关闭 iCloud 文件夹同步？"), isPresented: $showDisableConfirmation, titleVisibility: .visible) {
-            Button(L("保存本地成果并关闭"), role: .destructive) { runAction { try await settings.disableAsync() } }
+        .confirmationDialog(L("关闭 iCloud 同步？"), isPresented: $showDisableConfirmation, titleVisibility: .visible) {
+            Button(L("关闭 iCloud 同步"), role: .destructive) { runAction { try await settings.disableAsync() } }
             Button(L("取消"), role: .cancel) {}
         } message: {
             Text(L("关闭后任务将仅保存在本机，云端现有文件不会被删除。"))
         }
-        .errorAlert(L("操作失败"), message: $localError)
+        .errorAlert(L("任务同步失败"), message: $localError)
     }
 
     #if os(macOS)
@@ -99,7 +99,7 @@ public struct TaskSyncSettingsView: View {
                             Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         Spacer()
-                        Button(L("重试 / 刷新")) { runAction { try await settings.retryPublicationAsync() } }
+                        Button(L("重试同步")) { runAction { try await settings.retryPublicationAsync() } }
                             .buttonStyle(.bordered).controlSize(.small)
                     }
                     .padding(14).background(Color.red.opacity(0.08), in: .rect(cornerRadius: 12))
@@ -255,7 +255,7 @@ public struct TaskSyncSettingsView: View {
             if let error = settings.errorMessage {
                 Section(L("同步异常")) {
                     Text(error).font(.subheadline).textSelection(.enabled)
-                    Button(L("重试 / 刷新"), systemImage: "arrow.clockwise") { runAction { try await settings.retryPublicationAsync() } }
+                    Button(L("重试同步"), systemImage: "arrow.clockwise") { runAction { try await settings.retryPublicationAsync() } }
                         .disabled(settings.isChanging || isProcessing)
                 }
             }

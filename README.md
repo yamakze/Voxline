@@ -41,7 +41,7 @@ It supports a complete end-to-end on-device processing workflow: local media imp
 
 - 📂 **Batch Media Pipeline** — Multi-file local media queue (MP4, MOV, M4V, M4A, MP3, WAV); automatically inspects container formats, durations, file sizes, and audio tracks.
 - 🎙️ **On-Device WhisperKit Transcription** — Native integration of WhisperKit with Core ML hardware acceleration, supporting Tiny, Base, Small, Large v3, and Turbo models.
-- **Apple Speech** — On supported Macs and iOS devices running macOS 26 or iOS 26 or later, select a source language and download its on-device speech model in task settings. WhisperKit remains the default.
+- 🎧 **On-Device Apple Speech Transcription** — Built-in speech recognition with on-demand language packs (macOS 26+ and iOS 26+, on supported devices).
 - ☁️ **Cloud Audio Transcription** — Cloud transcription fallback supporting OpenAI Audio Transcriptions, Google Gemini, and Alibaba Cloud DashScope / Qwen audio protocols.
 - 📄 **Existing Subtitle Import** — Import SRT and VTT source subtitles and translations; MP4, MOV and M4V text subtitle tracks are imported automatically. Preview time-based translation matching and assign unmatched entries later.
 - 🌐 **Dual Translation Engines** —

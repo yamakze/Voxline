@@ -116,7 +116,7 @@ struct SubtitleBurnInSheet: View {
             if session.isExporting { ProgressView(value: session.progress) }
             if let exportedURL = session.exportedURL {
                 Label(L("已导出：\(exportedURL.lastPathComponent)"), systemImage: "checkmark.circle.fill")
-                Button(L("在 Finder 中显示")) { NSWorkspace.shared.activateFileViewerSelecting([exportedURL]) }
+                Button(L("在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([exportedURL]) }
             }
         }
         .padding(20)

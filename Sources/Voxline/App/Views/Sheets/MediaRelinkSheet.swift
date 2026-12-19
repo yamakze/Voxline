@@ -68,7 +68,7 @@ public struct MediaRelinkSheet: View {
             #if os(macOS)
             Button(L("取消")) { dismiss() }.keyboardShortcut(.cancelAction)
             #endif
-            Button(L(initialURL == nil ? "确认关联" : "关联"), action: commitAssociation)
+            Button(L(initialURL == nil ? "重新关联" : "关联"), action: commitAssociation)
                 .buttonStyle(.borderedProminent)
                 .disabled(inspection == nil || selectedAudioTrackID == nil || isCommitting || isInspecting)
                 .keyboardShortcut(.defaultAction)

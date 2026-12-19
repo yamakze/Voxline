@@ -60,7 +60,7 @@ public struct MediaDetailProofreadingView: View {
             if let id { scrollTarget = id } else { workspaceFocused = true }
         }
         .toolbar { toolbarItems }
-        .errorAlert(L("无法完成操作"), message: $session.errorMessage)
+        .errorAlert(L("无法更新“\(item.title)”的字幕"), message: $session.errorMessage)
         .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
             await playbackController.loadMedia(for: item)
         }
@@ -95,7 +95,7 @@ public struct MediaDetailProofreadingView: View {
         .subtitleStructureSheets(state: structureState, item: item, session: session, onCommit: onCommit)
         .confirmationDialog(L("重新翻译全部字幕？"), isPresented: Binding(get: { session.retranslatingCues != nil }, set: { if !$0 { session.retranslatingCues = nil } }), titleVisibility: .visible) {
             if let selected = session.retranslatingCues {
-                Button(L("重新翻译")) {
+                Button(L("重译")) {
                     do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: selected.map(\.id)) }
                     catch { session.errorMessage = error.localizedDescription }
                 }

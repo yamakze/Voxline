@@ -152,7 +152,7 @@ struct IOSMediaDetailView: View {
             }
             .confirmationDialog(L("重新翻译所选字幕？"), isPresented: Binding(get: { session.retranslatingCues != nil }, set: { if !$0 { session.retranslatingCues = nil } }), titleVisibility: .visible) {
                 if let selected = session.retranslatingCues {
-                    Button(L("重新翻译")) {
+                    Button(L("重译")) {
                         do {
                             try library.queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: selected.map(\.id))
                             session.isSelecting = false; session.selectedCueIDs.removeAll()
@@ -164,7 +164,7 @@ struct IOSMediaDetailView: View {
             .subtitleImportSheets(state: importState, item: item, taskID: taskID, library: library.storage, session: session) {
                 try library.storage.updateItem($0, taskID: taskID, comparedTo: $1)
             }
-            .errorAlert(L("操作异常"), message: $session.errorMessage)
+            .errorAlert(L("无法更新“\(item.title)”的字幕"), message: $session.errorMessage)
             .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
                 await playback.loadMedia(for: item)
             }

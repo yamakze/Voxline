@@ -160,7 +160,7 @@ struct ProofreadingCueRow: View {
         if let nextCue { Button(L("与下一句合并…"), systemImage: "arrow.triangle.merge") { onMerge([cue, nextCue]) }.disabled(actionsDisabled) }
         if canRetranslate {
             Divider()
-            Button(L("重新翻译"), systemImage: "arrow.triangle.2.circlepath") { onRetranslate(cue) }.disabled(actionsDisabled)
+            Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { onRetranslate(cue) }.disabled(actionsDisabled)
         }
         Divider()
         Button(L("复制原文"), systemImage: "doc.on.doc") { copyText(cue.sourceText) }

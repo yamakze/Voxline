@@ -58,7 +58,7 @@ public struct MainWindowView: View {
                 try library.save(prepared)
             }
         }
-        .errorAlert(L("任务未保存或无法打开"), message: $errorMessage)
+        .errorAlert(L("任务操作失败"), message: $errorMessage)
         .onDisappear {
             for url in openedScopedURLs { url.stopAccessingSecurityScopedResource() }
             openedScopedURLs.removeAll()

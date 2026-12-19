@@ -10,13 +10,13 @@
 "已取消，可重新下载" = "Canceled · Download again";
 "已安装 %.1f MB" = "Installed %.1f MB";
 "当前处理尚未结束。" = "Processing is still in progress.";
-"推理未覆盖完整输入音频。" = "Inference did not cover the full audio input.";
+"推理未覆盖完整输入音频。" = "Part of the audio wasn’t transcribed.";
 "推理窗口回退、缺失或越过音频范围。" = "An inference window moved backward, is missing, or extends beyond the audio.";
 "操作失败：%@" = "Operation failed: %1$@";
 "未下载" = "Not downloaded";
 "权重" = "Weights";
-"模型尚未完整安装，请先下载。" = "The model has not been fully installed yet. Please download it first.";
-"模型文件缺失或不完整：%@" = "The model file is missing or incomplete: %1$@";
+"模型尚未完整安装，请先下载。" = "The model installation is incomplete. Download the model again.";
+"模型文件缺失或不完整：%@" = "Missing or incomplete model file: %1$@";
 "没有完整的本地识别结果可恢复。" = "No complete local recognition result is available for recovery.";
 "识别段平均置信度无效。" = "The recognized segment has invalid average confidence.";
 "识别段静音概率无效。" = "The recognized segment has an invalid silence probability.";

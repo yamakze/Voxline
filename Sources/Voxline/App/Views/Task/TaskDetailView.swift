@@ -68,7 +68,7 @@ public struct TaskDetailView: View {
         .sheet(isPresented: $showConflictSheet) {
             TaskConflictResolutionSheet(taskID: task.id, draftTask: task) { syncSettings.refresh() }
         }
-        .errorAlert(L("处理未开始或操作失败"), message: $errorMessage)
+        .errorAlert(L("无法处理“\(task.title)”"), message: $errorMessage)
     }
 }
 
