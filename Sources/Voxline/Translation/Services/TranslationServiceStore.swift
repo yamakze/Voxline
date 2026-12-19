@@ -1,5 +1,4 @@
 import Foundation
-import Observation
 import VoxlineCore
 
 /// Persisted service metadata. Credentials are exclusively stored in Keychain.
@@ -39,131 +38,34 @@ public enum TranslationServiceError: Error, LocalizedError, Equatable {
     }
 }
 
-@Observable
 @MainActor
-public final class TranslationServiceStore {
+public final class TranslationServiceStore: ServiceStore<TranslationServiceConfig> {
     public static let shared = TranslationServiceStore()
-    public private(set) var services: [TranslationServiceConfig] = []
-    public private(set) var credentialPresence: [UUID: Bool] = [:]
-    public private(set) var isLoading = false
-    public private(set) var isSaving = false
-    public private(set) var errorMessage: String?
-    public private(set) var testingServiceID: UUID?
-    public private(set) var testResult: [UUID: Result<String, any Error>] = [:]
-    private let storageURL: URL
-    @ObservationIgnored private var credentialRevision = UUID()
-    private let vault: any TranslationCredentialVault
-    private let client: OpenAICompatibleTranslationClient
-    private var initialLoad: Task<Void, Never>?
+    private var isTesting = false
 
-    init(storageURL: URL? = nil, vault: any TranslationCredentialVault = KeychainTranslationCredentialVault(),
-         client: OpenAICompatibleTranslationClient = .init(), autoLoad: Bool = true) {
-        self.storageURL = storageURL ?? URL.applicationSupportDirectory.appendingPathComponent("Voxline/TranslationServices.json")
-        self.vault = vault
-        self.client = client
-        if autoLoad { initialLoad = Task { await self.load() } }
-    }
-
-    public func load() async {
-        guard !isSaving, !isLoading else { errorMessage = TranslationServiceError.busy.localizedDescription; return }
-        credentialRevision = UUID()
-        isLoading = true
-        errorMessage = nil
-        defer { isLoading = false }
-        do {
-            let loaded: (services: [TranslationServiceConfig], presence: [UUID: Bool]) =
-                try await ServiceConfigurationStorage.load(from: storageURL, vault: vault) { try $0.validate() }
-            services = loaded.services
-            credentialPresence = loaded.presence
-            errorMessage = nil
-        } catch { errorMessage = String(localized: "服务配置读取失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle) }
-    }
-
-    public func addOrUpdate(_ service: TranslationServiceConfig, apiKey: String) async throws {
-        guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
-        try service.validate()
-        credentialRevision = UUID()
-        isSaving = true
-        defer { isSaving = false }
-        var updated = services
-        if let index = updated.firstIndex(where: { $0.id == service.id }) { updated[index] = service }
-        else { updated.append(service) }
-        let hasCredential: Bool
-        do {
-            hasCredential = try await ServiceConfigurationStorage.save(updated, serviceID: service.id, apiKey: apiKey, to: storageURL, vault: vault)
-        } catch {
-            if case .rollbackFailed = error as? TranslationServiceError {
-                errorMessage = error.localizedDescription
-            }
-            throw error
-        }
-        services = updated
-        errorMessage = nil
-        credentialPresence[service.id] = hasCredential
-        testResult[service.id] = nil
-    }
-
-    public func remove(id: UUID) async throws {
-        guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
-        guard services.contains(where: { $0.id == id }) else { throw TranslationServiceError.unknownService }
-        credentialRevision = UUID()
-        isSaving = true
-        defer { isSaving = false }
-        let updated = services.filter { $0.id != id }
-        do {
-            try await ServiceConfigurationStorage.remove(id: id, remaining: updated, from: storageURL, vault: vault)
-        } catch {
-            if case .rollbackFailed = error as? TranslationServiceError {
-                errorMessage = error.localizedDescription
-            }
-            throw error
-        }
-        services = updated
-        credentialPresence[id] = nil
-        testResult[id] = nil
+    init(storageURL: URL? = nil, vault: any TranslationCredentialVault = KeychainTranslationCredentialVault(), autoLoad: Bool = true) {
+        super.init(storageURL: storageURL ?? URL.applicationSupportDirectory.appendingPathComponent("Voxline/TranslationServices.json"),
+                   vault: vault, autoLoad: autoLoad, unknownService: TranslationServiceError.unknownService,
+                   validate: { try $0.validate() },
+                   loadError: { String(localized: "服务配置读取失败：\($0.localizedDescription)", bundle: voxlineLocalizationBundle) })
     }
 
     public func apiKey(for settings: TranslationSettings) async throws -> String {
         guard let api = settings.api else { throw DomainValidationError.invalidTranslationSettings }
-        await initialLoad?.value
-        guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
-        guard errorMessage == nil else { throw TranslationServiceError.configurationUnavailable }
-        guard let id = api.serviceID, let service = services.first(where: { $0.id == id }) else { throw TranslationServiceError.unknownService }
-        guard service.baseURL == api.baseURL else { throw TranslationServiceError.changedEndpoint }
-        let revision = credentialRevision
-        let key = try await CloudRequestScope.read(vault, serviceID: id, revision: revision)
-        guard revision == credentialRevision else { throw TranslationServiceError.busy }
-        guard !isLoading, !isSaving else { throw TranslationServiceError.busy }
-        guard errorMessage == nil else { throw TranslationServiceError.configurationUnavailable }
-        guard let current = services.first(where: { $0.id == id }) else { throw TranslationServiceError.unknownService }
-        guard current.baseURL == api.baseURL else { throw TranslationServiceError.changedEndpoint }
-        credentialPresence[id] = key != nil
-        // Empty credentials explicitly use no Authorization header; authentication failures remain visible.
-        return key ?? ""
+        return try await credential(for: api.serviceID) { service in
+            guard service.baseURL == api.baseURL else { throw TranslationServiceError.changedEndpoint }
+        }
     }
 
-    public func editingAPIKey(serviceID: UUID) async throws -> String {
-        guard let service = services.first(where: { $0.id == serviceID }) else { throw TranslationServiceError.unknownService }
-        let settings = try TranslationSettings(baseURL: service.baseURL, modelID: service.modelID, targetLanguage: "zh", serviceID: serviceID, batchSize: service.batchSize, systemPrompt: service.systemPrompt)
-        return try await apiKey(for: settings)
-    }
-
-    public func testConnection(service: TranslationServiceConfig, apiKey: String? = nil) async throws -> String {
-        guard testingServiceID == nil else { throw TranslationServiceError.busy }
-        try service.validate()
-        testingServiceID = service.id
-        defer { testingServiceID = nil }
-        do {
-            let settings = try TranslationSettings(baseURL: service.baseURL, modelID: service.modelID, targetLanguage: "zh-Hans", serviceID: service.id, batchSize: service.batchSize, systemPrompt: service.systemPrompt)
-            let key: String
-            if let apiKey { key = apiKey }
-            else { key = try await self.apiKey(for: settings) }
-            let cue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 1000, sourceText: "Connection check.")
-            let input = try SubtitleTranslationRequest(inputs: [.init(cue)], cues: [cue])
-            _ = try await client.translate(settings: settings, apiKey: key, request: input)
-            let result = String(localized: "模型 \(service.modelID) 的聊天接口可用", bundle: voxlineLocalizationBundle)
-            testResult[service.id] = .success(result)
-            return result
-        } catch { testResult[service.id] = .failure(error); throw error }
+    public func testConnection(service: TranslationServiceConfig, apiKey: String) async throws -> String {
+        guard !isTesting else { throw TranslationServiceError.busy }
+        isTesting = true
+        defer { isTesting = false }
+        let settings = try TranslationSettings(baseURL: service.baseURL, modelID: service.modelID, targetLanguage: "zh-Hans",
+                                               serviceID: service.id, batchSize: service.batchSize, systemPrompt: service.systemPrompt)
+        let cue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 1000, sourceText: "Connection check.")
+        let input = try SubtitleTranslationRequest(inputs: [.init(cue)], cues: [cue])
+        _ = try await OpenAICompatibleTranslationClient().translate(settings: settings, apiKey: apiKey, request: input)
+        return String(localized: "模型 \(service.modelID) 的聊天接口可用", bundle: voxlineLocalizationBundle)
     }
 }
