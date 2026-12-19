@@ -1,4 +1,6 @@
+import AVFoundation
 import Foundation
+import Speech
 import VoxlineCore
 
 public enum AppleSpeechError: LocalizedError {
@@ -28,11 +30,7 @@ extension TranscriptionEvidence {
     }
 }
 
-#if os(iOS)
-import AVFoundation
-import Speech
-
-@available(iOS 26, *)
+@available(macOS 26, iOS 26, *)
 public struct AppleSpeechProvider: TranscriptionProvider {
     private let settings: TranscriptionSettings
     private let progress: @Sendable (TranscriptionProgress) -> Void
@@ -97,4 +95,3 @@ public struct AppleSpeechProvider: TranscriptionProvider {
         }
     }
 }
-#endif

@@ -15,7 +15,9 @@ struct TaskConfigurationSessionTests {
         session.transcriptionProvider = .appleSpeech
         #expect(session.speechLanguage.isEmpty)
         session.speechLanguage = "zh-CN"
-        #expect(session.preflightBlockReason != nil)
+        #expect(session.preflightBlockReason == AppleSpeechError.unavailable.localizedDescription)
+        session.speechLanguages = ["zh-CN"]
+        #expect(session.preflightBlockReason == AppleSpeechError.missingAssets.localizedDescription)
         await #expect(throws: AppleSpeechError.self) {
             try await session.commit(comparedTo: { task }) { _ in Issue.record("Missing assets") }
         }

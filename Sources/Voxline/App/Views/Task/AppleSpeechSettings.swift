@@ -1,12 +1,10 @@
-#if os(iOS)
 import Speech
 import SwiftUI
 import VoxlineMedia
 
-@available(iOS 26, *)
+@available(macOS 26, iOS 26, *)
 struct AppleSpeechSettings: View {
     @Bindable var session: TaskConfigurationSession
-    let languages: [String]
     @State private var status: AssetInventory.Status?
     @State private var failure: String?
     @State private var download = false
@@ -14,17 +12,16 @@ struct AppleSpeechSettings: View {
     var body: some View {
         Picker(L("原文语言"), selection: $session.speechLanguage) {
             Text(L("请选择原文语言")).tag("")
-            if !session.speechLanguage.isEmpty && !languages.contains(session.speechLanguage) {
+            if !session.speechLanguage.isEmpty && !session.speechLanguages.contains(session.speechLanguage) {
                 Text(session.speechLanguage).tag(session.speechLanguage)
             }
-            ForEach(languages.sorted { LanguagePicker.name($0).localizedStandardCompare(LanguagePicker.name($1)) == .orderedAscending }, id: \.self) {
+            ForEach(session.speechLanguages.sorted { LanguagePicker.name($0).localizedStandardCompare(LanguagePicker.name($1)) == .orderedAscending }, id: \.self) {
                 Text(LanguagePicker.name($0)).tag($0)
             }
         }
         .disabled(download)
         LabeledContent(L("语言资源")) {
-            if languages.isEmpty || status == .unsupported ||
-                (!session.speechLanguage.isEmpty && !languages.contains(session.speechLanguage)) {
+            if session.speechLanguageUnavailable || status == .unsupported {
                 Text(AppleSpeechError.unavailable.localizedDescription)
             } else if session.speechLanguage.isEmpty {
                 Text(L("请选择原文语言"))
@@ -79,4 +76,3 @@ struct AppleSpeechSettings: View {
         }
     }
 }
-#endif

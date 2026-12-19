@@ -97,12 +97,8 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
         let provider: any TranscriptionProvider
         switch settings.provider {
         case .appleSpeech:
-            #if os(iOS)
-            if #available(iOS 26, *) {
-                return try await AppleSpeechProvider(settings: settings, progress: progress).transcribe(audio: audio)
-            }
-            #endif
-            throw AppleSpeechError.unavailable
+            guard #available(macOS 26, iOS 26, *) else { throw AppleSpeechError.unavailable }
+            provider = try AppleSpeechProvider(settings: settings, progress: progress)
         case .openAICompatible:
             let key = try await CloudTranscriptionServiceStore.shared.apiKey(for: settings)
             if settings.cloud?.protocolKind.usesSpeechChunks == true {

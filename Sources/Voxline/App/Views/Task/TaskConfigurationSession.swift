@@ -9,8 +9,12 @@ import VoxlineTranslation
 final class TaskConfigurationSession {
     var draftTitle: String
     var transcriptionProvider: TranscriptionSettings.Provider
+    var speechLanguages: [String] = []
     var speechLanguage: String {
         didSet { if speechLanguage != oldValue { speechAssetsReady = false } }
+    }
+    var speechLanguageUnavailable: Bool {
+        speechLanguages.isEmpty || (!speechLanguage.isEmpty && !speechLanguages.contains(speechLanguage))
     }
     var speechAssetsReady = false
     var selectedCloudServiceID: UUID?
@@ -129,6 +133,10 @@ final class TaskConfigurationSession {
             }
         }
         if requiresSpeechRecognition && transcriptionProvider == .appleSpeech && !speechAssetsReady {
+            if speechLanguageUnavailable {
+                return AppleSpeechError.unavailable.localizedDescription
+            }
+            if speechLanguage.isEmpty { return L("请选择原文语言") }
             return AppleSpeechError.missingAssets.localizedDescription
         }
         if requiresSpeechRecognition && transcriptionProvider == .openAICompatible, selectedCloudServiceID == nil || selectedCloudServiceID != originalTask.parameters.transcription.cloud?.serviceID {

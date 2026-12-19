@@ -287,18 +287,23 @@ struct TaskProcessingQueueTests {
         #expect(try ConfiguredMediaTranscriptionPipeline().recoverRecognition(evidence) == nil)
     }
 
-    #if os(macOS)
     @Test func unavailableAppleSpeechDoesNotDispatchToWhisperOrCloud() async throws {
         let settings = TranscriptionSettings(provider: .appleSpeech, modelID: TranscriptionSettings.appleSpeechModelID,
-                                             languageMode: .specified, languageCode: "en-US")
+                                             languageMode: .specified, languageCode: "und-ZZ")
         let input = try TranscriptionAudio(localURL: URL(fileURLWithPath: "/tmp/unused.wav"),
                                             sourceStartMilliseconds: 0, durationMilliseconds: 1000)
-        await #expect(throws: AppleSpeechError.self) {
-            try await ConfiguredMediaTranscriptionPipeline().transcribe(mediaID: UUID(), audio: input,
+        do {
+            _ = try await ConfiguredMediaTranscriptionPipeline().transcribe(mediaID: UUID(), audio: input,
                 settings: settings, retrying: true, progress: { _ in })
+            Issue.record("Unexpected transcription for an unsupported locale")
+        } catch let failure as TranscriptionFailure {
+            #expect(failure.cause as? AppleSpeechError == .unavailable)
+            #expect(failure.evidence.settings == settings)
+            #expect(failure.evidence.outcome == .failed)
+        } catch AppleSpeechError.unavailable {
+            if #available(macOS 26, iOS 26, *) { Issue.record("Missing Apple Speech failure evidence") }
         }
     }
-    #endif
 
     @Test func savedCloudRecognitionRealignsAfterRestartWithoutAnotherProviderRequest() async throws {
         let (directory, library, initial) = try fixture(count: 1)
