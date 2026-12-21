@@ -123,6 +123,15 @@ final class TaskConfigurationSession {
 
     var validMediaCount: Int { existingItems.count + candidates.count { $0.error == nil } }
 
+    var frozenCloud: CloudTranscriptionConfiguration? {
+        originalTask.parameters.transcription.cloud.flatMap { $0.serviceID == selectedCloudServiceID ? $0 : nil }
+    }
+
+    var cloudService: CloudTranscriptionServiceConfig? { cloudStore.services.first { $0.id == selectedCloudServiceID } }
+    private var cloudLanguage: String? {
+        languageMode == .specified ? languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : nil
+    }
+
     var preflightBlockReason: String? {
         if validMediaCount == 0 {
             return String(localized: "请先添加音视频。", bundle: appLocalizationBundle)
@@ -139,18 +148,12 @@ final class TaskConfigurationSession {
             if speechLanguage.isEmpty { return L("请选择原文语言") }
             return AppleSpeechError.missingAssets.localizedDescription
         }
-        if requiresSpeechRecognition && transcriptionProvider == .openAICompatible, selectedCloudServiceID == nil || selectedCloudServiceID != originalTask.parameters.transcription.cloud?.serviceID {
-            if cloudStore.isLoading || cloudStore.isSaving { return String(localized: "云端转写服务配置正在读取或保存。", bundle: appLocalizationBundle) }
+        if requiresSpeechRecognition && transcriptionProvider == .openAICompatible && frozenCloud == nil {
+            if cloudStore.isLoading || cloudStore.isSaving { return L("云端转写服务配置正在读取或保存。") }
             if let error = cloudStore.errorMessage { return error }
-            if !cloudStore.services.contains(where: { $0.id == selectedCloudServiceID }) {
-                return String(localized: "开启云端转写需选择已配置的转写服务。", bundle: appLocalizationBundle)
-            }
-            if let service = cloudStore.services.first(where: { $0.id == selectedCloudServiceID }) {
-                do {
-                    _ = try service.settings(languageCode: languageMode == .specified
-                        ? languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : nil)
-                } catch { return error.localizedDescription }
-            }
+            guard let cloudService else { return L("开启云端转写需选择已配置的转写服务。") }
+            do { _ = try cloudService.settings(languageCode: cloudLanguage) }
+            catch { return error.localizedDescription }
         }
         if translates && translationEngine == .api {
             if serviceStore.isLoading || serviceStore.isSaving { return String(localized: "翻译服务配置正在读取或保存。", bundle: appLocalizationBundle) }
@@ -182,24 +185,14 @@ final class TaskConfigurationSession {
             transcription = TranscriptionSettings(provider: .appleSpeech, modelID: TranscriptionSettings.appleSpeechModelID,
                                                   languageMode: .specified, languageCode: speechLanguage)
         } else if transcriptionProvider == .whisperKit {
-            transcription = TranscriptionSettings(
-                provider: .whisperKit,
-                modelID: modelID,
-                languageMode: languageMode,
-                languageCode: languageMode == .specified ? languageCode : nil,
-                cloud: nil
-            )
-        } else if let cloud = originalTask.parameters.transcription.cloud, selectedCloudServiceID == cloud.serviceID {
-            transcription = TranscriptionSettings(provider: .openAICompatible,
-                modelID: originalTask.parameters.transcription.modelID, languageMode: languageMode,
-                languageCode: languageMode == .specified ? languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : nil,
-                cloud: cloud)
+            transcription = TranscriptionSettings(provider: .whisperKit, modelID: modelID, languageMode: languageMode,
+                                                  languageCode: languageMode == .specified ? languageCode : nil)
+        } else if let frozenCloud {
+            transcription = TranscriptionSettings(provider: .openAICompatible, modelID: originalTask.parameters.transcription.modelID,
+                                                  languageMode: languageMode, languageCode: cloudLanguage, cloud: frozenCloud)
         } else {
-            guard let serviceID = selectedCloudServiceID,
-                  let service = cloudStore.services.first(where: { $0.id == serviceID }) else {
-                throw CloudTranscriptionError.unconfiguredService
-            }
-            transcription = try service.settings(languageCode: languageMode == .specified ? languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : nil)
+            guard let cloudService else { throw CloudTranscriptionError.unconfiguredService }
+            transcription = try cloudService.settings(languageCode: cloudLanguage)
         }
 
         var translation: TranslationSettings?
@@ -312,7 +305,7 @@ final class TaskConfigurationSession {
                     switch outcome {
                     case .success(let (inspection, subtitle)):
                         candidates[idx].inspection = inspection
-                        if inspection.audioTracks.count == 1 { candidates[idx].trackID = inspection.audioTracks[0].id }
+                        candidates[idx].trackID = inspection.selectedAudioTrack()
                         if candidates[idx].subtitle == nil { candidates[idx].subtitle = subtitle }
                     case .failure(let error): candidates[idx].error = error.localizedDescription
                     }

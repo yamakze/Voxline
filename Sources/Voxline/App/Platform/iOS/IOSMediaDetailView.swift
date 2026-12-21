@@ -3,7 +3,6 @@ import AVKit
 import PhotosUI
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
 
@@ -21,7 +20,12 @@ struct IOSMediaDetailView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var photoLoadTask: Task<Void, Never>?
     @State private var uncommittedPhotoURL: URL?
-    @State private var association: IOSMediaAssociationCandidate?
+    private struct Association: Identifiable {
+        let id = UUID()
+        let url: URL
+        let item: TaskMediaItem
+    }
+    @State private var association: Association?
     @State private var localAssociationRevision = 0
     @State private var sharing = IOSExportHelper()
 
@@ -86,9 +90,7 @@ struct IOSMediaDetailView: View {
                     }
                 }
             }
-            .fileImporter(isPresented: $importingMedia, allowedContentTypes: item.kind == .video
-                ? [.mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video")]
-                : [.mpeg4Audio, .mp3, .wav]) { result in
+            .fileImporter(isPresented: $importingMedia, allowedContentTypes: item.kind.contentTypes) { result in
                 switch result {
                 case .success(let url): association = .init(url: url, item: item)
                 case .failure(let error): session.errorMessage = error.localizedDescription
@@ -117,11 +119,11 @@ struct IOSMediaDetailView: View {
                     uncommittedPhotoURL = nil
                 }
             }) { candidate in
-                IOSMediaAssociationSheet(candidate: candidate) { updated in
-                    if updated != candidate.item { try library.storage.updateItem(updated, taskID: taskID, comparedTo: candidate.item) }
+                MediaRelinkSheet(item: candidate.item, initialURL: candidate.url) { updated, original in
+                    if updated != original { try commit(updated, original) }
                     uncommittedPhotoURL = nil
                     library.storage.notifyMediaAssociated(taskID: taskID)
-                    if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: candidate.item) {
+                    if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: original) {
                         localAssociationRevision += 1
                     }
                 }

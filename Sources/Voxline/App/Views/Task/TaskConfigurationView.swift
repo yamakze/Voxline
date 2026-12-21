@@ -29,7 +29,6 @@ public struct TaskConfigurationView: View {
     @State private var iosActiveTab = 0
     @State private var showPhotoPicker = false
     @State private var selectedPhotoItems: [PhotosPickerItem] = []
-    @State private var isImportingPhotos = false
     @State private var photoImportTask: Task<Void, Never>?
     #endif
 
@@ -44,13 +43,15 @@ public struct TaskConfigurationView: View {
     }
 
     private var sheetTitle: String { session.originalTask.items.isEmpty ? L("新建任务") : L("任务准备") }
-    private var saveDisabled: Bool {
+    private var importingMedia: Bool {
         #if os(iOS)
-        session.isInspecting || session.isSaving || isImportingPhotos || session.preflightBlockReason != nil
+        photoImportTask != nil || session.isInspecting
         #else
-        session.isInspecting || session.isSaving || session.preflightBlockReason != nil
+        session.isInspecting
         #endif
     }
+
+    private var saveDisabled: Bool { importingMedia || session.isSaving || session.preflightBlockReason != nil }
 
     public var body: some View {
         ModalSheetScaffold(title: sheetTitle, icon: "film.stack", width: 900, minHeight: 600, maxHeight: 720) {
@@ -61,15 +62,15 @@ public struct TaskConfigurationView: View {
                 }
                 #if os(macOS)
                 HSplitView {
-                    fcpMediaImportPane.frame(minWidth: 420, idealWidth: 460)
-                    pagesParametersPane.frame(minWidth: 380, idealWidth: 420)
+                    mediaImportPane.frame(minWidth: 420, idealWidth: 460)
+                    parametersPane.frame(minWidth: 380, idealWidth: 420)
                 }
                 #else
                 if horizontalSizeClass == .regular {
                     HStack(spacing: 0) {
-                        fcpMediaImportPane.frame(minWidth: 320, maxWidth: .infinity)
+                        mediaImportPane.frame(minWidth: 320, maxWidth: .infinity)
                         Divider()
-                        pagesParametersPane.frame(minWidth: 360, maxWidth: .infinity)
+                        parametersPane.frame(minWidth: 360, maxWidth: .infinity)
                     }
                 } else {
                     let totalCount = session.existingItems.count + session.candidates.count
@@ -79,7 +80,7 @@ public struct TaskConfigurationView: View {
                     }
                     .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
                     Divider()
-                    if iosActiveTab == 0 { fcpMediaImportPane } else { pagesParametersPane }
+                    if iosActiveTab == 0 { mediaImportPane } else { parametersPane }
                 }
                 #endif
             }
@@ -124,14 +125,9 @@ public struct TaskConfigurationView: View {
                 if session.selectedCloudServiceID == nil { session.selectedCloudServiceID = cloudStore.services.first?.id }
             } content: { CloudTranscriptionServicesSettingsView(referencedSettings: session.originalTask.parameters.transcription) }
         }
-        .sheet(isPresented: $showURLImporter) {
-            MediaURLImportSheet { imported in
-                session.importMedia(imported)
-            }
-        }
-        .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: [
-            .mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video"), .mpeg4Audio, .mp3, .wav
-        ], allowsMultipleSelection: true) { result in
+        .sheet(isPresented: $showURLImporter) { MediaURLImportSheet(onImport: session.importMedia) }
+        .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: TaskMediaKind.video.contentTypes + TaskMediaKind.audio.contentTypes,
+                      allowsMultipleSelection: true) { result in
             switch result {
             case .failure(let error): session.errorMessage = error.localizedDescription
             case .success(let urls): session.importMedia(urls.map { MediaImportSource(url: $0) })
@@ -145,10 +141,8 @@ public struct TaskConfigurationView: View {
             importPhotoItems(items)
         }
         #endif
-        .onChange(of: session.translates) { _, enabled in
-            if enabled, session.selectedServiceID == nil, let first = serviceStore.services.first {
-                session.selectedServiceID = first.id; session.translationModel = first.modelID
-            }
+        .onChange(of: session.translates, initial: true) { _, enabled in
+            if enabled, session.selectedServiceID == nil { session.selectedServiceID = serviceStore.services.first?.id }
         }
         .onChange(of: session.selectedServiceID) { _, id in
             if let service = serviceStore.services.first(where: { $0.id == id }) {
@@ -163,7 +157,7 @@ public struct TaskConfigurationView: View {
                 session.translationSystemPrompt = service.systemPrompt
             }
         }
-        .onChange(of: session.transcriptionProvider) { _, newProvider in
+        .onChange(of: session.transcriptionProvider, initial: true) { _, newProvider in
             if newProvider == .openAICompatible, session.selectedCloudServiceID == nil {
                 session.selectedCloudServiceID = cloudStore.services.first?.id
             }
@@ -178,12 +172,7 @@ public struct TaskConfigurationView: View {
             photoImportTask?.cancel()
             #endif
         }
-        .onAppear {
-            if session.translates && session.selectedServiceID == nil { session.selectedServiceID = serviceStore.services.first?.id }
-            if session.transcriptionProvider == .openAICompatible && session.selectedCloudServiceID == nil {
-                session.selectedCloudServiceID = cloudStore.services.first?.id
-            }
-        }
+
     }
 
     private func cancelAndDismiss() {
@@ -199,7 +188,7 @@ public struct TaskConfigurationView: View {
     }
 
     // MARK: - Media Import Pane
-    private var fcpMediaImportPane: some View {
+    private var mediaImportPane: some View {
         let totalCount = session.existingItems.count + session.candidates.count
         return VStack(spacing: 0) {
             HStack {
@@ -212,7 +201,7 @@ public struct TaskConfigurationView: View {
                     Button { showPhotoPicker = true } label: { Label(L("从相册选择视频…"), systemImage: "photo.on.rectangle") }
                     Button { showURLImporter = true } label: { Label(L("从链接导入…"), systemImage: "link.badge.plus") }
                 } label: { Label(L("添加…"), systemImage: "plus") }
-                    .buttonStyle(.bordered).controlSize(.small).disabled(session.isInspecting || isImportingPhotos)
+                    .buttonStyle(.bordered).controlSize(.small).disabled(importingMedia)
                 #else
                 HStack(spacing: 6) {
                     Button { showURLImporter = true } label: { Label(L("从链接…"), systemImage: "link.badge.plus") }
@@ -230,7 +219,7 @@ public struct TaskConfigurationView: View {
                 VStack(spacing: 10) {
                     if session.existingItems.isEmpty && session.candidates.isEmpty { emptyMediaDropZone }
 
-                    ForEach(Array(session.existingItems.enumerated()), id: \.element.id) { index, item in
+                    ForEach(session.existingItems) { item in
                         HStack(spacing: 10) {
                             Image(systemName: item.kind == .video ? "film" : "waveform")
                                 .font(.title3).foregroundStyle(item.kind == .video ? .blue : .purple)
@@ -239,26 +228,14 @@ public struct TaskConfigurationView: View {
                                 Text(item.media == nil ? L("未关联") : item.status.label).font(.caption2).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            reorderDeleteControls(
-                                canMoveUp: index > 0, canMoveDown: index < session.existingItems.count - 1,
-                                onUp: { session.existingItems.swapAt(index, index - 1) },
-                                onDown: { session.existingItems.swapAt(index, index + 1) },
-                                onDelete: { session.existingItems.remove(at: index) }
-                            )
+                            mediaControls(item, in: $session.existingItems) { session.existingItems.removeAll { $0.id == item.id } }
                         }
                         .padding(10).background(Color.voxlineControlBackground, in: .rect(cornerRadius: 8))
                     }
-
-                    ForEach(session.candidates) { cand in
-                        let index = session.candidates.firstIndex { $0.id == cand.id } ?? 0
-                        candidateCard(index: index, candidate: Binding(
-                            get: { session.candidates.first { $0.id == cand.id } ?? cand },
-                            set: { updated in if let i = session.candidates.firstIndex(where: { $0.id == cand.id }) { session.candidates[i] = updated } }
-                        ))
-                    }
+                    ForEach($session.candidates) { candidate in candidateCard(candidate) }
 
                     #if os(iOS)
-                    if isImportingPhotos {
+                    if photoImportTask != nil {
                         HStack(spacing: 8) {
                             ProgressView().controlSize(.small)
                             Text(L("正在从相册导入视频…")).font(.caption).foregroundStyle(.secondary)
@@ -280,15 +257,20 @@ public struct TaskConfigurationView: View {
         .background(Color.voxlineWindowBackground)
     }
 
-    private func reorderDeleteControls(canMoveUp: Bool, canMoveDown: Bool, onUp: @escaping () -> Void, onDown: @escaping () -> Void, onDelete: @escaping () -> Void) -> some View {
-        HStack(spacing: 8) {
-            Button(action: onUp) { Image(systemName: "arrow.up") }.buttonStyle(.plain).disabled(!canMoveUp)
-            Button(action: onDown) { Image(systemName: "arrow.down") }.buttonStyle(.plain).disabled(!canMoveDown)
-            Button(action: onDelete) { Image(systemName: "trash").foregroundStyle(.red) }.buttonStyle(.plain)
+    private func mediaControls<Item: Identifiable>(_ item: Item, in items: Binding<[Item]>, remove: @escaping () -> Void) -> some View {
+        func move(_ offset: Int) {
+            guard let index = items.wrappedValue.firstIndex(where: { $0.id == item.id }),
+                  items.wrappedValue.indices.contains(index + offset) else { return }
+            items.wrappedValue.swapAt(index, index + offset)
         }
+        return HStack(spacing: 8) {
+            Button { move(-1) } label: { Image(systemName: "arrow.up") }.disabled(items.wrappedValue.first?.id == item.id)
+            Button { move(1) } label: { Image(systemName: "arrow.down") }.disabled(items.wrappedValue.last?.id == item.id)
+            Button(action: remove) { Image(systemName: "trash").foregroundStyle(.red) }
+        }.buttonStyle(.plain)
     }
 
-    private func candidateCard(index: Int, candidate: Binding<TaskConfigurationSession.ImportCandidate>) -> some View {
+    private func candidateCard(_ candidate: Binding<TaskConfigurationSession.ImportCandidate>) -> some View {
         let cand = candidate.wrappedValue
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top, spacing: 10) {
@@ -312,12 +294,7 @@ public struct TaskConfigurationView: View {
                     }
                 }
                 Spacer()
-                reorderDeleteControls(
-                    canMoveUp: index > 0, canMoveDown: index < session.candidates.count - 1,
-                    onUp: { session.candidates.swapAt(index, index - 1) },
-                    onDown: { session.candidates.swapAt(index, index + 1) },
-                    onDelete: { session.removeCandidate(cand) }
-                )
+                mediaControls(cand, in: $session.candidates) { session.removeCandidate(cand) }
             }
             if let inspection = cand.inspection {
                 if inspection.audioTracks.count > 1 {
@@ -350,7 +327,7 @@ public struct TaskConfigurationView: View {
     }
 
     // MARK: - Parameters Form
-    private var pagesParametersPane: some View {
+    private var parametersPane: some View {
         Form {
             Section(L("基本信息")) {
                 TextField(L("任务名称"), text: $session.draftTitle, prompt: Text(L("输入任务名称")))
@@ -388,9 +365,7 @@ public struct TaskConfigurationView: View {
                             if session.transcriptionProvider == .whisperKit {
                                 LanguagePicker(title: L("语言"), selection: $session.languageCode, identifiers: WhisperKitLanguages.codes)
                             } else {
-                                let proto = session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
-                                    ? session.originalTask.parameters.transcription.cloud?.protocolKind ?? .audioTranscriptions
-                                    : session.selectedCloudServiceID.flatMap { id in cloudStore.services.first { $0.id == id }?.protocolKind } ?? .audioTranscriptions
+                                let proto = session.frozenCloud?.protocolKind ?? session.cloudService?.protocolKind ?? .audioTranscriptions
                                 LanguagePicker(title: L("语言代码"), selection: $session.languageCode, identifiers: proto.languageIdentifiers)
                             }
                         }
@@ -467,9 +442,9 @@ public struct TaskConfigurationView: View {
     private var cloudTranscriptionParameters: some View {
         servicePicker(L("转写服务"), services: cloudStore.services, selection: $session.selectedCloudServiceID,
                       empty: L("尚未配置云端转写服务"), settings: $showCloudTranscriptionSettings)
-        let service = cloudStore.services.first { $0.id == session.selectedCloudServiceID }
+        let service = session.cloudService
         let original = session.originalTask.parameters.transcription
-        let frozen = original.cloud.flatMap { $0.serviceID == session.selectedCloudServiceID ? $0 : nil }
+        let frozen = session.frozenCloud
         if let service {
             LabeledContent(L("API 地址")) {
                 Text((frozen?.baseURL ?? service.baseURL).absoluteString).foregroundStyle(.secondary).lineLimit(1)
@@ -502,9 +477,8 @@ public struct TaskConfigurationView: View {
     #if os(iOS)
     private func importPhotoItems(_ items: [PhotosPickerItem]) {
         photoImportTask?.cancel()
-        isImportingPhotos = true
         photoImportTask = Task { @MainActor in
-            defer { isImportingPhotos = false; photoImportTask = nil }
+            defer { photoImportTask = nil }
             let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: items)
             if Task.isCancelled {
                 ManagedMediaStore.shared.discard(urls)
@@ -519,30 +493,6 @@ public struct TaskConfigurationView: View {
     #endif
 
     private var emptyMediaDropZone: some View {
-        #if os(iOS)
-        VStack(spacing: 14) {
-            IconBadge(systemName: "waveform.badge.plus", tint: .secondary, size: 58, cornerRadius: 16)
-            VStack(spacing: 5) {
-                Text(L("拖入音视频文件")).font(.system(size: 14, weight: .semibold))
-                Text(L("支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式")).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            }
-            HStack(spacing: 10) {
-                Button { showMediaImporter = true } label: { Label(L("选择文件…"), systemImage: "folder") }
-                    .buttonStyle(.bordered).controlSize(.small)
-                Button { showPhotoPicker = true } label: { Label(L("从相册选择"), systemImage: "photo.on.rectangle") }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
-                Button { showURLImporter = true } label: { Label(L("从链接导入"), systemImage: "link.badge.plus") }
-                    .buttonStyle(.bordered).controlSize(.small)
-            }
-            .disabled(session.isInspecting || isImportingPhotos)
-        }
-        .padding(.vertical, 36).padding(.horizontal, 20).frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.secondary.opacity(0.02)))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(
-            Color.secondary.opacity(0.24), style: StrokeStyle(lineWidth: 1.2, dash: [6, 4])
-        ))
-        .padding(14)
-        #else
         VStack(spacing: 14) {
             IconBadge(systemName: isDropTargeted ? "arrow.down.circle.fill" : "waveform.badge.plus",
                       tint: isDropTargeted ? .accentColor : .secondary, size: 58, cornerRadius: 16)
@@ -551,12 +501,21 @@ public struct TaskConfigurationView: View {
                 Text(L("支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式")).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             HStack(spacing: 10) {
+                #if os(iOS)
+                Button { showMediaImporter = true } label: { Label(L("选择文件…"), systemImage: "folder") }
+                    .buttonStyle(.bordered).controlSize(.small)
+                Button { showPhotoPicker = true } label: { Label(L("从相册选择"), systemImage: "photo.on.rectangle") }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+                Button { showURLImporter = true } label: { Label(L("从链接导入"), systemImage: "link.badge.plus") }
+                    .buttonStyle(.bordered).controlSize(.small)
+                #else
                 Button { showMediaImporter = true } label: { Label(L("选择文件…"), systemImage: "folder") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                 Button { showURLImporter = true } label: { Label(L("从链接导入…"), systemImage: "link.badge.plus") }
                     .buttonStyle(.bordered).controlSize(.small)
+                #endif
             }
-            .disabled(session.isInspecting)
+            .disabled(importingMedia)
         }
         .padding(.vertical, 36).padding(.horizontal, 20).frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(isDropTargeted ? Color.accentColor.opacity(0.06) : Color.secondary.opacity(0.02)))
@@ -567,10 +526,12 @@ public struct TaskConfigurationView: View {
         .contentShape(Rectangle())
         .animation(.easeInOut(duration: 0.2), value: isDropTargeted)
         .padding(14)
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { handleDroppedProviders($0) }
+        #if os(macOS)
+        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDroppedProviders)
         #endif
     }
 
+    #if os(macOS)
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
         let matching = providers.filter { $0.canLoadObject(ofClass: URL.self) }
         guard !matching.isEmpty else { return false }
@@ -598,4 +559,5 @@ public struct TaskConfigurationView: View {
         }
         return true
     }
+    #endif
 }

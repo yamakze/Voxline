@@ -4,24 +4,21 @@ import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
 
-#if os(iOS)
-struct IOSMediaAssociationCandidate: Identifiable {
-    let id = UUID()
-    let url: URL
-    let item: TaskMediaItem
-}
-
-struct IOSMediaAssociationSheet: View {
-    let candidate: IOSMediaAssociationCandidate
-    let onCommit: (TaskMediaItem) throws -> Void
-
-    var body: some View {
-        MediaRelinkSheet(item: candidate.item, initialURL: candidate.url) { updated, _ in
-            try onCommit(updated)
+extension TaskMediaKind {
+    var contentTypes: [UTType] {
+        switch self {
+        case .video: [.mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video")]
+        case .audio: [.mpeg4Audio, .mp3, .wav]
         }
     }
 }
-#endif
+
+extension MediaInspection {
+    func selectedAudioTrack(previous: Int32? = nil) -> Int32? {
+        if audioTracks.count == 1 { return audioTracks.first?.id }
+        return audioTracks.first { $0.id == previous && $0.isDecodable }?.id
+    }
+}
 
 public struct MediaRelinkSheet: View {
     let item: TaskMediaItem
@@ -47,12 +44,6 @@ public struct MediaRelinkSheet: View {
         _activeURL = State(initialValue: initialURL)
     }
 
-    private var allowedContentTypes: [UTType] {
-        item.kind == .video
-            ? [.mpeg4Movie, .quickTimeMovie, UTType(importedAs: "com.apple.m4v-video")]
-            : [.mpeg4Audio, .mp3, .wav]
-    }
-
     public var body: some View {
         ModalSheetScaffold(
             title: L(initialURL == nil ? "重新关联本地媒体" : "关联媒体"),
@@ -73,7 +64,7 @@ public struct MediaRelinkSheet: View {
                 .disabled(inspection == nil || selectedAudioTrackID == nil || isCommitting || isInspecting)
                 .keyboardShortcut(.defaultAction)
         }
-        .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: allowedContentTypes) { result in
+        .fileImporter(isPresented: $showMediaImporter, allowedContentTypes: item.kind.contentTypes) { result in
             switch result {
             case .success(let url):
                 releaseScopedAccess()
@@ -182,13 +173,7 @@ public struct MediaRelinkSheet: View {
                 return
             }
             inspection = result
-            if result.audioTracks.count == 1 {
-                selectedAudioTrackID = result.audioTracks[0].id
-            } else if let prevID = item.media?.audioTrackID, result.audioTracks.contains(where: { $0.id == prevID && $0.isDecodable }) {
-                selectedAudioTrackID = prevID
-            } else {
-                selectedAudioTrackID = nil
-            }
+            selectedAudioTrackID = result.selectedAudioTrack(previous: item.media?.audioTrackID)
         } catch is CancellationError {
             errorMessage = L("媒体检查已取消。")
             canRetryInspection = true
