@@ -99,13 +99,8 @@ public struct TranslationCheckpointIndex: Sendable {
 
     public init(item: TaskMediaItem) throws {
         guard let checkpoint = item.checkpoint else { throw CheckpointError.missingCheckpoint }
+        cuePositions = try item.cuePositions()
         var positions: [UUID: Int] = [:]
-        positions.reserveCapacity(item.cues.count)
-        for (position, cue) in item.cues.enumerated() {
-            guard positions.updateValue(position, forKey: cue.id) == nil else { throw DomainValidationError.duplicateCue(cue.id) }
-        }
-        cuePositions = positions
-        positions = [:]
         for (position, batch) in checkpoint.translationBatches.enumerated() {
             guard positions.updateValue(position, forKey: batch.id) == nil else { throw CheckpointError.invalidRecord }
         }
@@ -309,7 +304,7 @@ public extension TaskMediaItem {
         return index
     }
 
-    private func inputsMatchCurrentCues(_ inputs: [TranslationBatchInput], using workIndex: TranslationCheckpointIndex) -> Bool {
+    func inputsMatchCurrentCues(_ inputs: [TranslationBatchInput], using workIndex: TranslationCheckpointIndex) -> Bool {
         inputs.allSatisfy { input in workIndex.cuePosition(input.cueID, in: cues).map { input.matches(cues[$0]) } == true }
     }
 
@@ -378,11 +373,9 @@ public extension TaskMediaItem {
         guard record.chunks[index].state == .running(sourceID: sourceID) else { throw CheckpointError.staleResult }
         guard !reason.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw CheckpointError.invalidRecord }
         if let evidence { try record.validateEvidence(evidence, range: record.chunks[index].range) }
-        var updated = self
         record.chunks[index].state = .failed(reason: reason, evidence: evidence)
-        updated.checkpoint = record
-        updated.status = .failed(reason: reason)
-        self = updated
+        checkpoint = record
+        status = .failed(reason: reason)
     }
 
     mutating func recordTranscriptionCancellation(_ chunkID: UUID, sourceID: UUID,
@@ -394,22 +387,19 @@ public extension TaskMediaItem {
             try record.validateEvidence(evidence, range: record.chunks[index].range)
             guard evidence.outcome == .cancelled else { throw CheckpointError.invalidRecord }
         }
-        var updated = self
         record.chunks[index].state = .cancelled(evidence: evidence)
-        updated.checkpoint = record
-        updated.status = .cancelled
-        self = updated
+        checkpoint = record
+        status = .cancelled
     }
 
     /// Prepare a complete plan with one cue index and one recovery scan.
-    mutating func prepareTranslationBatches(cueIDBatches: [[UUID]]) throws -> [UUID] {
+    mutating func prepareTranslationBatches(_ planBatches: (MediaRecoveryPlan) throws -> [[UUID]]) throws -> [UUID] {
         var record = try requiredCheckpoint()
         guard record.parameters.translation != nil else { throw CheckpointError.incompleteWork }
         let positions = try cuePositions()
-        let plan = try recoveryPlan(media: record.media, parameters: record.parameters, ranges: record.chunks.map(\.range))
+        let (plan, reserved) = recoveryPlan(record, positions: positions)
+        let cueIDBatches = try planBatches(plan)
         let stable = record.transcriptionSettled ? nil : Set(plan.untranslatedCueIDs)
-        let reusable = Set(plan.translationBatchIDs)
-        var reserved = Set(record.translationBatches.filter { reusable.contains($0.id) }.flatMap { $0.inputs.map(\.cueID) })
         var requested = Set<UUID>()
         var added: [TranslationBatchCheckpoint] = []
         for ids in cueIDBatches {
@@ -417,7 +407,7 @@ public extension TaskMediaItem {
             let inputs = try ids.map { id -> TranslationBatchInput in
                 guard stable?.contains(id) != false else { throw CheckpointError.incompleteWork }
                 guard requested.insert(id).inserted else { throw CheckpointError.invalidTranslationResult }
-                guard reserved.insert(id).inserted else { throw CheckpointError.workRunning }
+                guard !reserved.contains(id) else { throw CheckpointError.workRunning }
                 guard let position = positions[id] else { throw CheckpointError.unknownWork }
                 return TranslationBatchInput(cues[position])
             }
@@ -564,7 +554,11 @@ public extension TaskMediaItem {
         let record = try requiredCheckpoint()
         guard record.media.matchesContent(of: media), record.parameters == parameters,
               record.chunks.map(\.range) == ranges else { throw CheckpointError.incompatibleContext }
-        let positions = try cuePositions()
+        return try recoveryPlan(record, positions: cuePositions()).plan
+    }
+
+    private func recoveryPlan(_ record: MediaProcessingCheckpoint, positions: [UUID: Int])
+        -> (plan: MediaRecoveryPlan, reserved: Set<UUID>) {
         var reusable: [UUID] = []
         var outdated: [UUID] = []
         var reserved = Set<UUID>()
@@ -581,10 +575,10 @@ public extension TaskMediaItem {
             let end = last.range.sourceStartMilliseconds + last.range.durationMilliseconds
             eligible = cues.prefix(while: { $0.endMilliseconds <= end }).dropLast(2)
         } else { eligible = [] }
-        return MediaRecoveryPlan(transcriptionChunkIDs: record.chunks.filter { !$0.isSettled }.map(\.id),
+        return (MediaRecoveryPlan(transcriptionChunkIDs: record.chunks.filter { !$0.isSettled }.map(\.id),
             translationBatchIDs: reusable, outdatedTranslationBatchIDs: outdated,
-            untranslatedCueIDs: parameters.translation != nil ?
-                eligible.filter { !$0.hasTranslation && !reserved.contains($0.id) }.map(\.id) : [])
+            untranslatedCueIDs: record.parameters.translation != nil ?
+                eligible.filter { !$0.hasTranslation && !reserved.contains($0.id) }.map(\.id) : []), reserved)
     }
 
     internal mutating func interruptCheckpointWork() {
@@ -598,7 +592,7 @@ public extension TaskMediaItem {
         checkpoint = record
     }
 
-    private func cuePositions() throws -> [UUID: Int] {
+    fileprivate func cuePositions() throws -> [UUID: Int] {
         var positions: [UUID: Int] = [:]
         positions.reserveCapacity(cues.count)
         for (index, cue) in cues.enumerated() {

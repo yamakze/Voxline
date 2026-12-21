@@ -9,7 +9,7 @@ struct ProcessingCheckpointTests {
         _ = try complete(&processing, index: 0)
         _ = try complete(&processing, index: 1)
         let ids = processing.items[0].cues.map(\.id)
-        let batches = try processing.items[0].prepareTranslationBatches(cueIDBatches: ids.map { [$0] })
+        let batches = try processing.items[0].prepareTranslationBatches { _ in ids.map { [$0] } }
         let workIndex = try TranslationCheckpointIndex(item: processing.items[0])
         try processing.items[0].beginTranslationBatch(batches[0], using: workIndex)
         try processing.items[0].commitTranslationBatch(batches[0], outputs: [.init(cueID: ids[0], text: "First")], using: workIndex)
@@ -30,7 +30,7 @@ struct ProcessingCheckpointTests {
         let original = processing.items[0]
         let id = original.cues[0].id
         #expect(throws: CheckpointError.invalidTranslationResult) {
-            try processing.items[0].prepareTranslationBatches(cueIDBatches: [[id], [id]])
+            try processing.items[0].prepareTranslationBatches { _ in [[id], [id]] }
         }
         #expect(processing.items[0] == original)
         processing.items[0].cues.append(original.cues[0])
@@ -792,6 +792,6 @@ private extension TaskMediaStatus {
 
 private extension TaskMediaItem {
     mutating func prepareTranslationBatch(cueIDs: [UUID]) throws -> UUID {
-        try prepareTranslationBatches(cueIDBatches: [cueIDs])[0]
+        try prepareTranslationBatches { _ in [cueIDs] }[0]
     }
 }
