@@ -8,7 +8,8 @@ import VoxlineTranslation
 @Suite("Imported subtitles use the existing queue", .serialized)
 @MainActor
 struct ImportedSubtitleQueueTests {
-    @Test func restartResumesOnlyTranslationAndPreservesImportedAndManualText() async throws {
+    @Test(arguments: [false, true])
+    func restartResumesOnlyTranslationAndPreservesImportedAndManualText(relink: Bool) async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let media = try MediaIdentity(fileName: "source.mp4", byteCount: 123, fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 5000, audioTrackID: 1)
@@ -28,7 +29,10 @@ struct ImportedSubtitleQueueTests {
         #expect(failed.items[0].cues[0].hasTranslation && !failed.items[0].cues[1].hasTranslation)
         #expect(failed.items[0].checkpoint?.chunks.isEmpty == true)
         let reopened = TaskLibrary(tasksDirectory: directory)
+        let playback = try MediaIdentity(fileName: "playback.mov", byteCount: 456,
+                                         fingerprint: String(repeating: "b", count: 64), durationMilliseconds: 5000, audioTrackID: 2)
         try reopened.commitCheckpoint(taskID: task.id) { task in
+            if relink { try task.items[0].associateMedia(playback) }
             let cue = task.items[0].cues[0]
             try task.items[0].editSubtitle(comparedTo: cue, sourceText: cue.sourceText, translationText: "人工译文")
         }
@@ -38,6 +42,8 @@ struct ImportedSubtitleQueueTests {
         await resumed.waitUntilIdle()
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: reopened.defaultURL(for: task.id)))
         #expect(saved.status == .completed)
+        #expect(saved.items[0].media == (relink ? playback : media))
+        #expect(saved.items[0].checkpoint?.media == media)
         #expect(saved.items[0].cues.map(\.sourceText) == ["First", "Second"])
         #expect(saved.items[0].cues[0].translation == .succeeded(text: "人工译文", sourceRevision: 1))
         #expect(await success.cueIDs == [original[1].id])
