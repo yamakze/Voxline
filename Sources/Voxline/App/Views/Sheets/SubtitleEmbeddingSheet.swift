@@ -1,17 +1,9 @@
-#if os(macOS)
-import AppKit
-#else
-import AVKit
-#endif
 import SwiftUI
 import VoxlineCore
 import VoxlineMedia
 
 public struct SubtitleEmbeddingSheet: View {
     @State private var session: SubtitleEmbeddingSession
-    #if os(iOS)
-    @State private var showPreviewPlayer = false
-    #endif
 
     public init(item: TaskMediaItem, task: ProcessingTask? = nil) {
         _session = State(initialValue: SubtitleEmbeddingSession(item: item, task: task))
@@ -20,23 +12,22 @@ public struct SubtitleEmbeddingSheet: View {
     init(session: SubtitleEmbeddingSession) { _session = State(initialValue: session) }
 
     private var exportDisabled: Bool {
-        self.session.isChoosingDestination || session.isExporting || self.session.item.cues.isEmpty
+        session.isChoosingDestination || session.isExporting || session.item.cues.isEmpty
             || (session.selectedKind != .source && session.missingTranslationCount > 0)
     }
 
     public var body: some View {
-        @Bindable var session = session
         ModalSheetScaffold(title: L("内封软字幕视频"), icon: "film.stack", width: 540) {
-            bodyContent(session: $session)
+            bodyContent
         } footerLeading: {
             #if os(macOS)
-            Text(L("\(self.session.item.cues.count) 条字幕")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text(L("\(session.item.cues.count) 条字幕")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             #else
             VideoExportDismissButton(export: .embedding(session))
             #endif
         } footerTrailing: {
             #if os(macOS)
-            VideoExportDismissButton(export: .embedding(session)).disabled(self.session.isChoosingDestination)
+            VideoExportDismissButton(export: .embedding(session)).disabled(session.isChoosingDestination)
             Button(L("导出软字幕"), action: startExport)
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(exportDisabled)
             #else
@@ -45,29 +36,18 @@ public struct SubtitleEmbeddingSheet: View {
             }
             #endif
         }
-        #if os(iOS)
-        .sheet(isPresented: $showPreviewPlayer) {
-            if let exportedURL = session.exportedURL {
-                IOSExportVideoPreview(url: exportedURL, retainedFile: session.temporaryExport)
-            }
-        }
-        #endif
         .interactiveDismissDisabled(session.isExporting)
         .onDisappear { VideoExportShelf.shared.dismiss(.embedding(session)) }
     }
 
     @ViewBuilder
-    private func bodyContent(session: Bindable<SubtitleEmbeddingSession>) -> some View {
-        let kindPicker = Picker(L("字幕类型"), selection: session.selectedKind) {
-            Text(L("原文")).tag(SRTOutputKind.source)
-            Text(L("译文")).tag(SRTOutputKind.translation)
-            Text(L("双语")).tag(SRTOutputKind.bilingual)
-        }
+    private var bodyContent: some View {
+        let kindPicker = SubtitleKindPicker(title: L("字幕类型"), selection: $session.selectedKind)
         .pickerStyle(.segmented)
-        .disabled(self.session.isExporting || self.session.isChoosingDestination)
-        .onChange(of: self.session.selectedKind) { _, _ in
-            self.session.exportedURL = nil
-            self.session.errorMessage = nil
+        .disabled(session.isExporting || session.isChoosingDestination)
+        .onChange(of: session.selectedKind) { _, _ in
+            session.exportedURL = nil
+            session.errorMessage = nil
         }
 
         let notes = VStack(alignment: .leading, spacing: 4) {
@@ -80,54 +60,47 @@ public struct SubtitleEmbeddingSheet: View {
         #if os(macOS)
         VStack(alignment: .leading, spacing: 16) {
             kindPicker
-            if self.session.selectedKind != .source && self.session.missingTranslationCount > 0 {
-                InlineBanner(L("有 \(self.session.missingTranslationCount) 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文。"), tone: .warning)
+            if session.selectedKind != .source && session.missingTranslationCount > 0 {
+                InlineBanner(L("有 \(session.missingTranslationCount) 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文。"), tone: .warning)
             }
             notes
-            if self.session.isExporting { progressView }
-            if let errorMessage = self.session.errorMessage {
+            if session.isExporting { progressView }
+            if let errorMessage = session.errorMessage {
                 Text(errorMessage).font(.callout).foregroundStyle(.red).textSelection(.enabled)
             }
-            if let exportedURL = self.session.exportedURL {
-                HStack {
-                    Label(L("已导出：\(exportedURL.lastPathComponent)"), systemImage: "checkmark.circle.fill")
-                        .font(.callout).foregroundStyle(.green)
-                    Spacer()
-                    Button(L("在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([exportedURL]) }.controlSize(.small)
-                }
-            }
+            if let url = session.exportedURL { ExportedMovie(url: url) }
         }
         .padding(20)
         #else
         Form {
             Section(L("字幕类型")) {
                 kindPicker
-                if self.session.selectedKind != .source && self.session.missingTranslationCount > 0 {
-                    Text(L("有 \(self.session.missingTranslationCount) 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文。"))
+                if session.selectedKind != .source && session.missingTranslationCount > 0 {
+                    Text(L("有 \(session.missingTranslationCount) 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文。"))
                         .font(.caption).foregroundStyle(.orange)
                 }
             }
             Section(L("输出设置")) {
-                TextField(L("输出文件名"), text: session.fileName)
-                    .disabled(self.session.isExporting)
-                    .onChange(of: self.session.fileName) { _, _ in
-                        self.session.exportedURL = nil
-                        self.session.errorMessage = nil
+                TextField(L("输出文件名"), text: $session.fileName)
+                    .disabled(session.isExporting)
+                    .onChange(of: session.fileName) { _, _ in
+                        session.exportedURL = nil
+                        session.errorMessage = nil
                     }
-                LabeledContent(L("字幕语言"), value: self.session.languageTag)
-                LabeledContent(L("字幕条数"), value: L("\(self.session.item.cues.count) 条"))
+                LabeledContent(L("字幕语言"), value: session.languageTag)
+                LabeledContent(L("字幕条数"), value: L("\(session.item.cues.count) 条"))
             }
             Section { notes }
-            if self.session.isExporting { Section(L("导出进度")) { progressView } }
-            if let exportedURL = self.session.exportedURL {
+            if session.isExporting { Section(L("导出进度")) { progressView } }
+            if let file = session.temporaryExport, session.exportedURL != nil {
                 Section(L("导出成果")) {
                     Label(L("已生成软字幕视频"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                    Button { showPreviewPlayer = true } label: { Label(L("在播放器中预览"), systemImage: "play.circle") }
-                    ShareLink(item: exportedURL) { Label(L("分享或存储到“文件”…"), systemImage: "square.and.arrow.up") }
+                    MoviePreviewButton(title: L("在播放器中预览"), file: file)
+                    ShareLink(item: file.url) { Label(L("分享或存储到“文件”…"), systemImage: "square.and.arrow.up") }
                 }
             }
-            if let errorMessage = self.session.errorMessage { Section { Text(errorMessage).font(.callout).foregroundStyle(.red) } }
-            if self.session.exportedURL == nil && !self.session.isExporting {
+            if let errorMessage = session.errorMessage { Section { Text(errorMessage).font(.callout).foregroundStyle(.red) } }
+            if session.exportedURL == nil && !session.isExporting {
                 Section {
                     Button(action: startExport) {
                         HStack { Spacer(); Text(L("开始导出内封软字幕")).fontWeight(.semibold); Spacer() }
@@ -140,14 +113,7 @@ public struct SubtitleEmbeddingSheet: View {
     }
 
     private var progressView: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ProgressView(value: session.progress)
-            HStack {
-                Text(L("正在封装软字幕 \(Int(session.progress * 100))%…")).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button(L("取消")) { session.cancel() }.controlSize(.small)
-            }
-        }
+        VideoExportProgress(session: session, label: L("正在封装软字幕 \(Int(session.progress * 100))%…"))
     }
 
     private func startExport() {

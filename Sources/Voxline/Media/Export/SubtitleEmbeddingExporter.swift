@@ -161,28 +161,14 @@ public enum SubtitleEmbeddingExporter {
                 try SubtitleEmbeddingAudioTiming.preserveImplicitPriming(audioPriming, from: sourceURL, audioTrackID: audio.trackID, in: temporary)
             }
             let result = AVURLAsset(url: temporary)
-            let resultAudio = try await result.loadTracks(withMediaType: .audio)
-            let resultVideo = try await result.loadTracks(withMediaType: .video)
-            let resultSubtitles = try await result.loadTracks(withMediaType: .subtitle)
-            guard resultAudio.count == 1, resultVideo.count == 1, resultSubtitles.count == 1,
-                  let outputAudio = resultAudio.first, let outputVideo = resultVideo.first else { throw SubtitleEmbeddingError.invalidOutput }
-            let actualDuration = try await result.load(.duration)
-            // Container/codec time scales naturally differ by a frame; reject unusable output,
-            // not millisecond-level remux rounding. The writer keeps every source packet.
+            guard try await result.loadTracks(withMediaType: .subtitle).count == 1 else { throw SubtitleEmbeddingError.invalidOutput }
             let expectedDuration = max(duration.seconds, videoRange.end.seconds, audioRange.end.seconds)
-            guard actualDuration.seconds.isFinite, actualDuration.seconds > 0,
-                  abs(actualDuration.seconds - expectedDuration) < 0.5,
-                  try await outputAudio.load(.isDecodable),
-                  try await outputVideo.load(.isDecodable) else { throw SubtitleEmbeddingError.invalidOutput }
-            try Task.checkCancellation()
+            _ = try await outputFile.validatedTracks(in: result, duration: expectedDuration, invalid: SubtitleEmbeddingError.invalidOutput)
             try outputFile.publish()
             await progress(1)
         } catch {
             reader.cancelReading(); writer.cancelWriting()
-            do { try outputFile.removeTemporaryFile() }
-            catch let cleanup { throw SubtitleEmbeddingError.failure(String(localized: "\(error.localizedDescription)；临时文件清理失败：\(cleanup.localizedDescription)", bundle: voxlineLocalizationBundle)) }
-            if Task.isCancelled { throw CancellationError() }
-            throw error
+            try outputFile.discard(after: error, failure: SubtitleEmbeddingError.failure)
         }
     }
 

@@ -63,15 +63,9 @@ struct ShareActivitySheet: UIViewControllerRepresentable {
 
 /// A presented export keeps one player and its temporary file for the preview's lifetime.
 struct IOSExportVideoPreview: View {
-    let url: URL
-    @State private var retainedFile: TemporaryExportFile?
+    let file: TemporaryExportFile
     @Environment(\.dismiss) private var dismiss
     @State private var player: AVPlayer?
-
-    init(url: URL, retainedFile: TemporaryExportFile? = nil) {
-        self.url = url
-        _retainedFile = State(initialValue: retainedFile)
-    }
 
     var body: some View {
         NavigationStack {
@@ -85,14 +79,13 @@ struct IOSExportVideoPreview: View {
                     }
                 }
         }
-        .task(id: url) {
+        .task(id: file.url) {
             player?.pause()
-            player = AVPlayer(url: url)
+            player = AVPlayer(url: file.url)
         }
         .onDisappear {
             player?.pause()
             player = nil
-            retainedFile = nil
         }
     }
 }

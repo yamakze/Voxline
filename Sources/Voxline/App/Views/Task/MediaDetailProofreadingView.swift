@@ -278,11 +278,7 @@ public struct MediaDetailProofreadingView: View {
     private var podcastsTranscriptPane: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Picker(L("模式"), selection: $session.previewKind) {
-                    Text(L("原文")).tag(SRTOutputKind.source)
-                    Text(L("译文")).tag(SRTOutputKind.translation)
-                    Text(L("双语")).tag(SRTOutputKind.bilingual)
-                }
+                SubtitleKindPicker(title: L("模式"), selection: $session.previewKind)
                 .pickerStyle(.segmented).frame(width: 170)
                 Button { session.readingMode.toggle(); workspaceFocused = true } label: {
                     Image(systemName: session.readingMode ? "text.alignleft" : "textformat.size.larger")

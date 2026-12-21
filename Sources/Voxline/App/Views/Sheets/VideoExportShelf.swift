@@ -111,6 +111,61 @@ enum VideoExport: Identifiable {
     var id: ObjectIdentifier { ObjectIdentifier(session) }
 }
 
+struct SubtitleKindPicker: View {
+    let title: String
+    @Binding var selection: SRTOutputKind
+
+    var body: some View {
+        Picker(title, selection: $selection) {
+            Text(L("原文")).tag(SRTOutputKind.source)
+            Text(L("译文")).tag(SRTOutputKind.translation)
+            Text(L("双语")).tag(SRTOutputKind.bilingual)
+        }
+    }
+}
+
+struct VideoExportProgress: View {
+    let session: VideoExportSession
+    let label: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ProgressView(value: session.progress)
+            HStack {
+                Text(label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Button(L("取消")) { session.cancel() }.controlSize(.small)
+            }
+        }
+    }
+}
+
+#if os(macOS)
+struct ExportedMovie: View {
+    let url: URL
+
+    var body: some View {
+        HStack {
+            Label(L("已导出：\(url.lastPathComponent)"), systemImage: "checkmark.circle.fill")
+                .font(.callout).foregroundStyle(.green)
+            Spacer()
+            Button(L("在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }.controlSize(.small)
+        }
+    }
+}
+#else
+struct MoviePreviewButton: View {
+    let title: String
+    let file: TemporaryExportFile
+    @State private var showing = false
+
+    var body: some View {
+        Button { showing = true } label: { Label(title, systemImage: "play.circle") }
+            .sheet(isPresented: $showing) { IOSExportVideoPreview(file: file) }
+    }
+}
+#endif
+
 struct VideoExportDismissButton: View {
     let export: VideoExport
     @Environment(\.dismiss) private var dismiss

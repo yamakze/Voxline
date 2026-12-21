@@ -111,7 +111,7 @@ public enum SubtitleBurnInExporter {
         // Share timeline and text projection with SRT, without constructing another full export.
         guard !item.cues.isEmpty else { throw SubtitleExportError.emptyCues }
         let cues = try SubtitleCue.clampedToMedia(item.cues, media: identity)
-        for cue in cues { _ = try SubtitleExporter.subtitleText(for: cue, kind: options.kind) }
+        let renderer = try BurnInTextRenderer(cues: cues, options: options)
         guard options.fontSize.isFinite, options.fontSize > 0 else { throw BurnInError.invalidGeometry }
         let source = AVURLAsset(url: bookmark.url)
         guard let video = try await source.loadTracks(withMediaType: .video).first,
@@ -142,7 +142,6 @@ public enum SubtitleBurnInExporter {
             try output.insertTimeRange(range, of: track, at: range.start)
             if track.mediaType == .video { output.preferredTransform = try await track.load(.preferredTransform) }
         }
-        let renderer = BurnInTextRenderer(cues: cues, options: options)
         let videoComposition = try await AVMutableVideoComposition.videoComposition(with: composition) { request in
             do {
                 // AVFoundation supplies a clamped CI image with an infinite extent.
@@ -201,33 +200,24 @@ public enum SubtitleBurnInExporter {
             } onCancel: { Task { @MainActor in cancelExport() } }
             try Task.checkCancellation()
             let exported = AVURLAsset(url: temporary)
-            let audioTracks = try await exported.loadTracks(withMediaType: .audio)
-            guard let video = try await exported.loadTracks(withMediaType: .video).first,
-                  let audio = audioTracks.first, audioTracks.count == 1 else { throw BurnInError.invalidOutput }
+            let (video, audio) = try await outputFile.validatedTracks(in: exported, duration: plan.duration.seconds, invalid: BurnInError.invalidOutput)
             let formats = try await video.load(.formatDescriptions)
             let expectedCodec = codec == .h264 ? kCMVideoCodecType_H264 : kCMVideoCodecType_HEVC
             let actualSize = try await video.load(.naturalSize)
-            let actualDuration = try await exported.load(.duration)
             let actualAudioRange = try await audio.load(.timeRange)
             guard formats.allSatisfy({ CMFormatDescriptionGetMediaSubType($0) == expectedCodec }),
-                  !formats.isEmpty, actualDuration.seconds.isFinite, actualDuration.seconds > 0,
-                  abs(actualDuration.seconds - plan.duration.seconds) < 0.5,
+                  !formats.isEmpty,
                   abs(actualAudioRange.duration.seconds - expectedAudioRange.duration.seconds) < 0.5,
-                  try await audio.load(.isDecodable), try await video.load(.isDecodable),
                   actualSize.width > 0, actualSize.height > 0 else { throw BurnInError.invalidOutput }
             if quality == .original {
                 guard abs(actualSize.width - plan.renderSize.width) < 2,
                       abs(actualSize.height - plan.renderSize.height) < 2 else { throw BurnInError.invalidOutput }
             }
-            try Task.checkCancellation()
             try outputFile.publish()
             progress(1)
         } catch {
             session.cancelExport()
-            do { try outputFile.removeTemporaryFile() }
-            catch let cleanupError { throw BurnInError.failure(String(localized: "\(error.localizedDescription)；临时文件清理失败：\(cleanupError.localizedDescription)", bundle: voxlineLocalizationBundle)) }
-            if Task.isCancelled { throw CancellationError() }
-            throw error
+            try outputFile.discard(after: error, failure: BurnInError.failure)
         }
     }
 }
@@ -243,15 +233,17 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
 
     // One rendering context per composition; retain subtitle overlays, not intermediate video frames.
     let context = CIContext(options: [.cacheIntermediates: false, .name: "Voxline Subtitle Burn-In"])
-    private let cues: [SubtitleCue]
+    private let texts: [String]
     private let timeline: SubtitleTimeline
-    private let options: BurnInOptions
+    private let baseFontSize: Double
     private let cache = Mutex(CacheState())
     private let paragraphStyle: CTParagraphStyle
     private let textColor = CGColor(gray: 1, alpha: 1)
 
-    init(cues: [SubtitleCue], options: BurnInOptions) {
-        self.cues = cues; self.options = options; timeline = SubtitleTimeline(cues: cues)
+    init(cues: [SubtitleCue], options: BurnInOptions) throws {
+        texts = try cues.map { try SubtitleExporter.subtitleText(for: $0, kind: options.kind) }
+        baseFontSize = options.fontSize
+        timeline = SubtitleTimeline(cues: cues)
         var alignment = CTTextAlignment.center
         paragraphStyle = withUnsafePointer(to: &alignment) {
             CTParagraphStyleCreate([CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: $0)], 1)
@@ -263,7 +255,7 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
         let overlay: CIImage = try cache.withLock { state in
             let size = source.extent.size
             if state.indices != interval.cueIndices || state.size != size {
-                let text = try interval.cueIndices.map { try SubtitleExporter.subtitleText(for: cues[$0], kind: options.kind) }.joined(separator: "\n")
+                let text = interval.cueIndices.map { texts[$0] }.joined(separator: "\n")
                 let (frame, width, height, padding) = try layout(text: text, size: size, fonts: &state.fonts)
                 guard let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                               bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
@@ -293,7 +285,7 @@ fileprivate final class BurnInTextRenderer: @unchecked Sendable {
         guard size.width.isFinite, size.height.isFinite, size.width > 0, size.height > 0,
               size.width < Double(Int.max), size.height < Double(Int.max) else { throw BurnInError.invalidGeometry }
         // Scale configured 1080p-reference font size proportionally to target frame height.
-        var fontSize = options.fontSize * size.height / 1080
+        var fontSize = baseFontSize * size.height / 1080
         let width = Int((size.width * 0.9).rounded(.down))
         // Long dialogue uses the same complete, fitted layout in preview and export; shrink by 15% per step until it fits within 80% height.
         while fontSize > 0 {

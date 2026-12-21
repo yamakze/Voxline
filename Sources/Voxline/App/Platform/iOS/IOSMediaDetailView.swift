@@ -50,11 +50,7 @@ struct IOSMediaDetailView: View {
                     VStack(spacing: 0) {
                         playerSection(item, height: landscape ? max(120, geometry.size.height - 100) : min(260, geometry.size.height * 0.42))
                         HStack(spacing: 12) {
-                            Picker(L("字幕预览"), selection: $session.previewKind) {
-                                Text(L("原文")).tag(SRTOutputKind.source)
-                                Text(L("译文")).tag(SRTOutputKind.translation)
-                                Text(L("双语")).tag(SRTOutputKind.bilingual)
-                            }
+                            SubtitleKindPicker(title: L("字幕预览"), selection: $session.previewKind)
                             .pickerStyle(.segmented)
                             PlaybackRateMenu(playback: playback, compact: true)
                         }

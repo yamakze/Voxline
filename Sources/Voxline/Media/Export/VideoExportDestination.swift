@@ -1,3 +1,4 @@
+@preconcurrency import AVFoundation
 import Foundation
 import OSLog
 
@@ -53,6 +54,27 @@ final class VideoExportDestination {
             }
             guard allowOverwrite else { throw VideoExportFileError.fileAlreadyExists }
         }
+    }
+
+    /// Read the staged movie before replacing any user file. Container rounding can differ by a frame.
+    nonisolated(nonsending) func validatedTracks(in movie: AVAsset, duration: Double, invalid: any Error) async throws
+        -> (video: AVAssetTrack, audio: AVAssetTrack) {
+        let audio = try await movie.loadTracks(withMediaType: .audio)
+        let video = try await movie.loadTracks(withMediaType: .video)
+        let seconds = try await movie.load(.duration).seconds
+        guard audio.count == 1, video.count == 1, let sound = audio.first, let image = video.first,
+              seconds.isFinite, seconds > 0, abs(seconds - duration) < 0.5,
+              try await sound.load(.isDecodable), try await image.load(.isDecodable) else { throw invalid }
+        return (image, sound)
+    }
+
+    func discard(after error: Error, failure: (String) -> Error) throws -> Never {
+        do { try removeTemporaryFile() }
+        catch let cleanup {
+            throw failure(String(localized: "\(error.localizedDescription)；临时文件清理失败：\(cleanup.localizedDescription)", bundle: voxlineLocalizationBundle))
+        }
+        if Task.isCancelled { throw CancellationError() }
+        throw error
     }
 
     func publish() throws {

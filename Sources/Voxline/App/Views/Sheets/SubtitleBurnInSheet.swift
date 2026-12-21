@@ -10,7 +10,6 @@ import VoxlineMedia
 struct SubtitleBurnInSheet: View {
     @State private var session: SubtitleBurnInSession
     #if os(iOS)
-    @State private var showPreviewPlayer = false
     @State private var sharingFile: TemporaryExportFile?
     #endif
 
@@ -21,11 +20,7 @@ struct SubtitleBurnInSheet: View {
     init(session: SubtitleBurnInSession) { _session = State(initialValue: session) }
 
     private var isBusy: Bool {
-        #if os(macOS)
-        session.isPreparing || session.isExporting || self.session.isChoosingDestination
-        #else
-        session.isPreparing || session.isExporting
-        #endif
+        session.isPreparing || session.isExporting || session.isChoosingDestination
     }
 
     var body: some View {
@@ -53,9 +48,6 @@ struct SubtitleBurnInSheet: View {
             #endif
         }
         #if os(iOS)
-        .sheet(isPresented: $showPreviewPlayer) {
-            if let url = session.exportedURL { IOSExportVideoPreview(url: url, retainedFile: session.temporaryExport) }
-        }
         .sheet(item: $sharingFile) { ShareActivitySheet(file: $0) }
         #endif
         .interactiveDismissDisabled(session.isExporting)
@@ -87,11 +79,7 @@ struct SubtitleBurnInSheet: View {
                     }
                 }
                 Form {
-                    Picker(L("字幕"), selection: $session.options.kind) {
-                        Text(L("原文")).tag(SRTOutputKind.source)
-                        Text(L("译文")).tag(SRTOutputKind.translation)
-                        Text(L("双语")).tag(SRTOutputKind.bilingual)
-                    }
+                    SubtitleKindPicker(title: L("字幕"), selection: $session.options.kind)
                     Picker(L("编码"), selection: $session.options.codec) {
                         ForEach(BurnInCodec.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
@@ -111,10 +99,7 @@ struct SubtitleBurnInSheet: View {
             }
             if let errorMessage = session.errorMessage { Text(errorMessage).foregroundStyle(.red).textSelection(.enabled) }
             if session.isExporting { ProgressView(value: session.progress) }
-            if let exportedURL = session.exportedURL {
-                Label(L("已导出：\(exportedURL.lastPathComponent)"), systemImage: "checkmark.circle.fill")
-                Button(L("在访达中显示")) { NSWorkspace.shared.activateFileViewerSelecting([exportedURL]) }
-            }
+            if let url = session.exportedURL { ExportedMovie(url: url) }
         }
         .padding(20)
         #else
@@ -153,11 +138,7 @@ struct SubtitleBurnInSheet: View {
                 .padding(14).background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
 
                 VStack(spacing: 14) {
-                    Picker(L("字幕类型"), selection: $session.options.kind) {
-                        Text(L("原文")).tag(SRTOutputKind.source)
-                        Text(L("译文")).tag(SRTOutputKind.translation)
-                        Text(L("双语")).tag(SRTOutputKind.bilingual)
-                    }
+                    SubtitleKindPicker(title: L("字幕类型"), selection: $session.options.kind)
                     .pickerStyle(.segmented)
 
                     HStack(spacing: 12) {
@@ -183,18 +164,12 @@ struct SubtitleBurnInSheet: View {
                 VStack(spacing: 12) {
                     if let errorMessage = session.errorMessage { InlineBanner(errorMessage, tone: .error, icon: "exclamationmark.circle") }
                     if session.isExporting {
-                        VStack(spacing: 8) {
-                            ProgressView(value: session.progress)
-                            HStack {
-                                Text(String(format: L("正在导出 %.0f%%"), locale: .current, session.progress * 100)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                Spacer()
-                                Button(L("取消")) { session.cancel() }.font(.caption).foregroundStyle(.red)
-                            }
-                        }
+                        VideoExportProgress(session: session,
+                            label: String(format: L("正在导出 %.0f%%"), locale: .current, session.progress * 100))
                     } else if let file = session.temporaryExport {
                         Label(L("导出完成"), systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.subheadline.bold())
                         HStack(spacing: 12) {
-                            Button { showPreviewPlayer = true } label: { Label(L("预览视频"), systemImage: "play.circle") }.buttonStyle(.bordered)
+                            MoviePreviewButton(title: L("预览视频"), file: file).buttonStyle(.bordered)
                             Button { sharingFile = file } label: { Label(L("保存或分享"), systemImage: "square.and.arrow.up") }.buttonStyle(.borderedProminent)
                         }
                     } else {
