@@ -120,7 +120,7 @@ public final class SharedTaskDocuments {
     }
 
     /// Bounded concurrent loading for multi-document refreshes and directory scans.
-    func loadTasks(_ urls: [URL], maxConcurrency: Int = 6) async -> [(url: URL, result: Result<ProcessingTask, any Error>)] {
+    func loadTasks(_ urls: [URL], maxConcurrency: Int = 6, recordSnapshot: Bool = true) async -> [(url: URL, result: Result<ProcessingTask, any Error>)] {
         guard !urls.isEmpty else { return [] }
         let limit = max(1, maxConcurrency)
         struct LoadJob: Sendable {
@@ -158,7 +158,7 @@ public final class SharedTaskDocuments {
             for await (job, result) in group {
                 enqueueNext()
                 ordered[job.index] = result.map { loaded in
-                    if job.localData == nil, pending[job.key] == nil, snapshots[job.key] == job.baseline {
+                    if recordSnapshot, job.localData == nil, pending[job.key] == nil, snapshots[job.key] == job.baseline {
                         snapshots[job.key] = loaded.data
                     }
                     return loaded.task
@@ -170,42 +170,23 @@ public final class SharedTaskDocuments {
 
     func writeValidated(_ data: Data, to url: URL) throws {
         let key = url.standardizedFileURL
-        let expected = snapshots[key]
-        try Self.coordinateWrite(url, options: [], presenter: presenterBox.value) { coordinatedURL in
-            try Self.checkCurrentVersion(at: coordinatedURL, expected: expected)
-            try data.write(to: coordinatedURL, options: .atomic)
-        }
+        try Self.write(data, to: url, expected: snapshots[key], presenter: presenterBox.value)
         snapshots[key] = data
     }
 
     func writeValidatedAsync(_ data: Data, to url: URL) async throws {
         let key = url.standardizedFileURL
         let expected = snapshots[key]
-        let presenter = presenterBox
-        try await Task.detached(priority: .utility) {
-            try Self.coordinateWrite(url, options: [], presenter: presenter.value) { coordinatedURL in
-                try Self.checkCurrentVersion(at: coordinatedURL, expected: expected)
-                try data.write(to: coordinatedURL, options: .atomic)
-            }
+        try await Task.detached(priority: .utility) { [presenterBox] in
+            try Self.write(data, to: url, expected: expected, presenter: presenterBox.value)
         }.value
         snapshots[key] = data
     }
 
     func readTaskAsync(_ url: URL, recordSnapshot: Bool = true) async throws -> ProcessingTask {
-        let key = url.standardizedFileURL
-        if let checkpoint = pending[key] {
-            return try await Task.detached(priority: .utility) {
-                try TaskDocumentCodec.decode(checkpoint.data)
-            }.value
-        }
-        let presenter = presenterBox
-        let (data, task) = try await Task.detached(priority: .utility) {
-            let data = try Self.coordinatedRead(url, presenter: presenter.value)
-            let task = try TaskDocumentCodec.decode(data)
-            return (data, task)
-        }.value
-        if recordSnapshot, pending[key] == nil { snapshots[key] = data }
-        return task
+        let loaded = await loadTasks([url], recordSnapshot: recordSnapshot)
+        guard let entry = loaded.first else { throw CocoaError(.fileReadUnknown) }
+        return try entry.result.get()
     }
 
     /// Durable local recovery precedes cloud publication. The first cloud version remains the baseline.
@@ -256,10 +237,9 @@ public final class SharedTaskDocuments {
             }
             guard let checkpoint = pending[key], let recoveryDirectory else { return }
             let presenter = presenterBox
-            let task = Task<Void, any Error> {
-                try await Task.detached(priority: .utility) {
-                    try Self.performPublish(checkpoint: checkpoint, url: url, presenter: presenter.value)
-                }.value
+            let task = Task.detached(priority: .utility) {
+                try Self.write(checkpoint.data, to: url, expected: checkpoint.expectedCloudData,
+                               presenter: presenter.value, replayingCheckpoint: true)
             }
             inFlightPublishes[key] = task
             do {
@@ -305,20 +285,14 @@ public final class SharedTaskDocuments {
         onPublicationStateChanged?()
     }
 
-    nonisolated private static func performPublish(checkpoint: LocalCheckpoint, url: URL, presenter: (any NSFilePresenter)?) throws {
-        try coordinateWrite(url, options: [], presenter: presenter) { destination in
-            try Self.requireDownloaded(destination, allowingMissing: true)
-            guard NSFileVersion.unresolvedConflictVersionsOfItem(at: destination)?.isEmpty != false else {
-                throw SharedDocumentError.conflict
-            }
-            // A crash after cloud write but before removing the recovery record is already published.
-            let current: Data?
-            do { current = try Data(contentsOf: destination) }
-            catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
-            if current != checkpoint.data {
-                guard current == checkpoint.expectedCloudData else { throw SharedDocumentError.changed }
-                try checkpoint.data.write(to: destination, options: .atomic)
-            }
+    nonisolated private static func write(_ data: Data, to url: URL, expected: Data?,
+                                          presenter: (any NSFilePresenter)?, replayingCheckpoint: Bool = false) throws {
+        try NSFileCoordinator(filePresenter: presenter).write(at: url) { destination in
+            let current = try currentVersion(at: destination)
+            // A crash can leave a successfully published checkpoint in local recovery.
+            if replayingCheckpoint && current == data { return }
+            guard current == expected else { throw SharedDocumentError.changed }
+            try data.write(to: destination, options: .atomic)
         }
     }
 
@@ -328,8 +302,8 @@ public final class SharedTaskDocuments {
         let expected = snapshots[key]
         let presenter = presenterBox
         try await Task.detached(priority: .utility) {
-            try Self.coordinateWrite(url, options: .forDeleting, presenter: presenter.value) { coordinatedURL in
-                try Self.checkCurrentVersion(at: coordinatedURL, expected: expected)
+            try NSFileCoordinator(filePresenter: presenter.value).write(at: url, options: .forDeleting) { coordinatedURL in
+                guard try Self.currentVersion(at: coordinatedURL) == expected else { throw SharedDocumentError.changed }
                 try FileManager.default.removeItem(at: coordinatedURL)
             }
         }.value
@@ -338,13 +312,11 @@ public final class SharedTaskDocuments {
         onPublicationStateChanged?()
     }
 
-    nonisolated private static func checkCurrentVersion(at url: URL, expected: Data?) throws {
+    nonisolated private static func currentVersion(at url: URL) throws -> Data? {
         try Self.requireDownloaded(url, allowingMissing: true)
         guard NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty != false else { throw SharedDocumentError.conflict }
-        let current: Data?
-        do { current = try Data(contentsOf: url) }
-        catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
-        guard current == expected else { throw SharedDocumentError.changed }
+        do { return try Data(contentsOf: url) }
+        catch let error as CocoaError where error.code == .fileReadNoSuchFile { return nil }
     }
 
     public struct Version: Identifiable, Sendable {
@@ -435,10 +407,9 @@ public final class SharedTaskDocuments {
 
     private func prepareResolution(_ id: UUID, at url: URL) throws -> ResolutionSnapshot {
         guard let selected = presentedVersions[id], selected.url == url,
-              selected.task != nil, pending[url.standardizedFileURL]?.data == presentedLocalData else {
+              var chosen = selected.task, pending[url.standardizedFileURL]?.data == presentedLocalData else {
             throw SharedDocumentError.changed
         }
-        var chosen = try TaskDocumentCodec.decode(selected.data)
         chosen.interruptRunningItems()
         let data = try TaskDocumentCodec.encode(chosen)
         let presented = presentedVersions.values.filter { $0.url == url }
@@ -449,7 +420,7 @@ public final class SharedTaskDocuments {
 
     nonisolated private static func applyResolution(_ snapshot: ResolutionSnapshot, at url: URL, presenter: (any NSFilePresenter)?) throws -> [(URL, Data)] {
         var extraSnapshots: [(URL, Data)] = []
-        try coordinateWrite(url, options: [], presenter: presenter) { coordinatedURL in
+        try NSFileCoordinator(filePresenter: presenter).write(at: url) { coordinatedURL in
             let current: Data?
             do { current = try Data(contentsOf: coordinatedURL) }
             catch let error as CocoaError where error.code == .fileReadNoSuchFile { current = nil }
@@ -523,14 +494,7 @@ public final class SharedTaskDocuments {
     nonisolated private static func coordinatedRead(_ url: URL, allowingConflict: Bool = false, presenter: (any NSFilePresenter)? = nil) throws -> Data {
         try Self.requireDownloaded(url, allowingMissing: false)
         if !allowingConflict, NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty == false { throw SharedDocumentError.conflict }
-        var result: Result<Data, any Error>?
-        var error: NSError?
-        NSFileCoordinator(filePresenter: presenter).coordinate(readingItemAt: url, options: [], error: &error) { coordinatedURL in
-            result = Result { try Data(contentsOf: coordinatedURL) }
-        }
-        if let error { throw error }
-        guard let result else { throw CocoaError(.fileReadUnknown) }
-        return try result.get()
+        return try NSFileCoordinator(filePresenter: presenter).read(at: url) { try Data(contentsOf: $0) }
     }
 
     nonisolated private static func requireDownloaded(_ url: URL, allowingMissing: Bool) throws {
@@ -543,15 +507,22 @@ public final class SharedTaskDocuments {
             throw CocoaError(.fileReadNoSuchFile)
         }
     }
+}
 
-    nonisolated private static func coordinateWrite(_ url: URL, options: NSFileCoordinator.WritingOptions,
-                                                    presenter: (any NSFilePresenter)? = nil,
-                                                    operation: (URL) throws -> Void) throws {
-        var result: Result<Void, any Error>?
+extension NSFileCoordinator {
+    func read<T>(at url: URL, _ operation: (URL) throws -> T) throws -> T {
+        var result: Result<T, Error>?
         var error: NSError?
-        NSFileCoordinator(filePresenter: presenter).coordinate(writingItemAt: url, options: options, error: &error) { coordinatedURL in
-            result = Result { try operation(coordinatedURL) }
-        }
+        coordinate(readingItemAt: url, options: [], error: &error) { source in result = Result { try operation(source) } }
+        if let error { throw error }
+        guard let result else { throw CocoaError(.fileReadUnknown) }
+        return try result.get()
+    }
+
+    func write(at url: URL, options: WritingOptions = [], _ operation: (URL) throws -> Void) throws {
+        var result: Result<Void, Error>?
+        var error: NSError?
+        coordinate(writingItemAt: url, options: options, error: &error) { target in result = Result { try operation(target) } }
         if let error { throw error }
         guard let result else { throw CocoaError(.fileWriteUnknown) }
         try result.get()

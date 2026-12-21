@@ -367,8 +367,7 @@ public final class TaskLibrary {
         let documents = sharedDocuments
         if let documents, documents.contains(url), let task = entry.task {
             try await documents.publishCheckpointAsync(at: url)
-            var current = try await documents.readTaskAsync(url, recordSnapshot: false)
-            current.interruptRunningItems()
+            let current = try await documents.readTaskAsync(url, recordSnapshot: false)
             guard current == task else { throw SharedDocumentError.changed }
         }
         let remainingOrder = orderedEntryIDs.filter { $0 != entry.id }
