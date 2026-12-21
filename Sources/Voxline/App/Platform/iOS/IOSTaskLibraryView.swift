@@ -7,14 +7,14 @@ import VoxlineWorkflow
 struct IOSTaskLibraryView: View {
     @State private var library = IOSTaskLibrary.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
+    @State private var importOperation: Task<Void, Never>?
     @State private var importing = false
     @State private var deletingTask: ProcessingTask?
     @State private var replacement: ProcessingTask?
     @State private var newTaskDraft: ProcessingTask?
     @State private var navigationPath = NavigationPath()
-    @State private var sharingFile: TemporaryExportFile?
+    @State private var sharing = IOSExportHelper()
     @State private var conflictResolutionTaskID: UUID?
-    @State private var fileOperation: Task<Void, Never>?
 
     var body: some View {
         NavigationStack(path: $navigationPath) {
@@ -42,7 +42,7 @@ struct IOSTaskLibraryView: View {
                     navigationPath.append(prepared.id)
                 }
             }
-            .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
+            .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
             .sheet(isPresented: Binding(get: { conflictResolutionTaskID != nil }, set: { if !$0 { conflictResolutionTaskID = nil } })) {
                 if let taskID = conflictResolutionTaskID {
                     TaskConflictResolutionSheet(taskID: taskID) { syncSettings.refresh() }
@@ -56,7 +56,7 @@ struct IOSTaskLibraryView: View {
             }
             .errorAlert(L("任务操作失败"), message: Binding(get: { library.errorMessage }, set: { library.errorMessage = $0 }))
             .task { await library.load() }
-            .onDisappear { fileOperation?.cancel() }
+            .onDisappear { importOperation?.cancel(); sharing.cancel() }
             .onOpenURL { importTask($0) }
             .confirmationDialog(L("删除任务？"), isPresented: Binding(get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } }), titleVisibility: .visible) {
                 Button(L("删除"), role: .destructive) {
@@ -188,8 +188,9 @@ struct IOSTaskLibraryView: View {
     }
 
     private func importTask(_ url: URL) {
-        fileOperation?.cancel()
-        fileOperation = Task {
+        sharing.cancel()
+        importOperation?.cancel()
+        importOperation = Task {
             do {
                 let task = try await library.readImportedTask(from: url)
                 try Task.checkCancellation()
@@ -200,15 +201,8 @@ struct IOSTaskLibraryView: View {
     }
 
     private func shareTask(_ task: ProcessingTask) {
-        fileOperation?.cancel()
-        fileOperation = Task {
-            do {
-                let file = try await IOSExportHelper.prepareTaskArchive(for: task)
-                try Task.checkCancellation()
-                sharingFile = file
-            } catch is CancellationError { return }
-            catch { library.errorMessage = error.localizedDescription }
-        }
+        importOperation?.cancel()
+        sharing.share({ try await IOSExportHelper.prepareTaskArchive(for: task) }) { library.errorMessage = $0 }
     }
 }
 
@@ -219,10 +213,9 @@ private struct IOSTaskDetailView: View {
     @State private var configuringTask = false
     @State private var showConflictSheet = false
     @State private var errorMessage: String?
-    @State private var sharingFile: TemporaryExportFile?
+    @State private var sharing = IOSExportHelper()
     @State private var changingCloudService = false
     @State private var selectedMediaID: UUID?
-    @State private var fileOperation: Task<Void, Never>?
 
     private var fileState: TaskSyncCoordinator.FileState? {
         library.storage.url(for: taskID).flatMap { syncSettings.fileStates[$0.standardizedFileURL] }
@@ -310,7 +303,7 @@ private struct IOSTaskDetailView: View {
                 }
             }
             .navigationDestination(item: $selectedMediaID) { IOSMediaDetailView(library: library, taskID: taskID, mediaID: $0) }
-            .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
+            .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
             .sheet(isPresented: $changingCloudService) {
                 if let cloud = task.parameters.transcription.cloud {
                     ChangeCloudTranscriptionServiceSheet(currentCloud: cloud, task: task) { try library.save($0) }
@@ -323,22 +316,14 @@ private struct IOSTaskDetailView: View {
                 TaskConflictResolutionSheet(taskID: taskID, draftTask: task) { syncSettings.refresh() }
             }
             .errorAlert(L("无法处理“\(task.title)”"), message: $errorMessage)
-            .onDisappear { fileOperation?.cancel() }
+            .onDisappear { sharing.cancel() }
         } else {
             ContentUnavailableView(L("任务不存在"), systemImage: "tray")
         }
     }
 
     private func shareTask(_ task: ProcessingTask) {
-        fileOperation?.cancel()
-        fileOperation = Task {
-            do {
-                let file = try await IOSExportHelper.prepareTaskArchive(for: task)
-                try Task.checkCancellation()
-                sharingFile = file
-            } catch is CancellationError { return }
-            catch { errorMessage = error.localizedDescription }
-        }
+        sharing.share({ try await IOSExportHelper.prepareTaskArchive(for: task) }) { errorMessage = $0 }
     }
 }
 

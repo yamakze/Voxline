@@ -56,7 +56,7 @@ struct SubtitleBurnInSheet: View {
         .sheet(isPresented: $showPreviewPlayer) {
             if let url = session.exportedURL { IOSExportVideoPreview(url: url, retainedFile: session.temporaryExport) }
         }
-        .sheet(item: $sharingFile) { file in ShareActivitySheet(activityItems: [file.url], retainedFile: file) }
+        .sheet(item: $sharingFile) { ShareActivitySheet(file: $0) }
         #endif
         .interactiveDismissDisabled(session.isExporting)
         .onDisappear { VideoExportShelf.shared.dismiss(.burnIn(session)) }

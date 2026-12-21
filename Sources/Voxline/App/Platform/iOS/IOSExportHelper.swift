@@ -4,7 +4,26 @@ import AVKit
 import UIKit
 import VoxlineCore
 
-enum IOSExportHelper {
+@Observable @MainActor
+final class IOSExportHelper {
+    var file: TemporaryExportFile?
+    @ObservationIgnored private var operation: Task<Void, Never>?
+
+    func cancel() { operation?.cancel() }
+
+    func share(_ prepare: @escaping @MainActor () async throws -> TemporaryExportFile,
+               onError: @escaping @MainActor (String) -> Void) {
+        cancel()
+        operation = Task {
+            do {
+                let prepared = try await prepare()
+                try Task.checkCancellation()
+                file = prepared
+            } catch is CancellationError { return }
+            catch { onError(error.localizedDescription) }
+        }
+    }
+
     @concurrent
     static func prepareSRT(for item: TaskMediaItem, kind: SRTOutputKind) async throws -> TemporaryExportFile {
         let fileName = SubtitleExporter.suggestedFileName(mediaTitle: item.media?.fileName ?? item.title, kind: kind)
@@ -29,13 +48,12 @@ enum IOSExportHelper {
 }
 
 struct ShareActivitySheet: UIViewControllerRepresentable {
-    let activityItems: [Any]
-    var retainedFile: TemporaryExportFile? = nil
+    let file: TemporaryExportFile
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-        controller.completionWithItemsHandler = { [retainedFile] _, _, _, _ in
-            withExtendedLifetime(retainedFile) { }
+        let controller = UIActivityViewController(activityItems: [file.url], applicationActivities: nil)
+        controller.completionWithItemsHandler = { [file] _, _, _, _ in
+            withExtendedLifetime(file) { }
         }
         return controller
     }

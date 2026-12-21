@@ -23,13 +23,7 @@ struct IOSMediaDetailView: View {
     @State private var uncommittedPhotoURL: URL?
     @State private var association: IOSMediaAssociationCandidate?
     @State private var localAssociationRevision = 0
-    @State private var showingOffset = false
-    @State private var structureState = SubtitleStructureState()
-    @State private var sharingFile: TemporaryExportFile?
-    @State private var fileOperation: Task<Void, Never>?
-    @State private var showingEmbedding = false
-    @State private var showingBurnIn = false
-    @State private var importState = SubtitleImportState()
+    @State private var sharing = IOSExportHelper()
 
     init(library: IOSTaskLibrary, taskID: UUID, mediaID: UUID) {
         self.library = library; self.taskID = taskID; self.mediaID = mediaID
@@ -37,7 +31,10 @@ struct IOSMediaDetailView: View {
         _session = State(initialValue: ProofreadingSession(previewKind: item?.cues.contains(where: \.hasTranslation) == true ? .bilingual : .source))
     }
 
-    private var task: ProcessingTask? { library.task(taskID) }
+    private func commit(_ updated: TaskMediaItem, _ original: TaskMediaItem) throws {
+        try library.storage.updateItem(updated, taskID: taskID, comparedTo: original)
+    }
+
     private var item: TaskMediaItem? { library.task(taskID)?.items.first { $0.id == mediaID } }
 
     var body: some View {
@@ -74,13 +71,13 @@ struct IOSMediaDetailView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     if session.isSelecting {
                         Button(L("完成")) {
-                            withAnimation(.easeInOut(duration: 0.2)) { session.isSelecting = false; session.selectedCueIDs.removeAll() }
+                            withAnimation(.easeInOut(duration: 0.2)) { session.endSelection() }
                         }
                         .bold().accessibilityLabel(L("完成选择"))
                     } else {
                         Button {
                             guard let current = self.item else { return }
-                            do { try session.undo(in: current) { try library.storage.updateItem($0, taskID: taskID, comparedTo: $1) } }
+                            do { try session.undo(in: current, onCommit: commit) }
                             catch { session.errorMessage = error.localizedDescription }
                         } label: { Image(systemName: "arrow.uturn.backward") }
                             .disabled(!session.canUndo(in: item) || library.queue.taskID == taskID).accessibilityLabel(L("撤销"))
@@ -132,47 +129,14 @@ struct IOSMediaDetailView: View {
             .sheet(item: $session.editingSnapshot) { _ in
                 IOSSubtitleEditor(session: session) {
                     guard let current = self.item else { throw TaskValidationError.taskChanged }
-                    try session.saveEditing(in: current) { try library.storage.updateItem($0, taskID: taskID, comparedTo: $1) }
+                    try session.saveEditing(in: current, onCommit: commit)
                 }
             }
-            .sheet(isPresented: $showingOffset) {
-                TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, originalCues in
-                    guard var updated = self.item, updated.cues == originalCues else { throw CheckpointError.editedCue }
-                    let original = updated
-                    try updated.replaceSubtitles(shifted, comparedTo: originalCues)
-                    try session.saveChanges(updated, comparedTo: original) { try library.storage.updateItem($0, taskID: taskID, comparedTo: $1) }
-                }
-            }
-            .sheet(isPresented: $showingEmbedding) { SubtitleEmbeddingSheet(item: item, task: task) }
-            .sheet(isPresented: $showingBurnIn) { SubtitleBurnInSheet(item: item) }
-            .sheet(item: $sharingFile) { ShareActivitySheet(activityItems: [$0.url], retainedFile: $0) }
-            .subtitleStructureSheets(state: structureState, item: item, session: session) { updated, original in
-                try library.storage.updateItem(updated, taskID: taskID, comparedTo: original)
-                session.selectedCueIDs.removeAll(); session.isSelecting = false
-            }
-            .confirmationDialog(L("重新翻译所选字幕？"), isPresented: Binding(get: { session.retranslatingCues != nil }, set: { if !$0 { session.retranslatingCues = nil } }), titleVisibility: .visible) {
-                if let selected = session.retranslatingCues {
-                    Button(L("重译")) {
-                        do {
-                            try library.queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: selected.map(\.id))
-                            session.isSelecting = false; session.selectedCueIDs.removeAll()
-                        } catch { session.errorMessage = error.localizedDescription }
-                    }
-                }
-                Button(L("取消"), role: .cancel) {}
-            }
-            .subtitleImportSheets(state: importState, item: item, taskID: taskID, library: library.storage, session: session) {
-                try library.storage.updateItem($0, taskID: taskID, comparedTo: $1)
-            }
-            .errorAlert(L("无法更新“\(item.title)”的字幕"), message: $session.errorMessage)
-            .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
-                await playback.loadMedia(for: item)
-            }
-            .onChange(of: item.cues) { _, cues in session.updateSubtitles(cues); playback.updateSubtitles(cues) }
-            .onAppear { session.updateSubtitles(item.cues) }
-            .task(id: session.searchQuery) { await session.refreshSearchResults() }
+            .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
+            .modifier(ProofreadingSheets(session: session, item: item, taskID: taskID, library: library.storage,
+                queue: library.queue, playback: playback, localAssociationRevision: localAssociationRevision))
             .onDisappear {
-                fileOperation?.cancel(); photoLoadTask?.cancel(); playback.releaseMedia()
+                sharing.cancel(); photoLoadTask?.cancel()
                 if let stale = uncommittedPhotoURL {
                     ManagedMediaStore.shared.discard([stale])
                     uncommittedPhotoURL = nil
@@ -263,7 +227,7 @@ struct IOSMediaDetailView: View {
                 if item.cues.isEmpty {
                     VStack(spacing: 12) {
                         ContentUnavailableView(L("暂无字幕内容"), systemImage: "character.bubble")
-                        Button(L("导入原文字幕…")) { importState.presentation = .original }
+                        Button(L("导入原文字幕…")) { session.sheet = .original }
                             .buttonStyle(.borderedProminent).controlSize(.small).disabled(library.queue.taskID == taskID || item.media == nil)
                     }
                     .padding(.vertical, 30)
@@ -272,18 +236,12 @@ struct IOSMediaDetailView: View {
                 let canRetranslate = library.queue.taskID == nil && item.canRetranslate
                 ForEach(session.visibleCues) { cue in
                     ProofreadingCueRow(
-                        cue: cue, nextCue: session.nextCue(after: cue), session: session,
+                        cue: cue, session: session,
                         isActive: activeIDs.contains(cue.id),
                         canRetranslate: canRetranslate, isTaskRunning: library.queue.taskID == taskID,
                         onSeek: { followsPlayback = true; playback.seek(toMilliseconds: $0) },
-                        onRetranslate: { cue in
-                            do { try library.queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: [cue.id]) }
-                            catch { session.errorMessage = error.localizedDescription }
-                        },
-                        onAdjustTiming: { structureState.presentation = .timing($0) },
-                        onSplit: { structureState.presentation = .splitting($0) },
-                        onMerge: { structureState.presentation = .merging($0) },
-                        onDelete: { deleteCues([$0], in: item) }
+                        onRetranslate: { session.retranslate([$0], taskID: taskID, mediaID: mediaID, queue: library.queue) },
+                        onDelete: { session.delete([$0], in: item, onCommit: commit) }
                     )
                     .id(cue.id)
                 }
@@ -308,7 +266,7 @@ struct IOSMediaDetailView: View {
             Text(L("已选 \(session.selectedCueIDs.count) 句")).font(.caption.bold()).foregroundStyle(.secondary)
             Spacer()
             if let adjacent = selectedAdjacentCues(in: item) {
-                Button { structureState.presentation = .merging(adjacent) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
+                Button { session.sheet = .merging(adjacent) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
                     .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID == taskID)
             }
             if item.canRetranslate {
@@ -318,7 +276,7 @@ struct IOSMediaDetailView: View {
                 .buttonStyle(.borderedProminent).controlSize(.small).disabled(session.selectedCueIDs.isEmpty || library.queue.taskID != nil)
             }
             Button(role: .destructive) {
-                deleteCues(item.cues.filter { session.selectedCueIDs.contains($0.id) }, in: item, clearSelection: true)
+                session.delete(item.cues.filter { session.selectedCueIDs.contains($0.id) }, in: item, onCommit: commit)
             } label: { Image(systemName: "trash").font(.subheadline) }
                 .buttonStyle(.bordered).controlSize(.small).tint(.red)
                 .disabled(session.selectedCueIDs.isEmpty || library.queue.taskID == taskID).accessibilityLabel(L("删除"))
@@ -329,13 +287,13 @@ struct IOSMediaDetailView: View {
 
     private func mediaActionMenu(_ item: TaskMediaItem) -> some View {
         Menu {
-            Button(L("添加字幕…"), systemImage: "plus") { structureState.insert(at: playback.currentTimeSeconds) }.disabled(library.queue.taskID == taskID)
+            Button(L("添加字幕…"), systemImage: "plus") { session.sheet = .insertion(startSeconds: playback.currentTimeSeconds) }.disabled(library.queue.taskID == taskID)
             if !item.cues.isEmpty {
                 Button(L("选择字幕…"), systemImage: "checkmark.circle") { withAnimation(.easeInOut(duration: 0.2)) { session.isSelecting = true } }
                     .disabled(library.queue.taskID == taskID)
             }
             Divider()
-            SubtitleImportActions(state: importState, item: item, isDisabled: library.queue.taskID == taskID || session.editingSnapshot != nil)
+            SubtitleImportActions(session: session, item: item, isDisabled: library.queue.taskID == taskID || session.editingSnapshot != nil)
             Divider()
             Menu {
                 Button(L("导出原文字幕 (.srt)"), systemImage: "doc.text") { shareSRT(kind: .source, item: item) }.disabled(item.cues.isEmpty)
@@ -343,8 +301,8 @@ struct IOSMediaDetailView: View {
                 Button(L("导出双语字幕 (.srt)"), systemImage: "doc.on.doc") { shareSRT(kind: .bilingual, item: item) }.disabled(item.cues.isEmpty)
                 if item.kind == .video {
                     Divider()
-                    Button(L("内封软字幕视频 (.mp4)…"), systemImage: "captions.bubble") { showingEmbedding = true }.disabled(item.cues.isEmpty)
-                    Button(L("烧录字幕视频 (.mp4)…"), systemImage: "film") { showingBurnIn = true }.disabled(item.cues.isEmpty)
+                    Button(L("内封软字幕视频 (.mp4)…"), systemImage: "captions.bubble") { session.sheet = .embedding }.disabled(item.cues.isEmpty)
+                    Button(L("烧录字幕视频 (.mp4)…"), systemImage: "film") { session.sheet = .burnIn }.disabled(item.cues.isEmpty)
                 }
             } label: { Label(L("导出与分享"), systemImage: "square.and.arrow.up") }
             Divider()
@@ -364,7 +322,7 @@ struct IOSMediaDetailView: View {
             if item.kind == .video {
                 Button(L("从相册关联视频…"), systemImage: "photo.on.rectangle") { importingPhotoVideo = true }
             }
-            Button(L("整体时间偏移…"), systemImage: "clock") { showingOffset = true }
+            Button(L("整体时间偏移…"), systemImage: "clock") { session.sheet = .offset }
         } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             .menuIndicator(.hidden).accessibilityLabel(L("媒体操作"))
     }
@@ -377,26 +335,8 @@ struct IOSMediaDetailView: View {
         return indexed.map(\.element)
     }
 
-    private func deleteCues(_ targets: [SubtitleCue], in item: TaskMediaItem, clearSelection: Bool = false) {
-        guard !targets.isEmpty else { return }
-        do {
-            var updated = item
-            try updated.deleteSubtitles(comparedTo: targets)
-            try session.saveChanges(updated, comparedTo: item) { try library.storage.updateItem($0, taskID: taskID, comparedTo: $1) }
-            if clearSelection { session.selectedCueIDs.removeAll(); session.isSelecting = false }
-        } catch { session.errorMessage = error.localizedDescription }
-    }
-
     private func shareSRT(kind: SRTOutputKind, item: TaskMediaItem) {
-        fileOperation?.cancel()
-        fileOperation = Task {
-            do {
-                let file = try await IOSExportHelper.prepareSRT(for: item, kind: kind)
-                try Task.checkCancellation()
-                sharingFile = file
-            } catch is CancellationError { return }
-            catch { session.errorMessage = error.localizedDescription }
-        }
+        sharing.share({ try await IOSExportHelper.prepareSRT(for: item, kind: kind) }) { session.errorMessage = $0 }
     }
 }
 

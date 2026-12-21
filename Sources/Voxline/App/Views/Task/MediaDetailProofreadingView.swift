@@ -22,14 +22,9 @@ public struct MediaDetailProofreadingView: View {
     @State private var queue = TaskProcessingQueue.shared
     @FocusState private var isSearchFocused: Bool
 
-    @State private var showTimeOffsetSheet = false
     @State private var showSRTExportSheet = false
-    @State private var showEmbeddingSheet = false
-    @State private var showBurnInSheet = false
     @State private var showRelinkSheet = false
     @State private var localAssociationRevision = 0
-    @State private var importState = SubtitleImportState()
-    @State private var structureState = SubtitleStructureState()
 
     let onBack: () -> Void
 
@@ -60,28 +55,13 @@ public struct MediaDetailProofreadingView: View {
             if let id { scrollTarget = id } else { workspaceFocused = true }
         }
         .toolbar { toolbarItems }
-        .errorAlert(L("无法更新“\(item.title)”的字幕"), message: $session.errorMessage)
-        .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
-            await playbackController.loadMedia(for: item)
-        }
-        .onChange(of: item.cues) { _, cues in session.updateSubtitles(cues); playbackController.updateSubtitles(cues) }
+        .modifier(ProofreadingSheets(session: session, item: item, taskID: taskID, library: .shared,
+            queue: queue, playback: playbackController, localAssociationRevision: localAssociationRevision))
         .onChange(of: playbackController.errorMessage) { _, message in if playbackController.isReady, let message { session.errorMessage = message } }
-        .onAppear { session.updateSubtitles(item.cues); workspaceFocused = true }
-        .task(id: session.searchQuery) { await session.refreshSearchResults() }
-        .onDisappear { playbackController.releaseMedia() }
-        .sheet(isPresented: $showTimeOffsetSheet) {
-            TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, originalCues in
-                guard item.cues == originalCues else { throw CheckpointError.editedCue }
-                var updated = item
-                try updated.replaceSubtitles(shifted, comparedTo: originalCues)
-                try session.saveChanges(updated, comparedTo: item, onCommit: onCommit)
-            }
-        }
+        .onAppear { workspaceFocused = true }
         .sheet(isPresented: $showSRTExportSheet) {
             SRTExportSheet(mediaTitle: item.media?.fileName ?? item.title, cues: item.cues, media: item.media, initialKind: initialOutputKind)
         }
-        .sheet(isPresented: $showEmbeddingSheet) { SubtitleEmbeddingSheet(item: item, task: TaskLibrary.shared.task(for: taskID)) }
-        .sheet(isPresented: $showBurnInSheet) { SubtitleBurnInSheet(item: item) }
         .sheet(isPresented: $showRelinkSheet) {
             MediaRelinkSheet(item: item) { updated, original in
                 if updated != original { try onCommit(updated, original) }
@@ -90,17 +70,6 @@ public struct MediaDetailProofreadingView: View {
                     localAssociationRevision += 1
                 }
             }
-        }
-        .subtitleImportSheets(state: importState, item: item, taskID: taskID, library: TaskLibrary.shared, session: session, onCommit: onCommit)
-        .subtitleStructureSheets(state: structureState, item: item, session: session, onCommit: onCommit)
-        .confirmationDialog(L("重新翻译全部字幕？"), isPresented: Binding(get: { session.retranslatingCues != nil }, set: { if !$0 { session.retranslatingCues = nil } }), titleVisibility: .visible) {
-            if let selected = session.retranslatingCues {
-                Button(L("重译")) {
-                    do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: selected.map(\.id)) }
-                    catch { session.errorMessage = error.localizedDescription }
-                }
-            }
-            Button(L("取消"), role: .cancel) {}
         }
     }
 
@@ -118,7 +87,7 @@ public struct MediaDetailProofreadingView: View {
                 .keyboardShortcut(".", modifiers: [.command, .shift]).disabled(queue.isCancelling)
             }
             TranscriptionRecoveryMenu(taskID: taskID, item: item, queue: queue, playback: playbackController, session: session)
-            Button(L("添加字幕…"), systemImage: "plus") { structureState.insert(at: playbackController.currentTimeSeconds) }
+            Button(L("添加字幕…"), systemImage: "plus") { session.sheet = .insertion(startSeconds: playbackController.currentTimeSeconds) }
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil).help(L("添加字幕"))
             if session.editingSnapshot == nil && !isSearchFocused {
@@ -131,9 +100,9 @@ public struct MediaDetailProofreadingView: View {
                 Button(L("撤销"), systemImage: "arrow.uturn.backward") {}.disabled(true)
             }
             Menu {
-                SubtitleImportActions(state: importState, item: item, isDisabled: queue.taskID == taskID || session.editingSnapshot != nil)
+                SubtitleImportActions(session: session, item: item, isDisabled: queue.taskID == taskID || session.editingSnapshot != nil)
                 Divider()
-                Button(L("整体时间偏移…"), systemImage: "clock") { showTimeOffsetSheet = true }
+                Button(L("整体时间偏移…"), systemImage: "clock") { session.sheet = .offset }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil)
                 Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
@@ -146,8 +115,8 @@ public struct MediaDetailProofreadingView: View {
                 Section(L("字幕文件")) { Button(L("导出字幕文件…"), systemImage: "doc.text") { showSRTExportSheet = true }.keyboardShortcut("e", modifiers: [.command, .shift]) }
                 if item.kind == .video {
                     Section(L("视频内嵌")) {
-                        Button(L("内封软字幕…"), systemImage: "captions.bubble") { showEmbeddingSheet = true }.keyboardShortcut("e", modifiers: [.command, .option])
-                        Button(L("烧录硬字幕…"), systemImage: "film.stack") { showBurnInSheet = true }.keyboardShortcut("b", modifiers: [.command, .shift])
+                        Button(L("内封软字幕…"), systemImage: "captions.bubble") { session.sheet = .embedding }.keyboardShortcut("e", modifiers: [.command, .option])
+                        Button(L("烧录硬字幕…"), systemImage: "film.stack") { session.sheet = .burnIn }.keyboardShortcut("b", modifiers: [.command, .shift])
                     }
                 }
             } label: { Label(L("导出"), systemImage: "square.and.arrow.up") }
@@ -346,7 +315,7 @@ public struct MediaDetailProofreadingView: View {
                 } description: {
                     Text(L("原文字幕未就绪"))
                 } actions: {
-                    Button(L("导入原文字幕…")) { importState.presentation = .original }
+                    Button(L("导入原文字幕…")) { session.sheet = .original }
                         .buttonStyle(.borderedProminent).disabled(queue.taskID == taskID || item.media == nil)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -358,20 +327,14 @@ public struct MediaDetailProofreadingView: View {
                         LazyVStack(spacing: session.readingMode ? 8 : 4) {
                             ForEach(session.visibleCues) { cue in
                                 ProofreadingCueRow(
-                                    cue: cue, nextCue: session.nextCue(after: cue), session: session,
+                                    cue: cue, session: session,
                                     isActive: playbackController.isReady ? activeIDs.contains(cue.id) : offlineCueID == cue.id,
                                     isPast: cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
                                     canRetranslate: canRetranslate, isTaskRunning: queue.taskID == taskID,
                                     onSeek: { _ in workspaceFocused = true; selectCue(cue) },
-                                    onRetranslate: { cue in
-                                        do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: [cue.id]) }
-                                        catch { session.errorMessage = error.localizedDescription }
-                                    },
+                                    onRetranslate: { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue) },
                                     onSaveEdit: { saveEdit() },
-                                    onAdjustTiming: { structureState.presentation = .timing($0) },
-                                    onSplit: { structureState.presentation = .splitting($0) },
-                                    onMerge: { structureState.presentation = .merging($0) },
-                                    onDelete: deleteCue
+                                    onDelete: { session.delete([$0], in: item, onCommit: onCommit) }
                                 )
                                 .id(cue.id)
                             }
@@ -411,14 +374,6 @@ public struct MediaDetailProofreadingView: View {
                 }
             }
         }
-    }
-
-    private func deleteCue(_ cue: SubtitleCue) {
-        do {
-            var updated = item
-            try updated.deleteSubtitles(comparedTo: [cue])
-            try session.saveChanges(updated, comparedTo: item, onCommit: onCommit)
-        } catch { session.errorMessage = error.localizedDescription }
     }
 }
 #endif

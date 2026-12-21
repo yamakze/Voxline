@@ -8,7 +8,6 @@ import UIKit
 
 struct ProofreadingCueRow: View {
     let cue: SubtitleCue
-    let nextCue: SubtitleCue?
     @Bindable var session: ProofreadingSession
     let isActive: Bool
     #if os(macOS)
@@ -23,9 +22,6 @@ struct ProofreadingCueRow: View {
     let onSeek: (Int64) -> Void
     let onRetranslate: (SubtitleCue) -> Void
     var onSaveEdit: (() -> Void)? = nil
-    let onAdjustTiming: (SubtitleCue) -> Void
-    let onSplit: (SubtitleCue) -> Void
-    let onMerge: ([SubtitleCue]) -> Void
     let onDelete: (SubtitleCue) -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -155,9 +151,9 @@ struct ProofreadingCueRow: View {
     @ViewBuilder
     private var actionMenuItems: some View {
         Button(L("编辑"), systemImage: "pencil") { session.beginEditing(cue) }.disabled(session.editingSnapshot?.id != nil)
-        Button(L("调整时间…"), systemImage: "timer") { onAdjustTiming(cue) }.disabled(actionsDisabled)
-        Button(L("拆分字幕…"), systemImage: "scissors") { onSplit(cue) }.disabled(actionsDisabled)
-        if let nextCue { Button(L("与下一句合并…"), systemImage: "arrow.triangle.merge") { onMerge([cue, nextCue]) }.disabled(actionsDisabled) }
+        Button(L("调整时间…"), systemImage: "timer") { session.sheet = .timing(cue) }.disabled(actionsDisabled)
+        Button(L("拆分字幕…"), systemImage: "scissors") { session.sheet = .splitting(cue) }.disabled(actionsDisabled)
+        if let nextCue = session.nextCue(after: cue) { Button(L("与下一句合并…"), systemImage: "arrow.triangle.merge") { session.sheet = .merging([cue, nextCue]) }.disabled(actionsDisabled) }
         if canRetranslate {
             Divider()
             Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { onRetranslate(cue) }.disabled(actionsDisabled)

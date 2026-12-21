@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import VoxlineCore
+import VoxlineWorkflow
 
 /// Shared editing state; platform views supply their current item and atomic commit operation.
 @Observable @MainActor
@@ -22,6 +23,8 @@ final class ProofreadingSession {
     var translationDraft = ""
     var isSelecting = false
     var selectedCueIDs = Set<UUID>()
+    var sheet: ProofreadingSheet?
+    var confirmingSpeechRecognition = false
     var retranslatingCues: [SubtitleCue]?
     private var lastEdit: (before: TaskMediaItem, after: TaskMediaItem)?
 
@@ -97,6 +100,28 @@ final class ProofreadingSession {
         }
         let index = forward ? lower : lower - 1
         return visibleCues.indices.contains(index) ? visibleCues[index] : nil
+    }
+
+    func endSelection() {
+        isSelecting = false
+        selectedCueIDs.removeAll()
+    }
+
+    func retranslate(_ cues: [SubtitleCue], taskID: UUID, mediaID: UUID, queue: TaskProcessingQueue) {
+        do {
+            try queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: cues.map(\.id))
+            endSelection()
+        } catch { errorMessage = error.localizedDescription }
+    }
+
+    func delete(_ cues: [SubtitleCue], in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) {
+        guard !cues.isEmpty else { return }
+        do {
+            var updated = item
+            try updated.deleteSubtitles(comparedTo: cues)
+            try saveChanges(updated, comparedTo: item, onCommit: onCommit)
+            endSelection()
+        } catch { errorMessage = error.localizedDescription }
     }
 
     func beginEditing(_ cue: SubtitleCue) {
