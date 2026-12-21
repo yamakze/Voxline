@@ -12,7 +12,7 @@ struct SharedTaskDocumentTests {
         let local = root.appendingPathComponent("local")
         let cloud = root.appendingPathComponent("cloud")
         let recovery = local.appendingPathComponent("SyncRecovery")
-        let documents = try SharedTaskDocuments(directory: cloud, recoveryDirectory: recovery)
+        let documents = try await SharedTaskDocuments.open(directory: cloud, recoveryDirectory: recovery)
         let library = TaskLibrary(tasksDirectory: local)
         try await library.connectSharedDocumentsAsync(documents)
         let initial = ProcessingTask(title: "Initial")
@@ -34,7 +34,7 @@ struct SharedTaskDocumentTests {
         await library.refresh()
         #expect(library.task(for: initial.id)?.title == "Latest checkpoint")
         let restarted = TaskLibrary(tasksDirectory: local)
-        let restored = try SharedTaskDocuments(directory: cloud, recoveryDirectory: recovery)
+        let restored = try await SharedTaskDocuments.open(directory: cloud, recoveryDirectory: recovery)
         try await restarted.connectSharedDocumentsAsync(restored)
         #expect(restarted.task(for: initial.id)?.title == "Latest checkpoint")
         var remote = initial
@@ -44,7 +44,7 @@ struct SharedTaskDocumentTests {
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == remote)
         #expect(restored.pendingURLs.count == 1)
         #expect(restarted.errorMessage != nil)
-        let again = try SharedTaskDocuments(directory: cloud, recoveryDirectory: recovery)
+        let again = try await SharedTaskDocuments.open(directory: cloud, recoveryDirectory: recovery)
         #expect(try await again.readTaskAsync(url).title == "Latest checkpoint")
         // Explicitly selecting the cloud version preserves unpublished local work as a copy.
         let versions = try await restarted.conflictVersionsAsync(taskID: initial.id)
@@ -58,7 +58,7 @@ struct SharedTaskDocumentTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let recovery = root.appendingPathComponent("recovery")
-        let documents = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"), recoveryDirectory: recovery)
+        let documents = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"), recoveryDirectory: recovery)
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
         try await library.connectSharedDocumentsAsync(documents)
         let task = ProcessingTask(title: "Published")
@@ -71,7 +71,7 @@ struct SharedTaskDocumentTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder.path) }
         #expect(throws: (any Error).self) { try library.commitCheckpoint(taskID: task.id) { $0.title = "Not saved" } }
         #expect(library.task(for: task.id)?.title == "Saved locally")
-        let restarted = try SharedTaskDocuments(directory: documents.directory, recoveryDirectory: recovery)
+        let restarted = try await SharedTaskDocuments.open(directory: documents.directory, recoveryDirectory: recovery)
         let url = library.defaultURL(for: task.id)
         #expect(try await restarted.readTaskAsync(url).title == "Saved locally")
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)).title == "Published")
@@ -84,7 +84,7 @@ struct SharedTaskDocumentTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let local = root.appendingPathComponent("local")
-        let documents = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"),
+        let documents = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"),
             recoveryDirectory: local.appendingPathComponent("SyncRecovery"))
         let library = TaskLibrary(tasksDirectory: local, sharedPublicationInterval: .milliseconds(100))
         try await library.connectSharedDocumentsAsync(documents)
@@ -119,7 +119,7 @@ struct SharedTaskDocumentTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let local = root.appendingPathComponent("local")
         let recovery = local.appendingPathComponent("SyncRecovery")
-        let documents = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"), recoveryDirectory: recovery)
+        let documents = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"), recoveryDirectory: recovery)
         let library = TaskLibrary(tasksDirectory: local)
         try await library.connectSharedDocumentsAsync(documents)
         let initial = ProcessingTask(title: "Initial")
@@ -135,7 +135,7 @@ struct SharedTaskDocumentTests {
     @Test func remoteChangeRejectsDraftAndKeepsBothVersionsRecoverable() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let shared = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"))
+        let shared = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"))
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
         try await library.connectSharedDocumentsAsync(shared)
         let initial = ProcessingTask(title: "Initial")
@@ -156,14 +156,14 @@ struct SharedTaskDocumentTests {
         #expect(library.task(for: initial.id) == remote)
         #expect(library.task(for: copy.id)?.title == "Unsaved local edit" + String(localized: " 副本", bundle: VoxlineCore.voxlineLocalizationBundle))
         let reopened = TaskLibrary(tasksDirectory: root.appendingPathComponent("other-device"))
-        try await reopened.connectSharedDocumentsAsync(try SharedTaskDocuments(directory: shared.directory))
+        try await reopened.connectSharedDocumentsAsync(SharedTaskDocuments.open(directory: shared.directory))
         #expect(Set(reopened.entries.map(\.taskID)) == [initial.id, copy.id])
     }
 
     @Test func workerSnapshotSurvivesNotificationAndCannotOverwriteRemoteOrDeletedFile() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let shared = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"))
+        let shared = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"))
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
         try await library.connectSharedDocumentsAsync(shared)
         let initial = ProcessingTask(title: "Working")
@@ -188,7 +188,7 @@ struct SharedTaskDocumentTests {
     @Test func invalidRemoteVersionKeepsLastPublishedTaskAndBlocksSave() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let shared = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"))
+        let shared = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"))
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
         try await library.connectSharedDocumentsAsync(shared)
         let initial = ProcessingTask(title: "Proofread")

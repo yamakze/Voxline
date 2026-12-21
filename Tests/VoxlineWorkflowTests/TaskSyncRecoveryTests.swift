@@ -11,7 +11,7 @@ struct TaskSyncRecoveryTests {
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
         let first = ProcessingTask(title: "First")
         let unrelated = ProcessingTask(title: "Unrelated")
-        let documents = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"),
+        let documents = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"),
             recoveryDirectory: library.tasksDirectory.appendingPathComponent("SyncRecovery"))
         let firstURL = documents.directory.appendingPathComponent(first.id.uuidString).appendingPathExtension("voxline")
         let unrelatedURL = documents.directory.appendingPathComponent(unrelated.id.uuidString).appendingPathExtension("voxline")
@@ -71,7 +71,7 @@ struct TaskSyncRecoveryTests {
         try next.editSubtitle(comparedTo: draft.cues[0], sourceText: "Next local edit", translationText: "")
         try library.updateItem(next, taskID: task.id, comparedTo: draft)
         let restarted = TaskLibrary(tasksDirectory: library.tasksDirectory)
-        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments(directory: url.deletingLastPathComponent(),
+        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments.open(directory: url.deletingLastPathComponent(),
             recoveryDirectory: library.tasksDirectory.appendingPathComponent("SyncRecovery")))
         #expect(restarted.task(for: task.id)?.items[0] == next)
         let versions = try await library.conflictVersionsAsync(taskID: task.id)
@@ -100,7 +100,7 @@ struct TaskSyncRecoveryTests {
         await library.refresh()
         #expect(library.task(for: task.id) == nil)
         let restarted = TaskLibrary(tasksDirectory: library.tasksDirectory)
-        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments(directory: url.deletingLastPathComponent()))
+        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments.open(directory: url.deletingLastPathComponent()))
         #expect(restarted.task(for: task.id) == nil)
         let recovering = ProcessingTask(title: "Recoverable")
         try library.save(recovering)
@@ -148,7 +148,7 @@ struct TaskSyncRecoveryTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let local = root.appendingPathComponent("local")
-        let documents = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"),
+        let documents = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"),
             recoveryDirectory: local.appendingPathComponent("SyncRecovery"))
         let library = TaskLibrary(tasksDirectory: local)
         try await library.connectSharedDocumentsAsync(documents)

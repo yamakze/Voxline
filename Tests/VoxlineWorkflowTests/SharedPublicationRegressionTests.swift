@@ -9,7 +9,7 @@ struct SharedPublicationRegressionTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
-        let documents = try SharedTaskDocuments(directory: root.appendingPathComponent("cloud"),
+        let documents = try await SharedTaskDocuments.open(directory: root.appendingPathComponent("cloud"),
             recoveryDirectory: root.appendingPathComponent("recovery"))
         try await library.connectSharedDocumentsAsync(documents)
         let tasks = [ProcessingTask(title: "A"), ProcessingTask(title: "B")]
@@ -39,7 +39,7 @@ struct SharedPublicationRegressionTests {
         let library = TaskLibrary(tasksDirectory: local)
         let directory = root.appendingPathComponent("cloud")
         let recovery = root.appendingPathComponent("recovery")
-        let documents = try SharedTaskDocuments(directory: directory, recoveryDirectory: recovery)
+        let documents = try await SharedTaskDocuments.open(directory: directory, recoveryDirectory: recovery)
         try await library.connectSharedDocumentsAsync(documents)
         let task = ProcessingTask(title: "Complete local task")
         try library.save(task)
@@ -52,7 +52,7 @@ struct SharedPublicationRegressionTests {
         #expect(versions.count == 1 && versions[0].origin == .localRecovery)
         #expect(!documents.versionReadErrors.isEmpty)
         let restarted = TaskLibrary(tasksDirectory: local)
-        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments(directory: directory, recoveryDirectory: recovery))
+        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments.open(directory: directory, recoveryDirectory: recovery))
         #expect(restarted.task(for: task.id)?.title == "Saved local edit")
         let recovered = try await restarted.conflictVersionsAsync(taskID: task.id)
         try await restarted.keepConflictVersionAsync(try #require(recovered.first).id, taskID: task.id)

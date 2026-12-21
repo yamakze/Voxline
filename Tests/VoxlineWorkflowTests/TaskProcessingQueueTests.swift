@@ -114,7 +114,7 @@ struct TaskProcessingQueueTests {
     @Test func failuresContinueInOrderAndRetrySkipsCommittedChunksAndKeepsEdits() async throws {
         let (directory, library, task) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let documents = try SharedTaskDocuments(directory: directory.appendingPathComponent("cloud"),
+        let documents = try await SharedTaskDocuments.open(directory: directory.appendingPathComponent("cloud"),
             recoveryDirectory: directory.appendingPathComponent("SyncRecovery"))
         try await library.connectSharedDocumentsAsync(documents)
         try library.save(task, at: documents.directory.appendingPathComponent(task.id.uuidString).appendingPathExtension("voxline"))
@@ -218,7 +218,7 @@ struct TaskProcessingQueueTests {
     @Test func publicationConflictKeepsProcessingRemainingMediaAndAllLocalResults() async throws {
         let (directory, library, task) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let documents = try SharedTaskDocuments(directory: directory.appendingPathComponent("cloud"),
+        let documents = try await SharedTaskDocuments.open(directory: directory.appendingPathComponent("cloud"),
             recoveryDirectory: directory.appendingPathComponent("SyncRecovery"))
         try await library.connectSharedDocumentsAsync(documents)
         let url = documents.directory.appendingPathComponent(task.id.uuidString).appendingPathExtension("voxline")
@@ -240,7 +240,7 @@ struct TaskProcessingQueueTests {
         #expect(documents.pendingURLs == [url.standardizedFileURL])
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == remote)
         let restarted = TaskLibrary(tasksDirectory: directory)
-        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments(directory: documents.directory,
+        try await restarted.connectSharedDocumentsAsync(SharedTaskDocuments.open(directory: documents.directory,
             recoveryDirectory: directory.appendingPathComponent("SyncRecovery")))
         #expect(restarted.task(for: task.id) == local)
     }
@@ -394,11 +394,11 @@ struct TaskProcessingQueueTests {
         } else { Issue.record("Missing durable failed recognition") }
         try FileManager.default.removeItem(at: diagnostics)
         // A second independent device library receives only the shared task, with no diagnostics.
-        let shared = try SharedTaskDocuments(directory: directory.appendingPathComponent("shared"))
+        let shared = try await SharedTaskDocuments.open(directory: directory.appendingPathComponent("shared"))
         let sharedURL = shared.directory.appendingPathComponent(task.id.uuidString).appendingPathExtension("voxline")
         try await shared.writeValidatedAsync(TaskDocumentCodec.encode(savedBeforeRecovery), to: sharedURL)
         let reopened = TaskLibrary(tasksDirectory: directory.appendingPathComponent("other-device"))
-        try await reopened.connectSharedDocumentsAsync(SharedTaskDocuments(directory: shared.directory,
+        try await reopened.connectSharedDocumentsAsync(SharedTaskDocuments.open(directory: shared.directory,
             recoveryDirectory: reopened.tasksDirectory.appendingPathComponent("SyncRecovery")))
         let pipeline = ControlledPipeline()
         let queue = TaskProcessingQueue(library: reopened, pipeline: pipeline, translationPipeline: TranslationNotExpected())

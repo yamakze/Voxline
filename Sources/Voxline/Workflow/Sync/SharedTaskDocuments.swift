@@ -56,23 +56,6 @@ public final class SharedTaskDocuments {
     public var pendingURLs: [URL] { Array(pending.keys) }
     public var savesCheckpointsLocally: Bool { recoveryDirectory != nil }
 
-    public init(directory: URL, recoveryDirectory: URL? = nil) throws {
-        guard directory.isFileURL else { throw SharedDocumentError.missingFolder }
-        self.directory = directory
-        // A separate local directory per selected shared folder keeps pending work across restart.
-        self.recoveryDirectory = recoveryDirectory.map {
-            Self.scopedRecoveryDirectory(for: directory, base: $0)
-        }
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        if let local = self.recoveryDirectory {
-            let loaded = try Self.loadRecoveryRecords(directory: directory, recoveryDirectory: local)
-            for (key, checkpoint) in loaded {
-                pending[key] = checkpoint
-                snapshots[key] = checkpoint.expectedCloudData
-            }
-        }
-    }
-
     /// Off-main-actor factory used during startup and folder activation to avoid blocking the UI thread.
     public static func open(directory: URL, recoveryDirectory: URL? = nil) async throws -> SharedTaskDocuments {
         guard directory.isFileURL else { throw SharedDocumentError.missingFolder }
@@ -88,10 +71,8 @@ public final class SharedTaskDocuments {
     private init(directory: URL, scopedRecoveryDirectory: URL?, recovered: [URL: LocalCheckpoint]) {
         self.directory = directory
         self.recoveryDirectory = scopedRecoveryDirectory
-        for (key, checkpoint) in recovered {
-            pending[key] = checkpoint
-            snapshots[key] = checkpoint.expectedCloudData
-        }
+        pending = recovered
+        snapshots = recovered.compactMapValues(\.expectedCloudData)
     }
 
     nonisolated private static func scopedRecoveryDirectory(for directory: URL, base: URL) -> URL {
@@ -154,50 +135,37 @@ public final class SharedTaskDocuments {
             return LoadJob(index: index, url: url, key: key, localData: pending[key]?.data, baseline: snapshots[key])
         }
         let presenter = presenterBox
-        let rawResults = await Task.detached(priority: .utility) {
-            await withTaskGroup(of: (Int, URL, URL, Data?, Data?, Result<(Data, ProcessingTask), any Error>).self) { group in
-                var output = [(Int, URL, URL, Data?, Data?, Result<(Data, ProcessingTask), any Error>)]()
-                output.reserveCapacity(jobs.count)
-                var nextIndex = 0
-                func enqueue(_ job: LoadJob) {
-                    group.addTask {
-                        let result = Result<(Data, ProcessingTask), any Error> {
-                            try Task.checkCancellation()
-                            let access = job.url.startAccessingSecurityScopedResource()
-                            defer { if access { job.url.stopAccessingSecurityScopedResource() } }
-                            let data = try job.localData ?? Self.coordinatedRead(job.url, presenter: presenter.value)
-                            var task = try TaskDocumentCodec.decode(data)
-                            task.interruptRunningItems()
-                            return (data, task)
-                        }
-                        return (job.index, job.url, job.key, job.localData, job.baseline, result)
+        typealias Loaded = (data: Data, task: ProcessingTask)
+        var ordered = Array<Result<ProcessingTask, Error>?>(repeating: nil, count: jobs.count)
+        await withTaskGroup(of: (LoadJob, Result<Loaded, Error>).self) { group in
+            var iterator = jobs.makeIterator()
+            func enqueueNext() {
+                guard let job = iterator.next() else { return }
+                group.addTask(priority: .utility) {
+                    let result = Result<Loaded, Error> {
+                        try Task.checkCancellation()
+                        let access = job.url.startAccessingSecurityScopedResource()
+                        defer { if access { job.url.stopAccessingSecurityScopedResource() } }
+                        let data = try job.localData ?? Self.coordinatedRead(job.url, presenter: presenter.value)
+                        var task = try TaskDocumentCodec.decode(data)
+                        task.interruptRunningItems()
+                        return (data, task)
                     }
+                    return (job, result)
                 }
-                while nextIndex < min(limit, jobs.count) {
-                    enqueue(jobs[nextIndex]); nextIndex += 1
-                }
-                while let finished = await group.next() {
-                    output.append(finished)
-                    if nextIndex < jobs.count {
-                        enqueue(jobs[nextIndex]); nextIndex += 1
-                    }
-                }
-                return output
             }
-        }.value
-        var ordered = Array<(url: URL, result: Result<ProcessingTask, any Error>)?>(repeating: nil, count: urls.count)
-        for (index, url, key, localData, baseline, outcome) in rawResults {
-            switch outcome {
-            case .success(let pair):
-                if localData == nil, pending[key] == nil, snapshots[key] == baseline {
-                    snapshots[key] = pair.0
+            for _ in 0..<min(limit, jobs.count) { enqueueNext() }
+            for await (job, result) in group {
+                enqueueNext()
+                ordered[job.index] = result.map { loaded in
+                    if job.localData == nil, pending[job.key] == nil, snapshots[job.key] == job.baseline {
+                        snapshots[job.key] = loaded.data
+                    }
+                    return loaded.task
                 }
-                ordered[index] = (url, .success(pair.1))
-            case .failure(let error):
-                ordered[index] = (url, .failure(error))
             }
         }
-        return ordered.compactMap { $0 }
+        return zip(urls, ordered).compactMap { url, result in result.map { (url, $0) } }
     }
 
     func writeValidated(_ data: Data, to url: URL) throws {
@@ -370,11 +338,7 @@ public final class SharedTaskDocuments {
         onPublicationStateChanged?()
     }
 
-    public func checkCurrentVersion(at url: URL, expected: Data?) throws {
-        try Self.checkCurrentVersion(at: url, expected: expected)
-    }
-
-    nonisolated public static func checkCurrentVersion(at url: URL, expected: Data?) throws {
+    nonisolated private static func checkCurrentVersion(at url: URL, expected: Data?) throws {
         try Self.requireDownloaded(url, allowingMissing: true)
         guard NSFileVersion.unresolvedConflictVersionsOfItem(at: url)?.isEmpty != false else { throw SharedDocumentError.conflict }
         let current: Data?

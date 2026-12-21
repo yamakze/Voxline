@@ -54,7 +54,6 @@ public final class TaskLibrary {
     private let resourceCleanup: TaskResourceCleanup
     private let sharedPublicationInterval: Duration
     @ObservationIgnored private var publicationWork: Task<Void, Never>?
-    @ObservationIgnored private var immediatePublicationWork: Task<Void, Never>?
     @ObservationIgnored private var reclaimWork: Task<Void, Never>?
     @ObservationIgnored private var pendingReclaimIDs: Set<UUID> = []
     @ObservationIgnored private var refreshGeneration = UUID()
@@ -170,8 +169,7 @@ public final class TaskLibrary {
         guard let documents = sharedDocuments, documents.contains(targetURL) else { return }
         if previousMedia != task.items.map(\.media) { onMediaSourcesSaved?(task) }
         guard documents.savesCheckpointsLocally else { return }
-        if publishingImmediately { scheduleImmediatePublication() }
-        else { scheduleSharedPublication() }
+        scheduleSharedPublication(immediate: publishingImmediately)
     }
 
     /// Triggers original media upload after a local re-association even when the document identity did not change.
@@ -276,8 +274,6 @@ public final class TaskLibrary {
     private func cancelPendingPublications() {
         publicationWork?.cancel()
         publicationWork = nil
-        immediatePublicationWork?.cancel()
-        immediatePublicationWork = nil
     }
 
     /// Off-main-actor publication used by UI saves, timers, and processing queues.
@@ -293,30 +289,15 @@ public final class TaskLibrary {
         if let firstFailure { throw firstFailure }
     }
 
-    private func scheduleImmediatePublication() {
-        publicationWork?.cancel()
-        publicationWork = nil
-        immediatePublicationWork?.cancel()
-        guard let documents = sharedDocuments, !documents.pendingURLs.isEmpty else { return }
-        immediatePublicationWork = Task { [weak self, weak documents] in
-            do { try await Task.sleep(for: .milliseconds(50)) }
-            catch { return }
-            guard let self, let documents, self.sharedDocuments === documents else { return }
-            self.immediatePublicationWork = nil
-            do { try await self.publishSharedCheckpointsAsync() }
-            catch { return }
-        }
-    }
-
-    private func scheduleSharedPublication() {
-        guard publicationWork == nil, immediatePublicationWork == nil,
-              let documents = sharedDocuments, !documents.pendingURLs.isEmpty else { return }
-        let interval = sharedPublicationInterval
+    private func scheduleSharedPublication(immediate: Bool = false) {
+        if immediate { cancelPendingPublications() }
+        guard publicationWork == nil, let documents = sharedDocuments, !documents.pendingURLs.isEmpty else { return }
+        let interval = immediate ? .milliseconds(50) : sharedPublicationInterval
         publicationWork = Task { [weak self, weak documents] in
             do { try await Task.sleep(for: interval) }
             catch is CancellationError { return }
             catch { self?.libraryError = error.localizedDescription; return }
-            guard let self, let documents, self.sharedDocuments === documents else { return }
+            guard !Task.isCancelled, let self, let documents, self.sharedDocuments === documents else { return }
             self.publicationWork = nil
             do { try await self.publishSharedCheckpointsAsync() }
             catch { return } // publishSharedCheckpointsAsync exposes the error; recovery is retained.
