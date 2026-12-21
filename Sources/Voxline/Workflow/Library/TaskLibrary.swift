@@ -343,7 +343,7 @@ public final class TaskLibrary {
         guard let entry = entries.first(where: { $0.id == entryID }), let url = entry.url else {
             throw CheckpointError.taskUnavailable
         }
-        guard entry.task?.status != .running else { throw CheckpointError.workRunning }
+        guard protectedTaskID != entry.taskID, entry.task?.status != .running else { throw CheckpointError.workRunning }
         return (entry, url)
     }
 

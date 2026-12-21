@@ -1,8 +1,8 @@
-#if os(macOS)
 import SwiftUI
 import VoxlineCore
 import VoxlineWorkflow
 
+#if os(macOS)
 public struct TaskDetailView: View {
     let task: ProcessingTask
     let onOpen: (TaskMediaItem) -> Void
@@ -49,11 +49,8 @@ public struct TaskDetailView: View {
                 } else {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(task.items.enumerated()), id: \.element.id) { index, item in
-                            TaskMediaRow(
-                                taskID: task.id, item: item, hasTranslation: task.parameters.translation != nil,
-                                provider: task.parameters.transcription.provider,
-                                onOpen: { onOpen(item) }, onError: { errorMessage = $0 }
-                            )
+                            TaskMediaRow(queue: queue, taskID: task.id, item: item, parameters: task.parameters,
+                                         onOpen: { onOpen(item) }, onError: { errorMessage = $0 })
                             .background(keyboardSelection == item.id ? Color.voxlineActiveCueBackground : .clear)
                             .id(item.id)
                             if index < task.items.count - 1 { Divider().padding(.leading, 44).padding(.trailing, 12) }
@@ -71,57 +68,59 @@ public struct TaskDetailView: View {
         .errorAlert(L("无法处理“\(task.title)”"), message: $errorMessage)
     }
 }
+#endif
 
-private struct TaskMediaRow: View {
+struct TaskMediaRow: View {
+    let queue: TaskProcessingQueue
     let taskID: UUID
     let item: TaskMediaItem
-    let hasTranslation: Bool
-    let provider: TranscriptionSettings.Provider
+    let parameters: TaskParameters
     let onOpen: () -> Void
     let onError: (String) -> Void
-    @State private var queue = TaskProcessingQueue.shared
     @State private var showingDetails = false
+
+    #if os(macOS)
+    private let buttonSize: CGFloat = 28
+    private let missingMedia = L("未关联文件")
+    private let cancelLabel = L("取消处理")
+    private var canRetry: Bool { item.status.isRetryable }
+    #else
+    private let buttonSize: CGFloat = 44
+    private let missingMedia = L("未关联媒体")
+    private let cancelLabel = L("取消此媒体")
+    private var canRetry: Bool { item.status.isRetryable && item.canResumeProcessing }
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
-                        Image(systemName: item.kind == .video ? "film" : "waveform")
-                            .font(.system(size: 16)).foregroundStyle(.secondary).frame(width: 20)
+                        Image(systemName: item.kind == .video ? "film" : "waveform").foregroundStyle(.secondary).frame(width: 20)
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(item.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary).lineLimit(1).help(item.title)
+                            #if os(macOS)
+                            Text(item.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(item.title)
+                            #else
+                            Text(item.title).font(.body.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                            #endif
                             if let media = item.media {
-                                Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds)).monospacedDigit()
+                                Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
+                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             } else {
-                                Text(L("未关联文件")).foregroundStyle(.red)
+                                Text(missingMedia).font(.caption).foregroundStyle(.red)
                             }
                         }
-                        .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                         StatusSignal(mediaStatus: item.status)
                     }
-                    .contentShape(Rectangle())
+                    .frame(minHeight: buttonSize).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityElement(children: .combine)
+                .buttonStyle(.plain).accessibilityElement(children: .combine)
                 .accessibilityLabel(item.title).accessibilityValue(item.status.label).accessibilityHint(L("进入校对"))
 
-                if item.status.isRetryable {
-                    let retryLabel = item.status.isTranslationPaused ? L("继续翻译") : L("重试")
-                    Button {
-                        do { try queue.start(taskID: taskID, mediaID: item.id) } catch { onError(error.localizedDescription) }
-                    } label: { Image(systemName: "arrow.clockwise").frame(width: 28, height: 28) }
-                    .help(retryLabel).accessibilityLabel(retryLabel).disabled(queue.taskID != nil)
-                }
-                if queue.taskID == taskID, queue.isScheduled(mediaID: item.id) {
-                    Button {
-                        do { try queue.cancel(mediaID: item.id) } catch { onError(error.localizedDescription) }
-                    } label: { Image(systemName: "xmark").frame(width: 28, height: 28) }
-                    .help(L("取消处理")).accessibilityLabel(L("取消处理"))
-                    .disabled(queue.isCancelling && queue.mediaID == item.id)
-                }
-                Button { showingDetails = true } label: { Image(systemName: "ellipsis").frame(width: 28, height: 28) }
-                    .help(L("媒体详情")).accessibilityLabel(L("媒体详情"))
+                processingActions(menu: false)
+                action(L("媒体详情"), icon: "ellipsis", menu: false) { showingDetails = true }
+                    #if os(macOS)
                     .popover(isPresented: $showingDetails) {
                         VStack(alignment: .leading, spacing: 14) {
                             Text(item.title).font(.headline).textSelection(.enabled)
@@ -129,21 +128,80 @@ private struct TaskMediaRow: View {
                             Text(L("\(item.cues.count) 句字幕"))
                             Divider()
                             Text(L("处理阶段")).font(.subheadline.weight(.medium))
-                            MediaProcessingStagesRows(item: item, hasTranslation: hasTranslation, provider: provider)
+                            stages
                         }
                         .font(.callout).padding(20).frame(width: 360, alignment: .leading)
                     }
+                    #endif
             }
-            .buttonStyle(.plain).foregroundStyle(.secondary)
-            .padding(.horizontal, 12).padding(.vertical, 14)
-            .hoverSurface(cornerRadius: 8)
-
+            #if os(macOS)
+            .padding(.horizontal, 12).padding(.vertical, 14).hoverSurface(cornerRadius: 8)
+            #endif
             if queue.taskID == taskID, queue.mediaID == item.id {
                 TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: queue)
+                    #if os(macOS)
                     .padding(.leading, 44).padding(.trailing, 12).padding(.bottom, 12)
+                    #else
+                    .padding(.leading, 32).padding(.top, 8)
+                    #endif
             }
-            MediaFailureDisclosure(item: item).padding(.horizontal, 12).padding(.bottom, 10)
+            MediaFailureDisclosure(item: item)
+                #if os(macOS)
+                .padding(.horizontal, 12).padding(.bottom, 10)
+                #endif
+        }
+        #if os(iOS)
+        .padding(.vertical, 4)
+        .contextMenu { processingActions(menu: true) }
+        .sheet(isPresented: $showingDetails) {
+            NavigationStack {
+                Form {
+                    Section {
+                        Text(item.title).textSelection(.enabled)
+                        if let media = item.media {
+                            LabeledContent(L("时长"), value: TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
+                            LabeledContent(L("音轨"), value: String(media.audioTrackID))
+                        }
+                        LabeledContent(L("字幕"), value: item.cues.count.formatted())
+                    }
+                    Section(L("处理阶段")) { stages }
+                }
+                .navigationTitle(L("媒体详情")).navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成")) { showingDetails = false } } }
+            }
+            .presentationDetents([.large]).presentationDragIndicator(.visible)
+        }
+        #endif
+    }
+
+    private var stages: some View {
+        MediaProcessingStagesRows(item: item, hasTranslation: parameters.translation != nil, provider: parameters.transcription.provider)
+    }
+
+    @ViewBuilder private func processingActions(menu: Bool) -> some View {
+        if canRetry {
+            action(item.status.isTranslationPaused ? L("继续翻译") : L("重试"), icon: "arrow.clockwise", menu: menu) {
+                do { try queue.start(taskID: taskID, mediaID: item.id) } catch { onError(error.localizedDescription) }
+            }.disabled(queue.taskID != nil)
+        }
+        if queue.taskID == taskID, queue.isScheduled(mediaID: item.id) {
+            action(cancelLabel, icon: menu ? "stop.circle" : "xmark", menu: menu) {
+                do { try queue.cancel(mediaID: item.id) } catch { onError(error.localizedDescription) }
+            }.disabled(queue.isCancelling && queue.mediaID == item.id)
+        }
+    }
+
+    @ViewBuilder private func action(_ label: String, icon: String, menu: Bool, perform: @escaping () -> Void) -> some View {
+        if menu { Button(label, systemImage: icon, action: perform) }
+        else {
+            Button(action: perform) {
+                Label(label, systemImage: icon).labelStyle(.iconOnly).frame(width: buttonSize, height: buttonSize).contentShape(Rectangle())
+            }
+            #if os(macOS)
+            .buttonStyle(.plain).foregroundStyle(.secondary).help(label)
+            #else
+            .buttonStyle(.borderless)
+            #endif
         }
     }
 }
-#endif

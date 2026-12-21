@@ -9,7 +9,7 @@ struct IOSTaskLibraryView: View {
     @State private var syncSettings = TaskSyncCoordinator.shared
     @State private var importOperation: Task<Void, Never>?
     @State private var importing = false
-    @State private var deletingTask: ProcessingTask?
+    @State private var deletingEntry: TaskLibrary.Entry?
     @State private var replacement: ProcessingTask?
     @State private var newTaskDraft: ProcessingTask?
     @State private var navigationPath = NavigationPath()
@@ -43,34 +43,17 @@ struct IOSTaskLibraryView: View {
                 }
             }
             .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
-            .sheet(isPresented: Binding(get: { conflictResolutionTaskID != nil }, set: { if !$0 { conflictResolutionTaskID = nil } })) {
-                if let taskID = conflictResolutionTaskID {
-                    TaskConflictResolutionSheet(taskID: taskID) { syncSettings.refresh() }
-                }
-            }
+            .modifier(TaskLibraryDialogs(library: library.storage, deleting: $deletingEntry,
+                conflictID: $conflictResolutionTaskID, errorMessage: $library.errorMessage))
             .fileImporter(isPresented: $importing, allowedContentTypes: [.voxlineTask, .json]) { result in
                 switch result {
                 case .success(let url): importTask(url)
                 case .failure(let error): library.errorMessage = error.localizedDescription
                 }
             }
-            .errorAlert(L("任务操作失败"), message: Binding(get: { library.errorMessage }, set: { library.errorMessage = $0 }))
             .task { await library.load() }
             .onDisappear { importOperation?.cancel(); sharing.cancel() }
             .onOpenURL { importTask($0) }
-            .confirmationDialog(L("删除任务？"), isPresented: Binding(get: { deletingTask != nil }, set: { if !$0 { deletingTask = nil } }), titleVisibility: .visible) {
-                Button(L("删除"), role: .destructive) {
-                    guard let task = deletingTask else { return }
-                    deletingTask = nil
-                    Task {
-                        do {
-                            guard library.queue.taskID != task.id else { throw CheckpointError.workRunning }
-                            try await library.storage.deleteAsync(taskID: task.id)
-                        } catch { library.errorMessage = error.localizedDescription }
-                    }
-                }
-                Button(L("取消"), role: .cancel) { deletingTask = nil }
-            } message: { Text(L("将删除设备上的任务及其字幕，源媒体文件不受影响。")) }
             .alert(L("替换现有任务？"), isPresented: Binding(get: { replacement != nil }, set: { if !$0 { replacement = nil } })) {
                 Button(L("取消"), role: .cancel) { replacement = nil }
                 Button(L("替换"), role: .destructive) {
@@ -105,7 +88,7 @@ struct IOSTaskLibraryView: View {
                         .buttonStyle(.plain)
                         .listRowInsets(EdgeInsets(top: 14, leading: 16, bottom: 14, trailing: 16))
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                            Button(L("删除"), systemImage: "trash", role: .destructive) { deletingTask = task }.disabled(library.queue.taskID == task.id)
+                            Button(L("删除"), systemImage: "trash", role: .destructive) { deletingEntry = entry }.disabled(library.queue.taskID == task.id)
                             Button(L("分享"), systemImage: "square.and.arrow.up") { shareTask(task) }.tint(.blue)
                             if fileState == .conflict {
                                 Button(L("解决冲突"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = task.id }.tint(.orange)
@@ -118,7 +101,7 @@ struct IOSTaskLibraryView: View {
                             }
                             Button(L("分享任务文件 (.voxline)"), systemImage: "square.and.arrow.up") { shareTask(task) }
                             Divider()
-                            Button(L("删除任务"), systemImage: "trash", role: .destructive) { deletingTask = task }.disabled(library.queue.taskID == task.id)
+                            Button(L("删除任务"), systemImage: "trash", role: .destructive) { deletingEntry = entry }.disabled(library.queue.taskID == task.id)
                         }
                 } else {
                     placeholderEntryRow(entry: entry, fileState: fileState)
@@ -241,26 +224,8 @@ private struct IOSTaskDetailView: View {
                         ContentUnavailableView(L("暂无媒体"), systemImage: "film.stack")
                     } else {
                         ForEach(task.items) { item in
-                            IOSTaskMediaRow(library: library, taskID: taskID, item: item,
-                                            hasTranslation: task.parameters.translation != nil,
-                                            provider: task.parameters.transcription.provider,
-                                            onOpen: { selectedMediaID = item.id }, onError: { errorMessage = $0 })
-                                .contextMenu {
-                                    if item.status.isRetryable && item.canResumeProcessing {
-                                        Button(item.status.isTranslationPaused ? L("继续翻译") : L("重试"), systemImage: "arrow.clockwise") {
-                                            do { try library.queue.start(taskID: task.id, mediaID: item.id) }
-                                            catch { errorMessage = error.localizedDescription }
-                                        }
-                                        .disabled(library.queue.taskID != nil)
-                                    }
-                                    if library.queue.taskID == task.id, library.queue.isScheduled(mediaID: item.id) {
-                                        Button(L("取消此媒体"), systemImage: "stop.circle") {
-                                            do { try library.queue.cancel(mediaID: item.id) }
-                                            catch { errorMessage = error.localizedDescription }
-                                        }
-                                        .disabled(library.queue.isCancelling && library.queue.mediaID == item.id)
-                                    }
-                                }
+                            TaskMediaRow(queue: library.queue, taskID: taskID, item: item, parameters: task.parameters,
+                                         onOpen: { selectedMediaID = item.id }, onError: { errorMessage = $0 })
                         }
                     }
                 } header: {
@@ -324,88 +289,6 @@ private struct IOSTaskDetailView: View {
 
     private func shareTask(_ task: ProcessingTask) {
         sharing.share({ try await IOSExportHelper.prepareTaskArchive(for: task) }) { errorMessage = $0 }
-    }
-}
-
-private struct IOSTaskMediaRow: View {
-    let library: IOSTaskLibrary
-    let taskID: UUID
-    let item: TaskMediaItem
-    let hasTranslation: Bool
-    let provider: TranscriptionSettings.Provider
-    let onOpen: () -> Void
-    let onError: (String) -> Void
-    @State private var showingDetails = false
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Button(action: onOpen) {
-                    HStack(spacing: 12) {
-                        Image(systemName: item.kind == .video ? "film" : "waveform").font(.body).foregroundStyle(.secondary).frame(width: 20)
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(item.title).font(.body.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                            if let media = item.media {
-                                Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            } else {
-                                Text(L("未关联媒体")).font(.caption).foregroundStyle(.red)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        StatusSignal(mediaStatus: item.status)
-                    }
-                    .contentShape(Rectangle()).frame(minHeight: 44)
-                }
-                .buttonStyle(.plain).accessibilityHint(L("进入校对"))
-
-                if item.status.isRetryable && item.canResumeProcessing {
-                    iconAction(label: item.status.isTranslationPaused ? L("继续翻译") : L("重试"), systemImage: "arrow.clockwise",
-                               disabled: library.queue.taskID != nil) {
-                        do { try library.queue.start(taskID: taskID, mediaID: item.id) } catch { onError(error.localizedDescription) }
-                    }
-                }
-                if library.queue.taskID == taskID, library.queue.isScheduled(mediaID: item.id) {
-                    iconAction(label: L("取消此媒体"), systemImage: "xmark",
-                               disabled: library.queue.isCancelling && library.queue.mediaID == item.id) {
-                        do { try library.queue.cancel(mediaID: item.id) } catch { onError(error.localizedDescription) }
-                    }
-                }
-                iconAction(label: L("媒体详情"), systemImage: "ellipsis", disabled: false) { showingDetails = true }
-            }
-
-            if library.queue.taskID == taskID, library.queue.mediaID == item.id {
-                TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: library.queue).padding(.leading, 32)
-            }
-            MediaFailureDisclosure(item: item)
-        }
-        .padding(.vertical, 4)
-        .sheet(isPresented: $showingDetails) {
-            NavigationStack {
-                Form {
-                    Section {
-                        Text(item.title).textSelection(.enabled)
-                        if let media = item.media {
-                            LabeledContent(L("时长"), value: TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
-                            LabeledContent(L("音轨"), value: String(media.audioTrackID))
-                        }
-                        LabeledContent(L("字幕"), value: item.cues.count.formatted())
-                    }
-                    Section(L("处理阶段")) {
-                        MediaProcessingStagesRows(item: item, hasTranslation: hasTranslation, provider: provider)
-                    }
-                }
-                .navigationTitle(L("媒体详情")).navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button(L("完成")) { showingDetails = false } } }
-            }
-            .presentationDetents([.large]).presentationDragIndicator(.visible)
-        }
-    }
-
-    private func iconAction(label: String, systemImage: String, disabled: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(label, systemImage: systemImage).labelStyle(.iconOnly).frame(width: 44, height: 44).contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless).disabled(disabled)
     }
 }
 #endif

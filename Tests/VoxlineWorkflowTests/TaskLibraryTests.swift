@@ -6,6 +6,18 @@ import VoxlineCore
 @Suite("Task document persistence", .serialized)
 @MainActor
 struct TaskLibraryTests {
+    @Test func deletionRefusesQueuedTaskBeforeFirstRunningCheckpoint() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = TaskLibrary(tasksDirectory: root)
+        let task = ProcessingTask(title: "Queued")
+        try library.save(task)
+        library.protectedTaskID = task.id
+        let entry = try #require(library.entries.first)
+        await #expect(throws: CheckpointError.workRunning) { try await library.deleteAsync(entryID: entry.id) }
+        #expect(try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))) == task)
+    }
+
     @Test func workerRebasesOnAnEditBeforePublishing() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }

@@ -1,8 +1,44 @@
-#if os(macOS)
 import SwiftUI
 import VoxlineCore
 import VoxlineWorkflow
 
+struct TaskLibraryDialogs: ViewModifier {
+    let library: TaskLibrary
+    @Binding var deleting: TaskLibrary.Entry?
+    @Binding var conflictID: UUID?
+    @Binding var errorMessage: String?
+
+    func body(content: Content) -> some View {
+        content
+            .confirmationDialog(L("删除任务？"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                                titleVisibility: .visible, presenting: deleting) { entry in
+                #if os(macOS)
+                let label = L("删除任务文件")
+                #else
+                let label = L("删除")
+                #endif
+                Button(label, role: .destructive) {
+                    Task {
+                        do { try await library.deleteAsync(entryID: entry.id) }
+                        catch { errorMessage = error.localizedDescription }
+                    }
+                }
+                Button(L("取消"), role: .cancel) {}
+            } message: { entry in
+                #if os(macOS)
+                Text(L("删除任务文件及其字幕成果，音视频源文件保留。\n\(entry.url?.path ?? "")"))
+                #else
+                Text(L("将删除设备上的任务及其字幕，源媒体文件不受影响。"))
+                #endif
+            }
+            .errorAlert(L("任务操作失败"), message: $errorMessage)
+            .sheet(isPresented: Binding(get: { conflictID != nil }, set: { if !$0 { conflictID = nil } })) {
+                if let conflictID { TaskConflictResolutionSheet(taskID: conflictID) { TaskSyncCoordinator.shared.refresh() } }
+            }
+    }
+}
+
+#if os(macOS)
 public struct TaskLibraryView: View {
     @State private var library = TaskLibrary.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
@@ -72,28 +108,8 @@ public struct TaskLibraryView: View {
             }
         }
         .task { await library.refresh() }
-        .confirmationDialog(L("删除任务？"), isPresented: Binding(get: { deletingEntry != nil }, set: { if !$0 { deletingEntry = nil } }), titleVisibility: .visible) {
-            Button(L("删除任务文件"), role: .destructive) {
-                guard let entry = deletingEntry else { return }
-                deletingEntry = nil
-                Task {
-                    do {
-                        guard TaskProcessingQueue.shared.taskID != entry.taskID else { throw QueueError.busy }
-                        try await library.deleteAsync(entryID: entry.id)
-                        if library.entries.isEmpty { isEditing = false }
-                    } catch { errorMessage = error.localizedDescription }
-                }
-            }
-            Button(L("取消"), role: .cancel) { deletingEntry = nil }
-        } message: {
-            Text(L("删除任务文件及其字幕成果，音视频源文件保留。\n\(deletingEntry?.url?.path ?? "")"))
-        }
-        .errorAlert(L("任务操作失败"), message: $errorMessage)
-        .sheet(isPresented: Binding(get: { conflictResolutionTaskID != nil }, set: { if !$0 { conflictResolutionTaskID = nil } })) {
-            if let taskID = conflictResolutionTaskID {
-                TaskConflictResolutionSheet(taskID: taskID) { syncSettings.refresh() }
-            }
-        }
+        .modifier(TaskLibraryDialogs(library: library, deleting: $deletingEntry, conflictID: $conflictResolutionTaskID, errorMessage: $errorMessage))
+        .onChange(of: library.entries.isEmpty) { _, empty in if empty { isEditing = false } }
     }
 
     private func open(_ entry: TaskLibrary.Entry) {
