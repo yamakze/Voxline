@@ -4,13 +4,11 @@ import AppKit
 import AVKit
 #endif
 import SwiftUI
-import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
 
 public struct SubtitleEmbeddingSheet: View {
     @State private var session: SubtitleEmbeddingSession
-    @State private var isChoosingDestination = false
     #if os(iOS)
     @State private var showPreviewPlayer = false
     #endif
@@ -22,7 +20,7 @@ public struct SubtitleEmbeddingSheet: View {
     init(session: SubtitleEmbeddingSession) { _session = State(initialValue: session) }
 
     private var exportDisabled: Bool {
-        isChoosingDestination || session.isExporting || self.session.item.cues.isEmpty
+        self.session.isChoosingDestination || session.isExporting || self.session.item.cues.isEmpty
             || (session.selectedKind != .source && session.missingTranslationCount > 0)
     }
 
@@ -38,7 +36,7 @@ public struct SubtitleEmbeddingSheet: View {
             #endif
         } footerTrailing: {
             #if os(macOS)
-            VideoExportDismissButton(export: .embedding(session)).disabled(isChoosingDestination)
+            VideoExportDismissButton(export: .embedding(session)).disabled(self.session.isChoosingDestination)
             Button(L("导出软字幕"), action: startExport)
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(exportDisabled)
             #else
@@ -66,7 +64,7 @@ public struct SubtitleEmbeddingSheet: View {
             Text(L("双语")).tag(SRTOutputKind.bilingual)
         }
         .pickerStyle(.segmented)
-        .disabled(self.session.isExporting || isChoosingDestination)
+        .disabled(self.session.isExporting || self.session.isChoosingDestination)
         .onChange(of: self.session.selectedKind) { _, _ in
             self.session.exportedURL = nil
             self.session.errorMessage = nil
@@ -153,21 +151,6 @@ public struct SubtitleEmbeddingSheet: View {
     }
 
     private func startExport() {
-        #if os(macOS)
-        guard !session.isExporting, !isChoosingDestination else { return }
-        isChoosingDestination = true
-        Task { @MainActor in
-            defer { isChoosingDestination = false }
-            guard let url = await MacExportDestinationPicker.choose(suggestedName: session.fileName, contentType: .mpeg4Movie) else { return }
-            session.startExport(to: url, accessDirectory: url, allowOverwrite: true)
-        }
-        #else
-        do {
-            let file = try TemporaryExportFile(fileName: session.fileName)
-            session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: true, temporaryFile: file)
-        } catch {
-            session.errorMessage = error.localizedDescription
-        }
-        #endif
+        session.chooseDestination(session.startExport)
     }
 }

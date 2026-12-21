@@ -1,4 +1,7 @@
 import SwiftUI
+import UniformTypeIdentifiers
+import VoxlineCore
+import VoxlineMedia
 
 /// Retain the original session and its frozen subtitles while its sheet is hidden.
 @Observable @MainActor
@@ -21,20 +24,84 @@ final class VideoExportShelf {
     }
 }
 
-@MainActor
-protocol VideoExportSession: AnyObject {
-    var fileName: String { get }
-    var isExporting: Bool { get }
-    var progress: Double { get }
-    var errorMessage: String? { get }
-    func close()
+@Observable @MainActor
+class VideoExportSession {
+    let item: TaskMediaItem
+    let mediaStore: LocalMediaStore
+    var fileName: String
+    var errorMessage: String?
+    var exportedURL: URL?
+    var temporaryExport: TemporaryExportFile?
+    private(set) var isChoosingDestination = false
+    private(set) var isExporting = false
+    private(set) var progress: Double = 0
+    @ObservationIgnored var operation: Task<Void, Never>?
+
+    init(item: TaskMediaItem, mediaStore: LocalMediaStore, suffix: String) {
+        self.item = item
+        self.mediaStore = mediaStore
+        let base = ((item.media?.fileName ?? item.title) as NSString).deletingPathExtension
+        fileName = "\(base).\(suffix).mp4"
+    }
+
+    func cancel() { operation?.cancel() }
+    func close() { cancel(); temporaryExport = nil }
+
+    func chooseDestination(_ start: @escaping (URL, URL, Bool, TemporaryExportFile?) -> Void) {
+        guard !isExporting, !isChoosingDestination else { return }
+        #if os(macOS)
+        isChoosingDestination = true
+        Task {
+            defer { isChoosingDestination = false }
+            guard let url = await MacExportDestinationPicker.choose(suggestedName: fileName, contentType: .mpeg4Movie) else { return }
+            start(url, url, true, nil)
+        }
+        #else
+        do {
+            let file = try TemporaryExportFile(fileName: fileName)
+            start(file.url, file.directory, true, file)
+        } catch { errorMessage = error.localizedDescription }
+        #endif
+    }
+
+    func export(to destination: URL, directory: URL, temporaryFile: TemporaryExportFile?, cancelledMessage: String,
+                write: @escaping @MainActor (@escaping @MainActor @Sendable (Double) -> Void) async throws -> Void) {
+        guard !isExporting else { return }
+        errorMessage = nil
+        exportedURL = nil
+        temporaryExport = nil
+        isExporting = true
+        progress = 0
+        operation = Task {
+            #if os(iOS)
+            let activityID = IOSActivityGuard.shared.begin { [weak self] in self?.cancel() }
+            #endif
+            let access = directory.startAccessingSecurityScopedResource()
+            defer {
+                #if os(iOS)
+                IOSActivityGuard.shared.end(activityID)
+                #endif
+                if access { directory.stopAccessingSecurityScopedResource() }
+                isExporting = false
+                operation = nil
+            }
+            do {
+                try await write { self.progress = $0 }
+                try Task.checkCancellation()
+                temporaryExport = temporaryFile
+                exportedURL = destination
+            } catch {
+                errorMessage = error is CancellationError ? cancelledMessage : error.localizedDescription
+            }
+        }
+    }
 }
 
 enum VideoExport: Identifiable {
     case embedding(SubtitleEmbeddingSession)
     case burnIn(SubtitleBurnInSession)
 
-    var session: any VideoExportSession {
+    var session: VideoExportSession {
         switch self {
         case .embedding(let session): session
         case .burnIn(let session): session

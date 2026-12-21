@@ -4,15 +4,12 @@ import AppKit
 import AVKit
 #endif
 import SwiftUI
-import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
 
 struct SubtitleBurnInSheet: View {
     @State private var session: SubtitleBurnInSession
-    #if os(macOS)
-    @State private var isChoosingDestination = false
-    #else
+    #if os(iOS)
     @State private var showPreviewPlayer = false
     @State private var sharingFile: TemporaryExportFile?
     #endif
@@ -25,7 +22,7 @@ struct SubtitleBurnInSheet: View {
 
     private var isBusy: Bool {
         #if os(macOS)
-        session.isPreparing || session.isExporting || isChoosingDestination
+        session.isPreparing || session.isExporting || self.session.isChoosingDestination
         #else
         session.isPreparing || session.isExporting
         #endif
@@ -45,7 +42,7 @@ struct SubtitleBurnInSheet: View {
             #endif
         } footerTrailing: {
             #if os(macOS)
-            VideoExportDismissButton(export: .burnIn(session)).disabled(session.isPreparing || isChoosingDestination)
+            VideoExportDismissButton(export: .burnIn(session)).disabled(session.isPreparing || self.session.isChoosingDestination)
             Button(L("烧录并导出"), action: startExport).keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(session.previewImage == nil || isBusy)
@@ -233,19 +230,6 @@ struct SubtitleBurnInSheet: View {
     #endif
 
     private func startExport() {
-        #if os(macOS)
-        guard !isBusy else { return }
-        isChoosingDestination = true
-        Task { @MainActor in
-            defer { isChoosingDestination = false }
-            guard let url = await MacExportDestinationPicker.choose(suggestedName: session.fileName, contentType: .mpeg4Movie) else { return }
-            session.startExport(to: url, accessDirectory: url, allowOverwrite: true)
-        }
-        #else
-        do {
-            let file = try TemporaryExportFile(fileName: session.fileName)
-            session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: true, temporaryFile: file)
-        } catch { session.errorMessage = error.localizedDescription }
-        #endif
+        session.chooseDestination(session.startExport)
     }
 }
