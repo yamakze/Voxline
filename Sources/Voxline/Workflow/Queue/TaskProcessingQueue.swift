@@ -324,7 +324,7 @@ public final class TaskProcessingQueue {
                         progressID = pending.first?.0.id
                     }
                 }
-                guard parallelTranslation, inFlight > 0, translating < 2, !transcriptionBlocked, !translationBlocked,
+                guard parallelTranslation, inFlight + translating > 0, translating < 2, !transcriptionBlocked, !translationBlocked,
                       !Task.isCancelled, translationFailure == nil, failedRanges.isEmpty, let settings = parameters.translation,
                       let item = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
                       item.cues.count >= nextCueCount, item.cues.count - 2 >= settings.batchSize else { continue }
@@ -539,7 +539,14 @@ public final class TaskProcessingQueue {
             } else { savedRecognition = nil }
         default: savedRecognition = nil
         }
-        let sourceID = try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.beginTranscriptionChunk(chunkID, at: index) }
+        // A prefetched reply has no pending inference. Begin it inside its result checkpoint.
+        let runningID: UUID?
+        if response == nil {
+            runningID = try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.beginTranscriptionChunk(chunkID, at: index) }
+        } else { runningID = nil }
+        func sourceID(in item: inout TaskMediaItem) throws -> UUID {
+            try runningID ?? item.beginTranscriptionChunk(chunkID, at: index)
+        }
         let decodingID = UUID()
         progressID = decodingID
         let percent = Int(Double(input.sourceStartMilliseconds) / Double(media.durationMilliseconds) * 100)
@@ -562,12 +569,14 @@ public final class TaskProcessingQueue {
                 var cancelledEvidence = failure?.evidence
                 cancelledEvidence?.outcome = .cancelled
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                    try $0.recordTranscriptionCancellation(chunkID, sourceID: sourceID, evidence: cancelledEvidence)
+                    let id = try sourceID(in: &$0)
+                    try $0.recordTranscriptionCancellation(chunkID, sourceID: id, evidence: cancelledEvidence)
                 }
                 return false
             }
             try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: failure?.evidence ?? savedRecognition)
+                let id = try sourceID(in: &$0)
+                try $0.recordTranscriptionFailure(chunkID, sourceID: id, reason: error.localizedDescription, evidence: failure?.evidence ?? savedRecognition)
             }
             if settings.cloud != nil && Self.blocksTranscription(error) {
                 transcriptionBlocked = true
@@ -582,28 +591,30 @@ public final class TaskProcessingQueue {
             cancelledEvidence.outcome = .cancelled
             cancelledEvidence.failureReason = String(localized: "处理已取消，保留未提交的转写证据。", bundle: voxlineLocalizationBundle)
             try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                try $0.recordTranscriptionCancellation(chunkID, sourceID: sourceID, evidence: cancelledEvidence)
+                let id = try sourceID(in: &$0)
+                try $0.recordTranscriptionCancellation(chunkID, sourceID: id, evidence: cancelledEvidence)
             }
             return false
         }
-        let result: SubtitleSegmentationResult
-        do { result = try SubtitleSegmenter.segment(evidence, sourceID: sourceID, mediaDurationMilliseconds: media.durationMilliseconds) }
-        catch {
-            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
-            }
-            failedRanges.append(chunk.range)
-            return true
-        }
-        // Saving is outside the Provider catch: I/O failure must stop the queue rather than be
-        // mistaken for a failed inference and allow later work to overwrite unsaved results.
+        // Only segmentation and invalid manual timing are recoverable here. Storage errors
+        // must escape the queue so a later checkpoint cannot overwrite an unsaved result.
         do {
-            try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.commitTranscriptionChunk(chunkID, result: result, at: index) }
+            let committed = try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
+                let id = try sourceID(in: &item)
+                let result: SubtitleSegmentationResult
+                do { result = try SubtitleSegmenter.segment(evidence, sourceID: id, mediaDurationMilliseconds: media.durationMilliseconds) }
+                catch {
+                    try item.recordTranscriptionFailure(chunkID, sourceID: id, reason: error.localizedDescription, evidence: evidence, at: index)
+                    return false
+                }
+                try item.commitTranscriptionChunk(chunkID, result: result, at: index)
+                return true
+            }
+            if !committed { failedRanges.append(chunk.range) }
         } catch let error as DomainValidationError {
-            // A newly submitted range can conflict with manual timing. Keep the edit and the
-            // raw inference, fail this range, and let the other media continue.
-            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                try $0.recordTranscriptionFailure(chunkID, sourceID: sourceID, reason: error.localizedDescription, evidence: evidence, at: index)
+            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { item in
+                let id = try sourceID(in: &item)
+                try item.recordTranscriptionFailure(chunkID, sourceID: id, reason: error.localizedDescription, evidence: evidence, at: index)
             }
             failedRanges.append(chunk.range)
         }
@@ -648,8 +659,10 @@ public final class TaskProcessingQueue {
         let count = plan.untranslatedCueIDs.count
         let eligible = record.transcriptionSettled ? count : count - count % settings.batchSize
         guard eligible > 0 else { return (plan.translationBatchIDs, []) }
+        // The rolling window only needs enough input to fill its free slots.
+        let countToPlan = eligible / settings.batchSize >= limit ? limit * settings.batchSize : eligible
         let batches = try SubtitleTranslationBatchPlanner.batches(cues: item.cues,
-            pendingIDs: Array(plan.untranslatedCueIDs.prefix(eligible)), targetLanguage: settings.targetLanguage,
+            pendingIDs: Array(plan.untranslatedCueIDs.prefix(countToPlan)), targetLanguage: settings.targetLanguage,
             batchSize: settings.batchSize)
         return (plan.translationBatchIDs, Array(batches.prefix(limit)))
     }
@@ -694,7 +707,7 @@ public final class TaskProcessingQueue {
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
                 return
             }
-            if sent.isEmpty, settings.api != nil, translationPipeline.supportsConcurrentRequests,
+            if received == nil, sent.isEmpty, settings.api != nil, translationPipeline.supportsConcurrentRequests,
                inFlight > 0 || batchPosition + 1 < pendingBatchIDs.count,
                let snapshot = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
                let batches = snapshot.checkpoint?.translationBatches {
