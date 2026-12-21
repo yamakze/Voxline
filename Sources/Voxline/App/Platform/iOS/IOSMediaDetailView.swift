@@ -270,10 +270,10 @@ struct IOSMediaDetailView: View {
                 }
                 let activeIDs = Set(playback.activeSubtitles.map(\.id))
                 let canRetranslate = library.queue.taskID == nil && item.canRetranslate
-                ForEach(session.transcriptRows) { row in
+                ForEach(session.visibleCues) { cue in
                     ProofreadingCueRow(
-                        cue: row.cue, nextCue: row.nextCue, session: session,
-                        isActive: activeIDs.contains(row.cue.id),
+                        cue: cue, nextCue: session.nextCue(after: cue), session: session,
+                        isActive: activeIDs.contains(cue.id),
                         canRetranslate: canRetranslate, isTaskRunning: library.queue.taskID == taskID,
                         onSeek: { followsPlayback = true; playback.seek(toMilliseconds: $0) },
                         onRetranslate: { cue in
@@ -285,7 +285,7 @@ struct IOSMediaDetailView: View {
                         onMerge: { structureState.presentation = .merging($0) },
                         onDelete: { deleteCues([$0], in: item) }
                     )
-                    .id(row.cue.id)
+                    .id(cue.id)
                 }
             }
             .listStyle(.plain)

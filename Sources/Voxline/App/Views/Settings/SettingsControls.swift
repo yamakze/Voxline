@@ -1,4 +1,5 @@
 import SwiftUI
+import VoxlineTranslation
 
 // MARK: - Icon Badge
 struct IconBadge: View {
@@ -21,63 +22,78 @@ struct IconBadge: View {
 }
 
 // MARK: - Shared Service Settings Scaffold
-struct ServiceListScaffold<Service: Identifiable, CardContent: View>: View {
+protocol ServiceDisplay: Identifiable, Codable, Sendable where ID == UUID {
+    var name: String { get }
+    var modelID: String { get }
+    var baseURL: URL { get }
+}
+
+extension TranslationServiceConfig: ServiceDisplay {}
+extension CloudTranscriptionServiceConfig: ServiceDisplay {}
+
+struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
     let title: String
     let macTitle: String
     let emptyTitle: String
     let emptyDescription: String
     let emptyIcon: String
     let addButtonTitle: String
-    let referencedBannerText: String?
-    let services: [Service]
-    let isLoading: Bool
-    let isSaving: Bool
-    let storeError: String?
-    let onRetryLoad: () -> Void
-    let onConfigureReferenced: () -> Void
-    let onAdd: () -> Void
-    @ViewBuilder let card: (Service) -> CardContent
+    let referencedBannerText: String
+    let deleteTitle: String
+    let errorTitle: String
+    let icon: String
+    let tint: Color
+    let store: ServiceStore<Service>
+    let referencedService: Service?
+    var protocolLabel: ((Service) -> String)? = nil
+    var onBindService: ((Service) throws -> Void)? = nil
+    @ViewBuilder let editor: (Service?) -> Editor
+    @State private var adding = false
+    @State private var editing: Service?
+    @State private var deleting: Service?
+    @State private var errorMessage: String?
 
     var body: some View {
+        let busy = store.isLoading || store.isSaving
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if let banner = referencedBannerText {
+                if let referencedService, !store.services.contains(where: { $0.id == referencedService.id }) {
                     HStack(spacing: 10) {
                         Image(systemName: "info.circle").foregroundStyle(.blue)
-                        Text(banner).font(.subheadline)
+                        Text(referencedBannerText).font(.subheadline)
                         Spacer()
-                        Button(L("配置此服务"), action: onConfigureReferenced).buttonStyle(.bordered).controlSize(.small)
+                        Button(L("配置此服务")) { editing = referencedService }.buttonStyle(.bordered).controlSize(.small)
                     }
                     .padding(12).background(Color.blue.opacity(0.08), in: .rect(cornerRadius: 8))
                 }
-                if isLoading {
+                if store.isLoading {
                     ProgressView(L("正在读取服务…")).frame(maxWidth: .infinity).padding(.vertical, 20)
                 }
-                if let error = storeError {
+                if let error = store.errorMessage {
                     HStack {
                         Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
                         Spacer()
-                        Button(L("重试"), action: onRetryLoad).disabled(isLoading || isSaving)
+                        Button(L("重试")) { Task { await store.load() } }.disabled(busy)
                     }
                 }
-                if services.isEmpty {
+                if store.services.isEmpty {
                     ContentUnavailableView {
                         Label(emptyTitle, systemImage: emptyIcon)
                     } description: {
                         Text(emptyDescription)
                     } actions: {
-                        Button(action: onAdd) { Label(addButtonTitle, systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
-                            .buttonStyle(.borderedProminent).disabled(isLoading || isSaving)
+                        Button { adding = true } label: { Label(addButtonTitle, systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
+                            .buttonStyle(.borderedProminent).disabled(busy)
                     }
                     .padding(.vertical, 60).frame(maxWidth: .infinity)
                 } else {
                     HStack {
                         Text(L("已配置服务")).font(.headline).foregroundStyle(.secondary)
                         Spacer()
-                        Button(action: onAdd) { Label(L("添加服务"), systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
-                            .buttonStyle(.borderedProminent).controlSize(.small).disabled(isLoading || isSaving)
+                        Button { adding = true } label: { Label(L("添加服务"), systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
+                            .buttonStyle(.borderedProminent).controlSize(.small).disabled(busy)
                     }
-                    VStack(spacing: 12) { ForEach(services) { card($0) } }
+                    VStack(spacing: 12) { ForEach(store.services) { card($0) } }
                 }
             }
             .padding(24)
@@ -87,27 +103,36 @@ struct ServiceListScaffold<Service: Identifiable, CardContent: View>: View {
         #else
         .toolbar { ToolbarItem(placement: .navigation) { Text(macTitle).font(.headline) } }
         #endif
+        .sheet(isPresented: $adding) { editor(nil) }
+        .sheet(item: $editing) { editor($0) }
+        .confirmationDialog(deleteTitle, isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
+                            titleVisibility: .visible, presenting: deleting) { service in
+            Button(L("删除服务"), role: .destructive) {
+                Task {
+                    do { try await store.remove(id: service.id) }
+                    catch { errorMessage = error.localizedDescription }
+                }
+            }
+            Button(L("取消"), role: .cancel) {}
+        } message: { _ in Text(L("将从本设备删除该服务配置及钥匙串密钥。")) }
+        .errorAlert(errorTitle, message: $errorMessage)
     }
-}
 
-struct ServiceCardRow<Badges: View, Actions: View>: View {
-    let icon: String
-    let tint: Color
-    let name: String
-    let urlString: String
-    let hasCredential: Bool
-    @ViewBuilder let badges: () -> Badges
-    @ViewBuilder let actions: () -> Actions
-
-    var body: some View {
-        HStack(alignment: .center, spacing: 14) {
+    private func card(_ service: Service) -> some View {
+        let hasCredential = store.credentialPresence[service.id] == true
+        return HStack(alignment: .center, spacing: 14) {
             IconBadge(systemName: icon, tint: tint)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
-                    Text(name).font(.headline)
-                    badges()
+                    Text(service.name).font(.headline)
+                    if let protocolLabel {
+                        Text(protocolLabel(service)).font(.caption2)
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.blue.opacity(0.12), in: .capsule)
+                    }
+                    Text(service.modelID).font(.caption2.monospaced())
+                        .padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.12), in: .capsule)
                 }
-                Text(urlString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(service.baseURL.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 HStack(spacing: 6) {
                     Image(systemName: hasCredential ? "key.fill" : "key.slash")
                         .font(.caption2).foregroundStyle(hasCredential ? .green : .secondary)
@@ -115,7 +140,18 @@ struct ServiceCardRow<Badges: View, Actions: View>: View {
                 }
             }
             Spacer()
-            HStack(spacing: 8) { actions() }
+            HStack(spacing: 8) {
+                if let onBindService {
+                    let bound = referencedService?.id == service.id
+                    Button(bound ? L("已绑定") : L("使用")) {
+                        do { try onBindService(service) } catch { errorMessage = error.localizedDescription }
+                    }
+                    .buttonStyle(.bordered).controlSize(.small).disabled(bound || store.isLoading || store.isSaving)
+                }
+                Button(L("编辑")) { editing = service }.buttonStyle(.bordered).controlSize(.small)
+                Button(L("删除"), role: .destructive) { deleting = service }
+                    .buttonStyle(.borderless).foregroundStyle(.red).controlSize(.small)
+            }
         }
         .padding(14)
         .nativeControlSurface()

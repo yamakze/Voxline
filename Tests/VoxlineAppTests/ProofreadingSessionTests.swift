@@ -16,13 +16,13 @@ struct ProofreadingSessionTests {
         let item = TaskMediaItem(title: "Test", kind: .audio, source: .unassociated, cues: cues)
         let session = ProofreadingSession(item: item)
         session.filter = .failed
-        #expect(session.transcriptRows.map(\.cue) == [cues[1]])
+        #expect(session.visibleCues == [cues[1]])
         session.searchQuery = "match"
         await session.refreshSearchResults()
         session.filter = .pending
         #expect(session.pendingCount == 3 && session.failedCount == 1)
-        #expect(session.transcriptRows.map(\.cue) == [cues[0], cues[2]])
-        #expect(session.transcriptRows.first?.nextCue == cues[1])
+        #expect(session.visibleCues == [cues[0], cues[2]])
+        #expect(session.visibleCues.first.flatMap { session.nextCue(after: $0) } == cues[1])
         #expect(session.adjacentCue(to: nil, at: 1700, forward: false) == cues[0])
         session.beginEditing(cues[0])
         session.translationDraft = "Done"
@@ -51,7 +51,7 @@ struct ProofreadingSessionTests {
         #expect(session.hasUntranslatedCues)
         session.searchQuery = "人工译文"
         await session.refreshSearchResults()
-        #expect(session.transcriptRows.isEmpty)
+        #expect(session.visibleCues.isEmpty)
         session.beginEditing(cue)
         session.sourceDraft = "Corrected"
         session.translationDraft = "人工译文"
@@ -78,13 +78,13 @@ struct ProofreadingSessionTests {
         #expect(saved.cues.first?.hasTranslation == true)
         #expect(session.editingSnapshot == nil)
         #expect(session.canUndo(in: saved))
-        #expect(session.transcriptRows.first?.cue == saved.cues.first)
-        #expect(session.transcriptRows.first?.nextCue == nil)
+        #expect(session.visibleCues.first == saved.cues.first)
+        #expect(session.visibleCues.first.flatMap { session.nextCue(after: $0) } == nil)
         #expect(!session.hasUntranslatedCues)
         session.updateSubtitles(saved.cues) // The page receives the same successful save via observation.
         session.searchQuery = "Corrected"
         await session.refreshSearchResults()
-        #expect(session.transcriptRows.first?.cue == saved.cues.first)
+        #expect(session.visibleCues.first == saved.cues.first)
         session.beginEditing(try #require(saved.cues.first))
         session.sourceDraft = "Unsaved draft"
         #expect(!session.canUndo(in: saved))
@@ -114,8 +114,8 @@ struct ProofreadingSessionTests {
         let session = ProofreadingSession(item: original)
         session.searchQuery = "Line 0"
         await session.refreshSearchResults()
-        #expect(session.transcriptRows.count == 1)
-        #expect(session.transcriptRows.first?.nextCue == cues[1])
+        #expect(session.visibleCues.count == 1)
+        #expect(session.visibleCues.first.flatMap { session.nextCue(after: $0) } == cues[1])
         var deleted = original
         try deleted.deleteSubtitles(comparedTo: [cues[0]])
         try session.saveChanges(deleted, comparedTo: original) { edited, before in
@@ -125,7 +125,7 @@ struct ProofreadingSessionTests {
         try newer.editSubtitle(comparedTo: cues[1], sourceText: "New manual edit", translationText: "")
         try library.updateItem(newer, taskID: task.id, comparedTo: deleted)
         #expect(!session.canUndo(in: newer))
-        #expect(session.transcriptRows.isEmpty)
+        #expect(session.visibleCues.isEmpty)
         #expect(throws: CheckpointError.editedCue) { try session.undo(in: newer) { _, _ in Issue.record("Stale undo reached persistence") } }
         #expect(library.task(for: task.id)?.items[0] == newer)
         // A separately saved operation can be undone against its exact accepted timeline.

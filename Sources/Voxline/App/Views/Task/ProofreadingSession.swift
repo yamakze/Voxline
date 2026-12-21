@@ -5,22 +5,17 @@ import VoxlineCore
 /// Shared editing state; platform views supply their current item and atomic commit operation.
 @Observable @MainActor
 final class ProofreadingSession {
-    struct TranscriptRow: Identifiable {
-        var id: UUID { cue.id }
-        let cue: SubtitleCue
-        let nextCue: SubtitleCue?
-    }
-
     var previewKind: SRTOutputKind
     var searchQuery = ""
-    private(set) var transcriptRows: [TranscriptRow] = []
+    private(set) var visibleCues: [SubtitleCue] = []
     enum Filter { case all, pending, failed }
     var filter = Filter.all { didSet { filterTranscriptRows() } }
     private(set) var pendingCount = 0
     private(set) var failedCount = 0
     var hasUntranslatedCues: Bool { pendingCount + failedCount > 0 }
     var readingMode = false
-    @ObservationIgnored private var allTranscriptRows: [TranscriptRow] = []
+    private var allCues: [SubtitleCue] = []
+    @ObservationIgnored private var positions: [UUID: Int] = [:]
     var errorMessage: String?
     var editingSnapshot: SubtitleCue?
     var sourceDraft = ""
@@ -40,13 +35,21 @@ final class ProofreadingSession {
     }
 
     func updateSubtitles(_ cues: [SubtitleCue]) {
-        guard allTranscriptRows.count != cues.count ||
-              !zip(allTranscriptRows, cues).allSatisfy({ $0.cue == $1 }) else { return }
-        allTranscriptRows = cues.indices.map { index in
-            TranscriptRow(cue: cues[index], nextCue: index + 1 < cues.count ? cues[index + 1] : nil)
+        guard allCues != cues else { return }
+        allCues = cues
+        var pending = 0, failed = 0
+        positions.removeAll(keepingCapacity: true)
+        positions.reserveCapacity(cues.count)
+        for (index, cue) in cues.enumerated() {
+            positions[cue.id] = index
+            switch cue.translation {
+            case .pending: pending += 1
+            case .failed: failed += 1
+            case .succeeded: break
+            }
         }
-        pendingCount = cues.count { $0.translation == .pending }
-        failedCount = cues.count { if case .failed = $0.translation { true } else { false } }
+        pendingCount = pending
+        failedCount = failed
         filterTranscriptRows()
     }
 
@@ -62,26 +65,38 @@ final class ProofreadingSession {
     }
 
     private func filterTranscriptRows() {
-        if searchQuery.isEmpty && filter == .all { transcriptRows = allTranscriptRows; return }
-        transcriptRows = allTranscriptRows.filter { row in
-            switch (filter, row.cue.translation) {
+        if searchQuery.isEmpty && filter == .all { visibleCues = allCues; return }
+        visibleCues = allCues.filter { cue in
+            switch (filter, cue.translation) {
             case (.all, _), (.pending, .pending), (.failed, .failed): break
             default: return false
             }
             if searchQuery.isEmpty { return true }
-            if row.cue.sourceText.localizedCaseInsensitiveContains(searchQuery) { return true }
-            if case .succeeded(let text, _) = row.cue.translation { return text.localizedCaseInsensitiveContains(searchQuery) }
+            if cue.sourceText.localizedCaseInsensitiveContains(searchQuery) { return true }
+            if case .succeeded(let text, _) = cue.translation { return text.localizedCaseInsensitiveContains(searchQuery) }
             return false
         }
     }
 
+    // Merge always uses the physical neighbor, even when a filter hides it.
+    func nextCue(after cue: SubtitleCue) -> SubtitleCue? {
+        guard let index = positions[cue.id], index + 1 < allCues.count else { return nil }
+        return allCues[index + 1]
+    }
+
     func adjacentCue(to id: UUID?, at milliseconds: Int64, forward: Bool) -> SubtitleCue? {
-        if let index = transcriptRows.firstIndex(where: { $0.id == id }) {
+        if let id, let index = visibleCues.count == allCues.count ? positions[id] : visibleCues.firstIndex(where: { $0.id == id }) {
             let next = index + (forward ? 1 : -1)
-            return transcriptRows.indices.contains(next) ? transcriptRows[next].cue : nil
+            return visibleCues.indices.contains(next) ? visibleCues[next] : nil
         }
-        return forward ? transcriptRows.first { $0.cue.startMilliseconds >= milliseconds }?.cue
-            : transcriptRows.last { $0.cue.startMilliseconds < milliseconds }?.cue
+        var lower = 0, upper = visibleCues.count
+        while lower < upper {
+            let middle = (lower + upper) / 2
+            if visibleCues[middle].startMilliseconds < milliseconds { lower = middle + 1 }
+            else { upper = middle }
+        }
+        let index = forward ? lower : lower - 1
+        return visibleCues.indices.contains(index) ? visibleCues[index] : nil
     }
 
     func beginEditing(_ cue: SubtitleCue) {
@@ -100,7 +115,7 @@ final class ProofreadingSession {
         try updated.editSubtitle(comparedTo: snapshot, sourceText: sourceDraft, translationText: translationDraft)
         try saveChanges(updated, comparedTo: item, onCommit: onCommit)
         editingSnapshot = nil
-        if let next, let row = transcriptRows.first(where: { $0.id == next.id }) { beginEditing(row.cue) }
+        if let next, let cue = visibleCues.first(where: { $0.id == next.id }) { beginEditing(cue) }
     }
 
     func saveChanges(_ updated: TaskMediaItem, comparedTo original: TaskMediaItem,

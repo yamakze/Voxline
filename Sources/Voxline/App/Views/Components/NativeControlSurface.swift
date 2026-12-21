@@ -36,46 +36,6 @@ public struct NativeControlSurface: ViewModifier {
     }
 }
 
-public struct NativeGlassCapsuleSurface: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var colorScheme
-
-    public init() {}
-
-    @ViewBuilder public func body(content: Content) -> some View {
-        #if os(macOS)
-        if reduceTransparency {
-            content
-                .background(Color.voxlineControlBackground, in: .capsule)
-                .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor).opacity(0.5), lineWidth: 1))
-        } else if #available(macOS 26, *) {
-            content.glassEffect(.regular, in: .capsule)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: .capsule)
-                .overlay(Capsule().strokeBorder(colorScheme == .dark ? Color.white.opacity(0.15) : Color.black.opacity(0.08), lineWidth: 1))
-        }
-        #else
-        if reduceTransparency {
-            content
-                .background(Color.voxlineControlBackground, in: .capsule)
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
-                .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
-        } else if #available(iOS 26, *) {
-            content
-                .glassEffect(.regular, in: .capsule)
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.25), lineWidth: 1))
-                .shadow(color: .black.opacity(0.25), radius: 12, y: 5)
-        } else {
-            content
-                .background(.ultraThinMaterial, in: .capsule)
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.2), lineWidth: 1))
-                .shadow(color: .black.opacity(0.2), radius: 10, y: 4)
-        }
-        #endif
-    }
-}
-
 public struct NativeSubtitleOverlaySurface: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     public init() {}
@@ -110,7 +70,6 @@ public struct NativeSubtitleOverlaySurface: ViewModifier {
 
 public extension View {
     func nativeControlSurface(cornerRadius: CGFloat = 14) -> some View { modifier(NativeControlSurface(cornerRadius: cornerRadius)) }
-    func liquidGlassCapsule() -> some View { modifier(NativeGlassCapsuleSurface()) }
     func subtitleOverlaySurface() -> some View { modifier(NativeSubtitleOverlaySurface()) }
 }
 

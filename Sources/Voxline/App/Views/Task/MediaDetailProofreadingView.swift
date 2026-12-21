@@ -258,7 +258,7 @@ public struct MediaDetailProofreadingView: View {
         let active = player.activeSubtitle
         let currentID = player.isReady ? active?.id : offlineCueID
         let current = player.isReady && session.filter == .all && session.searchQuery.isEmpty
-            ? active : currentID.flatMap { id in session.transcriptRows.first { $0.id == id }?.cue }
+            ? active : currentID.flatMap { id in session.visibleCues.first { $0.id == id } }
         return CueCommands(
             play: player.isReady ? { player.togglePlayPause() } : nil,
             move: { forward in
@@ -356,13 +356,13 @@ public struct MediaDetailProofreadingView: View {
                     let canRetranslate = queue.taskID == nil && item.canRetranslate
                     ScrollView {
                         LazyVStack(spacing: session.readingMode ? 8 : 4) {
-                            ForEach(session.transcriptRows) { row in
+                            ForEach(session.visibleCues) { cue in
                                 ProofreadingCueRow(
-                                    cue: row.cue, nextCue: row.nextCue, session: session,
-                                    isActive: playbackController.isReady ? activeIDs.contains(row.cue.id) : offlineCueID == row.cue.id,
-                                    isPast: row.cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
+                                    cue: cue, nextCue: session.nextCue(after: cue), session: session,
+                                    isActive: playbackController.isReady ? activeIDs.contains(cue.id) : offlineCueID == cue.id,
+                                    isPast: cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
                                     canRetranslate: canRetranslate, isTaskRunning: queue.taskID == taskID,
-                                    onSeek: { _ in workspaceFocused = true; selectCue(row.cue) },
+                                    onSeek: { _ in workspaceFocused = true; selectCue(cue) },
                                     onRetranslate: { cue in
                                         do { try queue.startRetranslation(taskID: taskID, mediaID: item.id, cueIDs: [cue.id]) }
                                         catch { session.errorMessage = error.localizedDescription }
@@ -373,7 +373,7 @@ public struct MediaDetailProofreadingView: View {
                                     onMerge: { structureState.presentation = .merging($0) },
                                     onDelete: deleteCue
                                 )
-                                .id(row.cue.id)
+                                .id(cue.id)
                             }
                         }
                         .scrollTargetLayout()
@@ -382,7 +382,7 @@ public struct MediaDetailProofreadingView: View {
                     .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
                     .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.1) { visibleIDs = $0 }
                     .overlay {
-                        if session.transcriptRows.isEmpty { ContentUnavailableView.search }
+                        if session.visibleCues.isEmpty { ContentUnavailableView.search }
                     }
                     .overlay(alignment: .bottom) {
                         if let cue = playbackController.activeSubtitle, !visibleIDs.contains(cue.id),
