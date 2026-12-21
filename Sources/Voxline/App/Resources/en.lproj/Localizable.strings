@@ -257,7 +257,6 @@
 "未收录：%@" = "Unknown model: %1$@";
 "未知语言" = "Unknown language";
 "未翻译" = "Not Translated";
-"未能读取已存密钥，可重新输入更新。" = "The saved API key could not be read. Enter a replacement to update it.";
 "未识别的语言：%@" = "Unrecognized language: %1$@";
 "未选择" = "Not selected";
 "WhisperKit 本机转写" = "WhisperKit (On Device)";
@@ -276,7 +275,6 @@
 "模型管理" = "Models";
 "模式" = "Mode";
 "正在下载…" = "Downloading…";
-"正在从钥匙串安全读取密钥…" = "Reading API key from Keychain…";
 "正在准备画面…" = "Preparing video…";
 "正在加载媒体…" = "Loading media…";
 "正在取消…" = "Canceling…";
@@ -363,8 +361,6 @@
 "请求下载云端任务" = "Download Cloud Task";
 "请求下载失败：%@" = "Download request failed: %1$@";
 "本地媒体文件已移动或无法访问。" = "The local media file has moved or is unavailable.";
-"请输入有效的 HTTP 或 HTTPS API 根地址。" = "Please enter a valid HTTP or HTTPS API root address.";
-"请输入转写模型 ID。" = "Enter a transcription model ID.";
 "请选择服务" = "Select a Service";
 "请选择转写音轨" = "Please select the transcription track.";
 "请选择音轨" = "Please select the audio track.";

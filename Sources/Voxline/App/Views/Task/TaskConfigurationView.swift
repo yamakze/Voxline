@@ -14,7 +14,6 @@ public struct TaskConfigurationView: View {
     @State private var session: TaskConfigurationSession
     @Environment(\.dismiss) private var dismiss
 
-    @State private var showAdvancedTranslationOptions = false
     @State private var dropTask: Task<Void, Never>?
     @State private var saveTask: Task<Void, Never>?
     @State private var showMediaImporter = false
@@ -448,66 +447,47 @@ public struct TaskConfigurationView: View {
     }
 
     @ViewBuilder
-    private var cloudTranscriptionParameters: some View {
-        if cloudStore.services.isEmpty {
+    private func servicePicker<Service: ServiceDisplay>(_ title: String, services: [Service], selection: Binding<UUID?>,
+                                                        empty: String, settings: Binding<Bool>) -> some View {
+        if services.isEmpty {
             HStack {
-                Text(L("尚未配置云端转写服务")).font(.caption).foregroundStyle(.orange)
+                Text(empty).font(.caption).foregroundStyle(.orange)
                 Spacer()
-                Button(L("设置服务…")) { showCloudTranscriptionSettings = true }.buttonStyle(.bordered).controlSize(.small)
+                Button(L("设置服务…")) { settings.wrappedValue = true }.buttonStyle(.bordered).controlSize(.small)
             }
         } else {
-            Picker(L("转写服务"), selection: $session.selectedCloudServiceID) {
+            Picker(title, selection: selection) {
                 Text(L("请选择服务")).tag(nil as UUID?)
-                ForEach(cloudStore.services) { Text($0.name).tag(Optional($0.id)) }
-            }
-            if let serviceID = session.selectedCloudServiceID, let service = cloudStore.services.first(where: { $0.id == serviceID }) {
-                LabeledContent(L("API 地址")) {
-                    Text((serviceID == session.originalTask.parameters.transcription.cloud?.serviceID
-                          ? session.originalTask.parameters.transcription.cloud?.baseURL ?? service.baseURL : service.baseURL).absoluteString)
-                        .foregroundStyle(.secondary).lineLimit(1)
-                }
-                .font(.caption)
+                ForEach(services) { Text($0.name).tag(Optional($0.id)) }
             }
         }
+    }
+
+    @ViewBuilder
+    private var cloudTranscriptionParameters: some View {
+        servicePicker(L("转写服务"), services: cloudStore.services, selection: $session.selectedCloudServiceID,
+                      empty: L("尚未配置云端转写服务"), settings: $showCloudTranscriptionSettings)
+        let service = cloudStore.services.first { $0.id == session.selectedCloudServiceID }
+        let original = session.originalTask.parameters.transcription
+        let frozen = original.cloud.flatMap { $0.serviceID == session.selectedCloudServiceID ? $0 : nil }
+        if let service {
+            LabeledContent(L("API 地址")) {
+                Text((frozen?.baseURL ?? service.baseURL).absoluteString).foregroundStyle(.secondary).lineLimit(1)
+            }.font(.caption)
+        }
         LabeledContent(L("服务模型")) {
-            let model = session.selectedCloudServiceID != nil && session.selectedCloudServiceID == session.originalTask.parameters.transcription.cloud?.serviceID
-                ? session.originalTask.parameters.transcription.modelID
-                : cloudStore.services.first { $0.id == session.selectedCloudServiceID }?.modelID
-            Text(model ?? L("未选择")).foregroundStyle(.secondary)
+            Text(frozen == nil ? service?.modelID ?? L("未选择") : original.modelID).foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder
     private var apiTranslationParameters: some View {
-        if serviceStore.services.isEmpty {
-            HStack {
-                Text(L("尚未配置翻译服务")).font(.caption).foregroundStyle(.orange)
-                Spacer()
-                Button(L("设置服务…")) { showTranslationSettings = true }.buttonStyle(.bordered).controlSize(.small)
-            }
-        } else {
-            Picker(L("服务提供商"), selection: $session.selectedServiceID) {
-                Text(L("请选择服务")).tag(nil as UUID?)
-                ForEach(serviceStore.services) { Text($0.name).tag(Optional($0.id)) }
-            }
-        }
+        servicePicker(L("服务提供商"), services: serviceStore.services, selection: $session.selectedServiceID,
+                      empty: L("尚未配置翻译服务"), settings: $showTranslationSettings)
         TextField(L("模型"), text: $session.translationModel, prompt: Text(L("例如 gpt-4o-mini")))
         LanguagePicker(title: L("目标语言"), selection: $session.targetLanguage)
-        DisclosureToggleRow(title: L("高级选项"), isExpanded: $showAdvancedTranslationOptions)
-        if showAdvancedTranslationOptions {
-            LabeledContent(L("每批字幕数")) {
-                TextField("", value: $session.translationBatchSize, format: .number).multilineTextAlignment(.trailing)
-                    #if os(iOS)
-                    .keyboardType(.numberPad)
-                    #endif
-            }
-            LabeledContent {
-                VStack(alignment: .trailing, spacing: 4) {
-                    BorderedTextEditor(text: $session.translationSystemPrompt, minHeight: 75, font: .callout)
-                    Button(L("恢复默认")) { session.translationSystemPrompt = TranslationSettings.defaultSystemPrompt }
-                        .buttonStyle(.borderless).font(.caption)
-                }
-            } label: { Text(L("系统提示词")) }
+        TranslationOptions(prompt: $session.translationSystemPrompt) {
+            TextField("", value: $session.translationBatchSize, format: .number)
         }
     }
 
