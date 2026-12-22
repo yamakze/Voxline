@@ -25,6 +25,15 @@
       },
       "versions": [
         {
+          "version": "1.5.0",
+          "buildVersion": "2547.1.14",
+          "date": "2026-12-22",
+          "localizedDescription": "### New\n\n- Import media from direct links, podcast RSS feeds and Bilibili. Choose a stream and any available subtitles before downloading, or add a custom JavaScript resolver for other sites.\n- Transcribe on device with Apple Speech on supported Macs, iPhones and iPads running macOS 26 or iOS 26 or later. Select the source language and download its speech resources as needed. WhisperKit remains the default.\n- Import videos from Photos on iPhone and iPad. Subscribe to the Voxline source in AltStore or SideStore for updates.\n\n### Improved\n\n- On Mac, use the arrow keys to move between subtitles, R to replay a line and ⌘Return to save an edit and move to the next line.\n- Cloud transcription and translation can run together as subtitles become ready. Voxline reduces concurrent uploads when the service asks it to slow down.\n- WhisperKit releases idle models when the system is low on memory.\n\n### Fixed\n\n- Resume translation after switching playback files without losing manual edits or retranslating completed lines.\n- Prevent deletion of a task while it is waiting to start processing.\n\n---\n\n### 新增\n\n- 支持从媒体直链、播客 RSS 和哔哩哔哩导入。下载前可选择音视频流和附带字幕，其他站点可通过自定义 JavaScript 解析器扩展。\n- 在支持的 macOS 26、iOS 26 及更高版本设备上，可选择 Apple 语音识别进行本地转写。选定源语言后可按需下载语言资源。默认仍使用 WhisperKit。\n- iPhone 和 iPad 可直接从相册导入视频，也可在 AltStore 或 SideStore 中订阅 Voxline 更新。\n\n### 改进\n\n- 在 Mac 上校对时，按上下方向键切换字幕，按 R 重播当前句，按 ⌘Return 保存并进入下一句。\n- 云端转写过程中，已识别的字幕可分批翻译。遇到服务限流时，自动减少同时上传的音频片段。\n- 系统内存紧张时，WhisperKit 会释放闲置模型。\n\n### 修复\n\n- 更换播放文件后可继续翻译，保留人工校对内容，跳过已译字幕。\n- 任务已加入队列、尚未开始处理时，也会阻止误删。",
+          "downloadURL": "https://github.com/yamakze/Voxline/releases/download/v1.5.0/Voxline-iOS-1.5.0.ipa",
+          "size": 7045036,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.4.0",
           "buildVersion": "2539.6.42",
           "date": "2026-12-14",
