@@ -5,8 +5,12 @@ import VoxlineCore
 struct IOSSettingsView: View {
     var body: some View {
         Form {
+            Section(String(localized: "外观", bundle: appLocalizationBundle)) {
+                NavigationLink { AppearanceSettingsView() } label: { Label(String(localized: "外观", bundle: appLocalizationBundle), systemImage: "paintbrush") }
+            }
             Section(String(localized: "本地处理", bundle: appLocalizationBundle)) {
                 NavigationLink { ModelManagementView() } label: { Label(String(localized: "模型管理", bundle: appLocalizationBundle), systemImage: "cpu") }
+                NavigationLink { StorageManagementView() } label: { Label(String(localized: "存储管理", bundle: appLocalizationBundle), systemImage: "internaldrive") }
                 NavigationLink { IOSAppleLanguagesView() } label: { Label(String(localized: "Apple 本机翻译", bundle: appLocalizationBundle), systemImage: "character.book.closed") }
                 NavigationLink { MediaResolversSettingsView() } label: { Label(String(localized: "媒体解析器", bundle: appLocalizationBundle), systemImage: "puzzlepiece.extension") }
             }

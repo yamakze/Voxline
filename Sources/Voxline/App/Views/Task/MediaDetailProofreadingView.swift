@@ -12,6 +12,7 @@ public struct MediaDetailProofreadingView: View {
     let item: TaskMediaItem
     let onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var appearance: AppearanceManager { AppearanceManager.shared }
     @Bindable private var session: ProofreadingSession
     @State private var playbackController = MediaPlaybackController()
     @FocusState private var workspaceFocused: Bool
@@ -58,6 +59,11 @@ public struct MediaDetailProofreadingView: View {
         .modifier(ProofreadingSheets(session: session, item: item, taskID: taskID, library: .shared,
             queue: queue, playback: playbackController, localAssociationRevision: localAssociationRevision))
         .onChange(of: playbackController.errorMessage) { _, message in if playbackController.isReady, let message { session.errorMessage = message } }
+        .onReceive(NotificationCenter.default.publisher(for: .localMediaAssociationsDidChange)) { notification in
+            if let ids = notification.userInfo?["removedMediaIDs"] as? Set<UUID>, ids.contains(item.id), !playbackController.isPlaying {
+                localAssociationRevision += 1
+            }
+        }
         .onAppear { workspaceFocused = true }
         .sheet(isPresented: $showSRTExportSheet) {
             SRTExportSheet(mediaTitle: item.media?.fileName ?? item.title, cues: item.cues, media: item.media, initialKind: initialOutputKind)
@@ -128,7 +134,7 @@ public struct MediaDetailProofreadingView: View {
 
     private var quickTimePlayerPane: some View {
         VStack(spacing: 0) {
-            ZStack(alignment: .bottom) {
+            ZStack(alignment: appearance.playerPosition == .top ? .top : .bottom) {
                 if let player = playbackController.player, playbackController.isReady {
                     if item.kind == .video {
                         NativeVideoPlayer(player: player, pausedFrame: playbackController.pausedVideoFrame?.image)
@@ -196,30 +202,10 @@ public struct MediaDetailProofreadingView: View {
     }
 
     private var activeSubtitleOverlay: some View {
-        VStack(spacing: 8) {
-            ForEach(playbackController.activeSubtitles) { cue in
-                VStack(spacing: 3) {
-                    if session.previewKind != .translation {
-                        Text(cue.sourceText)
-                            .font(.system(size: session.previewKind == .bilingual ? 13 : 17, weight: session.previewKind == .bilingual ? .medium : .semibold, design: .rounded))
-                            .foregroundStyle(session.previewKind == .bilingual ? .white.opacity(0.85) : .white)
-                    }
-                    if session.previewKind != .source {
-                        if case .succeeded(let trans, _) = cue.translation {
-                            Text(trans)
-                                .font(.system(size: session.previewKind == .bilingual ? 16 : 17, weight: session.previewKind == .bilingual ? .bold : .semibold, design: .rounded))
-                                .foregroundStyle(session.previewKind == .bilingual ? Color(red: 1.0, green: 0.82, blue: 0.35) : .white)
-                        } else {
-                            let isFailed: Bool = if case .failed = cue.translation { true } else { false }
-                            Text(isFailed ? L("翻译失败") : L("未翻译")).font(.caption).foregroundStyle(.orange)
-                        }
-                    }
-                }
-            }
-        }
-        .multilineTextAlignment(.center).padding(.horizontal, 18).padding(.vertical, 10)
-        .subtitleOverlaySurface().padding(.bottom, 20).padding(.horizontal, 24)
-        .transition(reduceMotion ? .identity : .opacity)
+        PlayerSubtitleOverlayView(cues: playbackController.activeSubtitles, previewKind: session.previewKind)
+            .padding(appearance.playerPosition == .top ? .top : .bottom, 20)
+            .padding(.horizontal, 24)
+            .transition(reduceMotion ? .identity : .opacity)
     }
 
     private var cueCommands: CueCommands {
@@ -320,7 +306,7 @@ public struct MediaDetailProofreadingView: View {
                     let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
                     let canRetranslate = queue.taskID == nil && item.canRetranslate
                     ScrollView {
-                        LazyVStack(spacing: session.readingMode ? 8 : 4) {
+                        LazyVStack(spacing: appearance.cueDensity.rowSpacing(readingMode: session.readingMode)) {
                             ForEach(session.visibleCues) { cue in
                                 ProofreadingCueRow(
                                     cue: cue, session: session,

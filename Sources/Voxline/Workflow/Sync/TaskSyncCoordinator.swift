@@ -62,7 +62,27 @@ public final class TaskSyncCoordinator {
     @ObservationIgnored private var refreshGeneration = UUID()
     private var didRestore = false
     private var pendingOriginalUploads: [ProcessingTask] = []
+    private var activeUploadFingerprints: Set<String> = []
     private var originalMediaWork: (id: UUID, task: Task<Void, Never>)?
+
+    public var uploadingOriginalFingerprints: Set<String> {
+        var fingerprints = activeUploadFingerprints
+        for task in pendingOriginalUploads {
+            for item in task.items {
+                if let fp = item.media?.fingerprint { fingerprints.insert(fp) }
+            }
+        }
+        if let folderURL {
+            let mediaRoot = folderURL.appendingPathComponent("Media", isDirectory: true).standardizedFileURL.path
+            for (url, state) in fileStates where state == .uploading || state == .waitingForUpload {
+                let standardized = url.standardizedFileURL
+                if standardized.deletingLastPathComponent().path == mediaRoot {
+                    fingerprints.insert(standardized.deletingPathExtension().lastPathComponent)
+                }
+            }
+        }
+        return fingerprints
+    }
 
     public init(library: TaskLibrary, storageURL: URL? = nil, mediaStore: LocalMediaStore = .shared, inspector: MediaInspector = .shared) {
         self.library = library
@@ -539,6 +559,9 @@ public final class TaskSyncCoordinator {
 
     private func uploadOriginals(_ tasks: [ProcessingTask], folder: URL,
                                  continueOnFailure: Bool = false) async throws {
+        let batchFingerprints = Set(tasks.flatMap(\.items).compactMap { $0.media?.fingerprint })
+        activeUploadFingerprints.formUnion(batchFingerprints)
+        defer { activeUploadFingerprints.subtract(batchFingerprints) }
         let directory = folder.appendingPathComponent("Media", isDirectory: true)
         try await Task.detached(priority: .utility) {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -6,8 +6,8 @@ import UIKit
 #endif
 
 public extension Color {
-    static let voxlineAccent = Color.accentColor
-    static let voxlineActiveCueBackground = Color.accentColor.opacity(0.12)
+    @MainActor static var voxlineAccent: Color { AppearanceManager.shared.accentColor }
+    @MainActor static var voxlineActiveCueBackground: Color { AppearanceManager.shared.accentColor.opacity(0.12) }
 
     static let voxlineTranslationText: Color = {
         #if os(macOS)
@@ -34,8 +34,7 @@ public extension Color {
     #endif
 }
 
-#if os(macOS)
-public enum AppearanceMode: Int, CaseIterable, Identifiable {
+public enum AppearanceMode: Int, CaseIterable, Identifiable, Sendable {
     case system = 0, light = 1, dark = 2
     public var id: Int { rawValue }
     public var colorScheme: ColorScheme? {
@@ -43,35 +42,274 @@ public enum AppearanceMode: Int, CaseIterable, Identifiable {
     }
 }
 
-public enum TintOption: String, CaseIterable, Identifiable {
+public enum AccentColorOption: String, CaseIterable, Identifiable, Sendable {
+    case system, blue, teal, indigo, orange, pink
+    public var id: String { rawValue }
+
+    public var color: Color {
+        switch self {
+        case .system: .accentColor
+        case .blue: .blue
+        case .teal: .teal
+        case .indigo: .indigo
+        case .orange: .orange
+        case .pink: .pink
+        }
+    }
+
+    public var tintOverride: Color? { self == .system ? nil : color }
+
+    public var label: String {
+        switch self {
+        case .system: L("系统默认")
+        case .blue: L("海蓝")
+        case .teal: L("青碧")
+        case .indigo: L("靛青")
+        case .orange: L("琥珀")
+        case .pink: L("珊瑚")
+        }
+    }
+}
+
+public enum BilingualOrder: String, CaseIterable, Identifiable, Sendable {
+    case sourceFirst, translationFirst
+    public var id: String { rawValue }
+}
+
+public enum CueDensity: String, CaseIterable, Identifiable, Sendable {
+    case compact, standard, comfortable
+    public var id: String { rawValue }
+
+    public var sourceLineSpacing: CGFloat {
+        switch self { case .compact: 2; case .standard: 3; case .comfortable: 5 }
+    }
+
+    public var translationLineSpacing: CGFloat {
+        switch self { case .compact: 1; case .standard: 2; case .comfortable: 4 }
+    }
+
+    public var blockSpacing: CGFloat {
+        switch self { case .compact: 4; case .standard: 6; case .comfortable: 8 }
+    }
+
+    public func rowSpacing(readingMode: Bool) -> CGFloat {
+        let base: CGFloat = switch self { case .compact: 2; case .standard: 4; case .comfortable: 8 }
+        return readingMode ? base + 4 : base
+    }
+
+    public func verticalPadding(readingMode: Bool) -> CGFloat {
+        #if os(macOS)
+        let base: CGFloat = switch self { case .compact: 3; case .standard: 5; case .comfortable: 9 }
+        return readingMode ? base + 5 : base
+        #else
+        switch self { case .compact: 6; case .standard: 10; case .comfortable: 14 }
+        #endif
+    }
+}
+
+public enum ActiveCueHighlight: String, CaseIterable, Identifiable, Sendable {
+    case backgroundAndBar, barOnly, textEmphasis
+    public var id: String { rawValue }
+}
+
+public enum PlayerSubtitlePosition: String, CaseIterable, Identifiable, Sendable {
+    case bottom, top
+    public var id: String { rawValue }
+}
+
+public enum ProofreadingPreset: String, CaseIterable, Identifiable, Sendable {
+    case standard, compact, comfortable, translationFirst
+    public var id: String { rawValue }
+
+    public var sourceFontSize: Double {
+        switch self { case .standard: 16; case .compact: 15; case .comfortable: 19; case .translationFirst: 14 }
+    }
+
+    public var translationFontSize: Double {
+        switch self { case .standard: 14; case .compact: 13; case .comfortable: 17; case .translationFirst: 16 }
+    }
+
+    public var density: CueDensity {
+        switch self { case .standard, .translationFirst: .standard; case .compact: .compact; case .comfortable: .comfortable }
+    }
+
+    public var bilingualOrder: BilingualOrder {
+        self == .translationFirst ? .translationFirst : .sourceFirst
+    }
+}
+
+#if os(macOS)
+public enum TintOption: String, CaseIterable, Identifiable, Sendable {
     case appIcon = "appIcon", none = "none"
     public var id: String { rawValue }
 }
+#endif
 
 @Observable @MainActor
 public final class AppearanceManager {
     public static let shared = AppearanceManager()
-    private static let modeKey = "voxline.appearance.mode"
-    private static let tintOptionKey = "voxline.appearance.tintOption"
-    private static let tintOpacityKey = "voxline.appearance.tintOpacity"
 
-    public var mode: AppearanceMode { didSet { UserDefaults.standard.set(mode.rawValue, forKey: Self.modeKey) } }
-    public var tintOption: TintOption { didSet { UserDefaults.standard.set(tintOption.rawValue, forKey: Self.tintOptionKey) } }
-    public var tintOpacity: Double { didSet { UserDefaults.standard.set(tintOpacity, forKey: Self.tintOpacityKey) } }
+    public static let sourceFontRange: ClosedRange<Double> = 12...28
+    public static let translationFontRange: ClosedRange<Double> = 11...26
+    public static let playerFontRange: ClosedRange<Double> = 12...28
+    public static let playerOpacityRange: ClosedRange<Double> = 0...0.95
+    public static let readingModeFontDelta: Double = 3
 
-    private init() {
-        mode = AppearanceMode(rawValue: UserDefaults.standard.integer(forKey: Self.modeKey)) ?? .system
-        tintOption = UserDefaults.standard.string(forKey: Self.tintOptionKey) == TintOption.none.rawValue ? .none : .appIcon
-        tintOpacity = (UserDefaults.standard.object(forKey: Self.tintOpacityKey) as? Double) ?? 0.05
+    private enum Keys {
+        static let mode = "voxline.appearance.mode"
+        static let tintOption = "voxline.appearance.tintOption"
+        static let tintOpacity = "voxline.appearance.tintOpacity"
+        static let accentColor = "voxline.appearance.accentColor"
+        static let sourceFontSize = "voxline.appearance.proofreading.sourceFontSize"
+        static let translationFontSize = "voxline.appearance.proofreading.translationFontSize"
+        static let cueDensity = "voxline.appearance.proofreading.density"
+        static let bilingualOrder = "voxline.appearance.proofreading.bilingualOrder"
+        static let activeCueHighlight = "voxline.appearance.proofreading.activeHighlight"
+        static let dimPlayedCues = "voxline.appearance.proofreading.dimPlayedCues"
+        static let playerFontSize = "voxline.appearance.player.fontSize"
+        static let playerBackgroundOpacity = "voxline.appearance.player.backgroundOpacity"
+        static let playerPosition = "voxline.appearance.player.position"
+        static let playerFollowsBilingualOrder = "voxline.appearance.player.followsBilingualOrder"
     }
 
+    private let defaults: UserDefaults
+
+    public var mode: AppearanceMode { didSet { defaults.set(mode.rawValue, forKey: Keys.mode) } }
+    public var accentColorOption: AccentColorOption { didSet { defaults.set(accentColorOption.rawValue, forKey: Keys.accentColor) } }
+    #if os(macOS)
+    public var tintOption: TintOption { didSet { defaults.set(tintOption.rawValue, forKey: Keys.tintOption) } }
+    public var tintOpacity: Double { didSet { defaults.set(tintOpacity, forKey: Keys.tintOpacity) } }
+    #endif
+
+    public var sourceFontSize: Double {
+        didSet {
+            let clamped = Self.clamp(sourceFontSize, to: Self.sourceFontRange)
+            if clamped != sourceFontSize { sourceFontSize = clamped; return }
+            defaults.set(clamped, forKey: Keys.sourceFontSize)
+        }
+    }
+    public var translationFontSize: Double {
+        didSet {
+            let clamped = Self.clamp(translationFontSize, to: Self.translationFontRange)
+            if clamped != translationFontSize { translationFontSize = clamped; return }
+            defaults.set(clamped, forKey: Keys.translationFontSize)
+        }
+    }
+    public var cueDensity: CueDensity { didSet { defaults.set(cueDensity.rawValue, forKey: Keys.cueDensity) } }
+    public var bilingualOrder: BilingualOrder { didSet { defaults.set(bilingualOrder.rawValue, forKey: Keys.bilingualOrder) } }
+    public var activeCueHighlight: ActiveCueHighlight { didSet { defaults.set(activeCueHighlight.rawValue, forKey: Keys.activeCueHighlight) } }
+    public var dimPlayedCues: Bool { didSet { defaults.set(dimPlayedCues, forKey: Keys.dimPlayedCues) } }
+
+    public var playerFontSize: Double {
+        didSet {
+            let clamped = Self.clamp(playerFontSize, to: Self.playerFontRange)
+            if clamped != playerFontSize { playerFontSize = clamped; return }
+            defaults.set(clamped, forKey: Keys.playerFontSize)
+        }
+    }
+    public var playerBackgroundOpacity: Double {
+        didSet {
+            let clamped = Self.clamp(playerBackgroundOpacity, to: Self.playerOpacityRange)
+            if clamped != playerBackgroundOpacity { playerBackgroundOpacity = clamped; return }
+            defaults.set(clamped, forKey: Keys.playerBackgroundOpacity)
+        }
+    }
+    public var playerPosition: PlayerSubtitlePosition { didSet { defaults.set(playerPosition.rawValue, forKey: Keys.playerPosition) } }
+    public var playerFollowsBilingualOrder: Bool { didSet { defaults.set(playerFollowsBilingualOrder, forKey: Keys.playerFollowsBilingualOrder) } }
+
+    public var accentColor: Color { accentColorOption.color }
+    public var tintOverride: Color? { accentColorOption.tintOverride }
+
+    public var activePreset: ProofreadingPreset? {
+        ProofreadingPreset.allCases.first { preset in
+            preset.sourceFontSize == sourceFontSize &&
+            preset.translationFontSize == translationFontSize &&
+            preset.density == cueDensity &&
+            preset.bilingualOrder == bilingualOrder
+        }
+    }
+
+    public var effectivePlayerBilingualOrder: BilingualOrder {
+        playerFollowsBilingualOrder ? bilingualOrder : .sourceFirst
+    }
+
+    public init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        mode = AppearanceMode(rawValue: defaults.integer(forKey: Keys.mode)) ?? .system
+        accentColorOption = defaults.string(forKey: Keys.accentColor).flatMap(AccentColorOption.init(rawValue:)) ?? .system
+        #if os(macOS)
+        tintOption = defaults.string(forKey: Keys.tintOption) == TintOption.none.rawValue ? .none : .appIcon
+        tintOpacity = (defaults.object(forKey: Keys.tintOpacity) as? Double) ?? 0.05
+        #endif
+        sourceFontSize = Self.clamp((defaults.object(forKey: Keys.sourceFontSize) as? Double) ?? 16, to: Self.sourceFontRange)
+        translationFontSize = Self.clamp((defaults.object(forKey: Keys.translationFontSize) as? Double) ?? 14, to: Self.translationFontRange)
+        cueDensity = defaults.string(forKey: Keys.cueDensity).flatMap(CueDensity.init(rawValue:)) ?? .standard
+        bilingualOrder = defaults.string(forKey: Keys.bilingualOrder).flatMap(BilingualOrder.init(rawValue:)) ?? .sourceFirst
+        activeCueHighlight = defaults.string(forKey: Keys.activeCueHighlight).flatMap(ActiveCueHighlight.init(rawValue:)) ?? .backgroundAndBar
+        dimPlayedCues = (defaults.object(forKey: Keys.dimPlayedCues) as? Bool) ?? true
+        playerFontSize = Self.clamp((defaults.object(forKey: Keys.playerFontSize) as? Double) ?? 16, to: Self.playerFontRange)
+        playerBackgroundOpacity = Self.clamp((defaults.object(forKey: Keys.playerBackgroundOpacity) as? Double) ?? 0.55, to: Self.playerOpacityRange)
+        playerPosition = defaults.string(forKey: Keys.playerPosition).flatMap(PlayerSubtitlePosition.init(rawValue:)) ?? .bottom
+        playerFollowsBilingualOrder = (defaults.object(forKey: Keys.playerFollowsBilingualOrder) as? Bool) ?? true
+    }
+
+    public func effectiveSourceFontSize(readingMode: Bool) -> CGFloat {
+        CGFloat(sourceFontSize + (readingMode ? Self.readingModeFontDelta : 0))
+    }
+
+    public func effectiveTranslationFontSize(readingMode: Bool) -> CGFloat {
+        CGFloat(translationFontSize + (readingMode ? Self.readingModeFontDelta : 0))
+    }
+
+    public func applyPreset(_ preset: ProofreadingPreset) {
+        sourceFontSize = preset.sourceFontSize
+        translationFontSize = preset.translationFontSize
+        cueDensity = preset.density
+        bilingualOrder = preset.bilingualOrder
+    }
+
+    public func resetTheme() {
+        mode = .system
+        accentColorOption = .system
+        #if os(macOS)
+        tintOption = .appIcon
+        tintOpacity = 0.05
+        #endif
+    }
+
+    public func resetProofreading() {
+        applyPreset(.standard)
+        activeCueHighlight = .backgroundAndBar
+        dimPlayedCues = true
+    }
+
+    public func resetPlayerSubtitles() {
+        playerFontSize = 16
+        playerBackgroundOpacity = 0.55
+        playerPosition = .bottom
+        playerFollowsBilingualOrder = true
+    }
+
+    public func resetAll() {
+        resetTheme()
+        resetProofreading()
+        resetPlayerSubtitles()
+    }
+
+    #if os(macOS)
     public func resolvedTintColor(opacity: Double? = nil) -> Color? {
         guard tintOption == .appIcon else { return nil }
         let concentration = opacity ?? tintOpacity
         return concentration > 0 ? Color.voxlineGlacierAzure.opacity(concentration) : nil
     }
+    #endif
+
+    private static func clamp(_ value: Double, to range: ClosedRange<Double>) -> Double {
+        min(max(value.isFinite ? value : range.lowerBound, range.lowerBound), range.upperBound)
+    }
 }
 
+#if os(macOS)
 public struct MainWindowAmbientBackground: View {
     public var opacity: Double?
     private var manager = AppearanceManager.shared

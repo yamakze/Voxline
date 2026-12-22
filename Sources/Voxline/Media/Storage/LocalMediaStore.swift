@@ -2,26 +2,100 @@ import Foundation
 import VoxlineCore
 import os
 
+public extension Notification.Name {
+    static let localMediaAssociationsDidChange = Notification.Name("dev.voxline.media.localAssociationsDidChange")
+}
+
+/// Scoped RAII lease keeping an in-use managed media container protected from storage cleanup.
+public final class ManagedMediaLease: Sendable {
+    private let container: URL
+    private let releaseAction: @Sendable (URL) -> Void
+    private let released = OSAllocatedUnfairLock(initialState: false)
+
+    fileprivate init(container: URL, releaseAction: @escaping @Sendable (URL) -> Void) {
+        self.container = container
+        self.releaseAction = releaseAction
+    }
+
+    public func release() {
+        let shouldRelease = released.withLock { alreadyReleased -> Bool in
+            guard !alreadyReleased else { return false }
+            alreadyReleased = true
+            return true
+        }
+        if shouldRelease { releaseAction(container) }
+    }
+
+    deinit { release() }
+}
+
+private final class ManagedMediaLeaseTable: Sendable {
+    private let counts = OSAllocatedUnfairLock(initialState: [URL: Int]())
+
+    func acquire(container: URL) -> ManagedMediaLease {
+        let key = container.standardizedFileURL
+        counts.withLock { $0[key, default: 0] += 1 }
+        return ManagedMediaLease(container: key) { [weak self] url in
+            self?.counts.withLock { table in
+                guard let current = table[url] else { return }
+                if current <= 1 { table.removeValue(forKey: url) }
+                else { table[url] = current - 1 }
+            }
+        }
+    }
+
+    func activeContainers() -> Set<URL> {
+        counts.withLock { Set($0.keys) }
+    }
+
+    func isActive(_ container: URL) -> Bool {
+        let key = container.standardizedFileURL
+        return counts.withLock { ($0[key] ?? 0) > 0 }
+    }
+}
+
 /// Only UUID containers created under ImportedMedia belong to the app.
 public struct ManagedMediaStore: Sendable {
     public static let shared = ManagedMediaStore()
-    private let root: URL
+    public let rootURL: URL
+    private let leases = ManagedMediaLeaseTable()
 
     public init(applicationSupport: URL = .applicationSupportDirectory) {
-        root = applicationSupport.appending(path: "Voxline/ImportedMedia", directoryHint: .isDirectory)
+        rootURL = applicationSupport.appending(path: "Voxline/ImportedMedia", directoryHint: .isDirectory)
     }
 
     public func createContainer() throws -> URL {
-        let container = root.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let container = rootURL.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
         return container
     }
 
-    func container(of url: URL) -> URL? {
-        let folder = url.standardizedFileURL.deletingLastPathComponent()
+    public func container(of url: URL) -> URL? {
+        let standardized = url.standardizedFileURL
+        let rootPath = rootURL.standardizedFileURL.path
+        // Accept either the UUID container directory itself or a direct file inside it.
+        if UUID(uuidString: standardized.lastPathComponent) != nil,
+           standardized.deletingLastPathComponent().path == rootPath {
+            return standardized
+        }
+        let folder = standardized.deletingLastPathComponent()
         guard UUID(uuidString: folder.lastPathComponent) != nil,
-              folder.deletingLastPathComponent().path == root.standardizedFileURL.path else { return nil }
+              folder.deletingLastPathComponent().path == rootPath else { return nil }
         return folder
+    }
+
+    public func acquireLease(for url: URL) -> ManagedMediaLease? {
+        guard let folder = container(of: url) else { return nil }
+        return leases.acquire(container: folder)
+    }
+
+    public func activeContainers() -> Set<URL> {
+        leases.activeContainers()
+    }
+
+    public func isContainerActive(_ container: URL) -> Bool {
+        guard let folder = self.container(of: container) else { return false }
+        return leases.isActive(folder)
     }
 
     public func discard(_ urls: some Sequence<URL>) {
@@ -44,6 +118,37 @@ public struct ResolvedMediaBookmark: Sendable {
         self.isStale = isStale
         self.isCloudOriginal = isCloudOriginal
     }
+}
+
+public struct LocalAssociationRecord: Sendable, Equatable {
+    public let recordURL: URL
+    public let mediaID: UUID
+    public let identity: MediaIdentity
+    public let resolvedURL: URL?
+    public let managedContainer: URL?
+    public let isMissingFile: Bool
+
+    public init(recordURL: URL, mediaID: UUID, identity: MediaIdentity,
+                resolvedURL: URL?, managedContainer: URL?, isMissingFile: Bool) {
+        self.recordURL = recordURL
+        self.mediaID = mediaID
+        self.identity = identity
+        self.resolvedURL = resolvedURL
+        self.managedContainer = managedContainer
+        self.isMissingFile = isMissingFile
+    }
+}
+
+public struct LocalAssociationSnapshot: Sendable {
+    public let records: [LocalAssociationRecord]
+    public let warnings: [String]
+}
+
+public struct ManagedContainerRemovalResult: Sendable {
+    public let removedContainer: Bool
+    public let removedAssociationCount: Int
+    public let fileFailure: String?
+    public let associationFailures: [String]
 }
 
 /// Optional fallback provider registered by the sync coordinator to resolve synced original media.
@@ -166,6 +271,134 @@ public actor LocalMediaStore {
         return try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                            appropriateFor: nil, create: true)
             .appendingPathComponent(Self.directoryPath, isDirectory: true)
+    }
+
+    /// Read-only inspection of device-local association records. Never touches cloud original fallback.
+    public static func inspectAssociations(applicationSupport: URL,
+                                           managedMedia: ManagedMediaStore? = nil) -> LocalAssociationSnapshot {
+        let directory = applicationSupport.appending(path: directoryPath, directoryHint: .isDirectory)
+        let store = managedMedia ?? ManagedMediaStore(applicationSupport: applicationSupport)
+        var records: [LocalAssociationRecord] = []
+        var warnings: [String] = []
+        let files: [URL]
+        do {
+            files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return LocalAssociationSnapshot(records: [], warnings: [])
+        } catch {
+            return LocalAssociationSnapshot(records: [], warnings: ["\(directory.path)：\(error.localizedDescription)"])
+        }
+        for file in files where file.pathExtension == "json" {
+            do {
+                let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: Data(contentsOf: file))
+                try record.identity.validate()
+                guard record.formatVersion == 1, !record.bookmark.isEmpty else {
+                    warnings.append("\(file.lastPathComponent)：\(MediaAccessError.invalidBookmark.localizedDescription)")
+                    continue
+                }
+                var stale = false
+                do {
+                    let resolved = try URL(resolvingBookmarkData: record.bookmark, options: bookmarkOptions,
+                                           relativeTo: nil, bookmarkDataIsStale: &stale)
+                    let access = resolved.startAccessingSecurityScopedResource()
+                    defer { if access { resolved.stopAccessingSecurityScopedResource() } }
+                    let isMissing: Bool
+                    do {
+                        isMissing = try !resolved.checkResourceIsReachable()
+                    } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                        isMissing = true
+                    } catch {
+                        warnings.append("\(file.lastPathComponent)：\(error.localizedDescription)")
+                        continue
+                    }
+                    let container = store.container(of: resolved)
+                    records.append(LocalAssociationRecord(
+                        recordURL: file, mediaID: record.mediaID, identity: record.identity,
+                        resolvedURL: resolved, managedContainer: container, isMissingFile: isMissing
+                    ))
+                } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                    records.append(LocalAssociationRecord(
+                        recordURL: file, mediaID: record.mediaID, identity: record.identity,
+                        resolvedURL: nil, managedContainer: nil, isMissingFile: true
+                    ))
+                } catch {
+                    warnings.append("\(file.lastPathComponent)：\(error.localizedDescription)")
+                }
+            } catch {
+                warnings.append("\(file.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        return LocalAssociationSnapshot(records: records, warnings: warnings)
+    }
+
+    /// Removes one verified managed container first; only after the files are removed are its exact bookmark records deleted.
+    /// If container deletion fails, all bookmarks remain intact so no orphaned live file is ever left behind.
+    public static func removeManagedContainer(_ container: URL, associationRecords: [URL],
+                                              applicationSupport: URL,
+                                              managedMedia: ManagedMediaStore) -> ManagedContainerRemovalResult {
+        guard let verifiedContainer = managedMedia.container(of: container),
+              verifiedContainer.standardizedFileURL == container.standardizedFileURL else {
+            return ManagedContainerRemovalResult(
+                removedContainer: false, removedAssociationCount: 0,
+                fileFailure: String(localized: "目标路径不在受管本地媒体目录内。", bundle: voxlineLocalizationBundle),
+                associationFailures: []
+            )
+        }
+        if let values = try? verifiedContainer.resourceValues(forKeys: [.isSymbolicLinkKey]), values.isSymbolicLink == true {
+            return ManagedContainerRemovalResult(
+                removedContainer: false, removedAssociationCount: 0,
+                fileFailure: String(localized: "已跳过符号链接目录。", bundle: voxlineLocalizationBundle),
+                associationFailures: []
+            )
+        }
+        guard !managedMedia.isContainerActive(verifiedContainer) else {
+            return ManagedContainerRemovalResult(
+                removedContainer: false, removedAssociationCount: 0,
+                fileFailure: String(localized: "媒体正在使用中，无法移除。", bundle: voxlineLocalizationBundle),
+                associationFailures: []
+            )
+        }
+        do {
+            try FileManager.default.removeItem(at: verifiedContainer)
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            // Already absent; continue cleaning stale associations pointing to it.
+        } catch {
+            return ManagedContainerRemovalResult(
+                removedContainer: false, removedAssociationCount: 0,
+                fileFailure: "\(verifiedContainer.lastPathComponent)：\(error.localizedDescription)",
+                associationFailures: []
+            )
+        }
+        let outcome = removeOrphanedAssociations(associationRecords, applicationSupport: applicationSupport)
+        return ManagedContainerRemovalResult(
+            removedContainer: true,
+            removedAssociationCount: outcome.removed,
+            fileFailure: nil,
+            associationFailures: outcome.failures
+        )
+    }
+
+    public static func removeOrphanedAssociations(_ recordURLs: [URL], applicationSupport: URL) -> (removed: Int, failures: [String]) {
+        let basePath = applicationSupport.appending(path: directoryPath, directoryHint: .isDirectory).standardizedFileURL.path
+        var removed = 0
+        var failures: [String] = []
+        for url in recordURLs {
+            let standardized = url.standardizedFileURL
+            guard standardized.pathExtension == "json",
+                  standardized.deletingLastPathComponent().path == basePath else {
+                failures.append("\(url.lastPathComponent)：\(MediaAccessError.invalidBookmark.localizedDescription)")
+                continue
+            }
+            do {
+                try FileManager.default.removeItem(at: standardized)
+                removed += 1
+            } catch let error as CocoaError where error.code == .fileNoSuchFile {
+                continue
+            } catch {
+                failures.append("\(standardized.lastPathComponent)：\(error.localizedDescription)")
+            }
+        }
+        return (removed, failures)
     }
 
     /// Scan once. Failed resolution of a surviving bookmark must not authorize deleting its media.

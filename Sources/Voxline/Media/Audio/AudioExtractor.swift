@@ -297,6 +297,27 @@ public actor AudioExtractor {
         return result
     }
 
+    public enum CacheRemovalOutcome: Equatable, Sendable {
+        case removed, absent, busy, skippedSymlink
+    }
+
+    /// Removes one media's extracted audio cache directory only when this actor is not extracting it.
+    public func removeCache(for mediaID: UUID, cachesDirectory: URL = .cachesDirectory) throws -> CacheRemovalOutcome {
+        guard !extracting.contains(mediaID) else { return .busy }
+        let base = directory ?? cachesDirectory.appendingPathComponent(Self.directoryPath, isDirectory: true)
+        let target = base.appendingPathComponent(mediaID.uuidString, isDirectory: true).standardizedFileURL
+        guard target.deletingLastPathComponent().path == base.standardizedFileURL.path else { return .absent }
+        if let values = try? target.resourceValues(forKeys: [.isSymbolicLinkKey]), values.isSymbolicLink == true {
+            return .skippedSymlink
+        }
+        do {
+            try FileManager.default.removeItem(at: target)
+            return .removed
+        } catch let error as CocoaError where error.code == .fileNoSuchFile {
+            return .absent
+        }
+    }
+
     fileprivate static func chunkURL(in directory: URL, index: Int) -> URL {
         directory.appendingPathComponent(String(format: "%06d.wav", index))
     }

@@ -96,6 +96,12 @@ public final class TaskProcessingQueue {
         (queuedIDs.contains(mediaID) || self.mediaID == mediaID) && !cancelledIDs.contains(mediaID)
     }
 
+    public var scheduledMediaIDs: Set<UUID> {
+        var ids = queuedIDs
+        if let mediaID { ids.insert(mediaID) }
+        return ids.subtracting(cancelledIDs)
+    }
+
     /// Cancellation keeps the worker occupied until the actual extraction/inference has returned.
     public func cancel(mediaID requestedID: UUID? = nil) throws {
         guard let taskID else { return }

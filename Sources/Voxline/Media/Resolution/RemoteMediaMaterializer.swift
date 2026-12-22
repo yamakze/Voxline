@@ -65,6 +65,8 @@ public actor RemoteMediaMaterializer {
             throw MediaResolverError.unsupportedScheme
         }
         let container = try storage.createContainer()
+        let lease = storage.acquireLease(for: container)
+        defer { lease?.release() }
         let baseName = Self.sanitizedFilename(suggestedTitle)
         do {
             if stream.format == .hls {

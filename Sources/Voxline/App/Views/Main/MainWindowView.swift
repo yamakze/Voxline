@@ -38,7 +38,7 @@ public struct MainWindowView: View {
         }
         .background(AppleTranslationSessionHost())
         .modifier(VideoExportBar())
-        .tint(Color.voxlineAccent)
+        .tint(AppearanceManager.shared.tintOverride)
         .frame(minWidth: 1100, minHeight: 700)
         .focusedSceneValue(\.workspaceFiles, WorkspaceFileActions(createTask: createTask, openTask: openTask, navigate: selectNavigation))
         .fileImporter(isPresented: $isOpeningFile, allowedContentTypes: [.voxlineTask]) { result in

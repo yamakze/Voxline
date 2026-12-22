@@ -37,31 +37,35 @@ public struct NativeControlSurface: ViewModifier {
 }
 
 public struct NativeSubtitleOverlaySurface: ViewModifier {
+    var backgroundOpacity: Double
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    public init() {}
+    public init(backgroundOpacity: Double = 0.55) { self.backgroundOpacity = backgroundOpacity }
 
     @ViewBuilder public func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
+        let clamped = min(max(backgroundOpacity, 0), 1)
         if reduceTransparency {
             content
-                .background(Color.black, in: shape)
+                .background(Color.black.opacity(max(clamped, 0.85)), in: shape)
                 .overlay(shape.strokeBorder(Color.white.opacity(0.3), lineWidth: 1))
+        } else if clamped <= 0.001 {
+            content
         } else {
             #if os(iOS)
             if #available(iOS 26, *) {
                 content
                     .glassEffect(.regular, in: shape)
-                    .background(Color.black.opacity(0.45), in: shape)
+                    .background(Color.black.opacity(clamped * 0.85), in: shape)
                     .overlay(shape.strokeBorder(Color.white.opacity(0.2), lineWidth: 1))
             } else {
                 content
                     .background(.ultraThinMaterial, in: shape)
-                    .background(Color.black.opacity(0.55), in: shape)
+                    .background(Color.black.opacity(clamped), in: shape)
                     .overlay(shape.strokeBorder(Color.white.opacity(0.2), lineWidth: 1))
             }
             #else
             content
-                .background { ZStack { shape.fill(.ultraThinMaterial); shape.fill(Color.black.opacity(0.55)) } }
+                .background { ZStack { shape.fill(.ultraThinMaterial); shape.fill(Color.black.opacity(clamped)) } }
                 .overlay(shape.strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
             #endif
         }
@@ -70,7 +74,9 @@ public struct NativeSubtitleOverlaySurface: ViewModifier {
 
 public extension View {
     func nativeControlSurface(cornerRadius: CGFloat = 14) -> some View { modifier(NativeControlSurface(cornerRadius: cornerRadius)) }
-    func subtitleOverlaySurface() -> some View { modifier(NativeSubtitleOverlaySurface()) }
+    func subtitleOverlaySurface(backgroundOpacity: Double = 0.55) -> some View {
+        modifier(NativeSubtitleOverlaySurface(backgroundOpacity: backgroundOpacity))
+    }
 }
 
 extension Color {

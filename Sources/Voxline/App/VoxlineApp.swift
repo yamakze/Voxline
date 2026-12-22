@@ -16,9 +16,9 @@ import VoxlineWhisperKit
 
 @main
 struct VoxlineApp: App {
+    @State private var appearanceManager = AppearanceManager.shared
     #if os(macOS)
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
-    @State private var appearanceManager = AppearanceManager.shared
 
     init() {
         VoxlineIconManager.shared.ensureDockIconIsSet()
@@ -30,7 +30,7 @@ struct VoxlineApp: App {
         WindowGroup(id: "workspace") {
             MainWindowView()
                 .preferredColorScheme(appearanceManager.mode.colorScheme)
-                .tint(Color.voxlineAccent)
+                .tint(appearanceManager.tintOverride)
                 .task { await TaskSyncCoordinator.shared.restoreAsync() }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -46,12 +46,15 @@ struct VoxlineApp: App {
         Settings {
             AppSettingsView()
                 .preferredColorScheme(appearanceManager.mode.colorScheme)
+                .tint(appearanceManager.tintOverride)
                 .voxlineMicroTintBackground()
                 .frame(minWidth: 720, minHeight: 520)
         }
         #elseif os(iOS)
         WindowGroup {
             IOSRootView()
+                .preferredColorScheme(appearanceManager.mode.colorScheme)
+                .tint(appearanceManager.tintOverride)
                 .background(AppleTranslationSessionHost())
                 .task { await TaskSyncCoordinator.shared.restoreAsync() }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in

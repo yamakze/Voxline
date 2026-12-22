@@ -94,6 +94,7 @@ final class TaskConfigurationSession {
         let kind: TaskMediaKind
         let displayTitle: String?
         let isManaged: Bool
+        var lease: ManagedMediaLease?
         var inspection: MediaInspection?
         var trackID: Int32?
         var subtitle: SubtitleImportSelection?
@@ -104,11 +105,13 @@ final class TaskConfigurationSession {
 
     func removeCandidate(_ candidate: ImportCandidate) {
         guard !isSaving else { return }
+        candidate.lease?.release()
         candidates.removeAll { $0.id == candidate.id }
         if candidate.isManaged { managedMedia.discard([candidate.url]) }
     }
 
     func releaseScopedResources() {
+        for candidate in candidates { candidate.lease?.release() }
         managedMedia.discard(candidates.filter(\.isManaged).map(\.url))
         candidates.removeAll()
         for url in scopedURLs { url.stopAccessingSecurityScopedResource() }
@@ -257,6 +260,7 @@ final class TaskConfigurationSession {
         try updated.validate()
         try onCommit(updated)
         let associated = Set(updated.items.filter { $0.media != nil }.map(\.id))
+        for candidate in candidates { candidate.lease?.release() }
         managedMedia.discard(candidates.filter { $0.isManaged && !associated.contains($0.id) }.map(\.url))
         candidates.removeAll()
         return updated
@@ -290,8 +294,9 @@ final class TaskConfigurationSession {
                     errorMessage = "\(url.lastPathComponent)：\(error.localizedDescription)"
                     continue
                 }
+                let lease = source.isManaged ? managedMedia.acquireLease(for: url) : nil
                 let candidate = ImportCandidate(url: url, kind: kind, displayTitle: source.title,
-                                                isManaged: source.isManaged, subtitle: source.subtitle)
+                                                isManaged: source.isManaged, lease: lease, subtitle: source.subtitle)
                 candidates.append(candidate)
             }
             let language = transcriptionProvider == .appleSpeech

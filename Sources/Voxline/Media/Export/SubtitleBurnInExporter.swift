@@ -59,19 +59,22 @@ public final class SubtitleBurnInPlan {
     public let duration: CMTime
     private let hasScopedAccess: Bool
     private var accessReleased = false
+    private let mediaLease: ManagedMediaLease?
 
     fileprivate init(asset: AVComposition, videoComposition: AVVideoComposition, sourceURL: URL,
-         duration: CMTime, hasScopedAccess: Bool) {
+         duration: CMTime, hasScopedAccess: Bool, mediaLease: ManagedMediaLease?) {
         self.asset = asset
         self.videoComposition = videoComposition
         self.sourceURL = sourceURL
         self.renderSize = videoComposition.renderSize
         self.duration = duration
         self.hasScopedAccess = hasScopedAccess
+        self.mediaLease = mediaLease
     }
 
     public func releaseAccess() {
         if hasScopedAccess && !accessReleased { sourceURL.stopAccessingSecurityScopedResource() }
+        mediaLease?.release()
         accessReleased = true
     }
 
@@ -101,8 +104,12 @@ public enum SubtitleBurnInExporter {
             throw BurnInError.missingMedia
         }
         let access = bookmark.url.startAccessingSecurityScopedResource()
+        let lease = ManagedMediaStore.shared.acquireLease(for: bookmark.url)
         var retained = false
-        defer { if access && !retained { bookmark.url.stopAccessingSecurityScopedResource() } }
+        defer {
+            if access && !retained { bookmark.url.stopAccessingSecurityScopedResource() }
+            if !retained { lease?.release() }
+        }
         let inspection = try await inspector.inspect(bookmark.url)
         try inspection.requireDecodableVideo()
         guard identity.matchesContent(of: try inspection.identity(audioTrackID: identity.audioTrackID)) else {
@@ -160,7 +167,7 @@ public enum SubtitleBurnInExporter {
         try Task.checkCancellation()
         retained = true
         return SubtitleBurnInPlan(asset: composition, videoComposition: videoComposition,
-                                  sourceURL: bookmark.url, duration: duration, hasScopedAccess: access)
+                                  sourceURL: bookmark.url, duration: duration, hasScopedAccess: access, mediaLease: lease)
     }
 
     @MainActor

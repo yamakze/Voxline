@@ -60,6 +60,7 @@ public final class MediaPlaybackController {
     private var notificationObservers: [NSObjectProtocol] = []
     private var mediaURL: URL?
     private var mediaAccessStarted = false
+    private var mediaLease: ManagedMediaLease?
     #if os(macOS)
     public private(set) var pausedVideoFrame: PausedVideoFrame?
     @ObservationIgnored private var pausedFrameSource: PausedVideoFrameSource?
@@ -152,6 +153,7 @@ public final class MediaPlaybackController {
             player = newPlayer
             mediaURL = bookmark.url
             mediaAccessStarted = accessStarted
+            mediaLease = ManagedMediaStore.shared.acquireLease(for: bookmark.url)
             retainsAccess = true
 
             itemObservation = playerItem.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in
@@ -253,6 +255,8 @@ public final class MediaPlaybackController {
         if mediaAccessStarted { mediaURL?.stopAccessingSecurityScopedResource() }
         mediaURL = nil
         mediaAccessStarted = false
+        mediaLease?.release()
+        mediaLease = nil
         isReady = false
         isLoading = false
         isPlaying = false

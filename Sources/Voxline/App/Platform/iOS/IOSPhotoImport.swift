@@ -13,6 +13,8 @@ struct ImportedPhotoVideo: Transferable, Sendable {
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { received in
             let container = try ManagedMediaStore.shared.createContainer()
+            let lease = ManagedMediaStore.shared.acquireLease(for: container)
+            defer { lease?.release() }
             let ext = received.file.pathExtension.isEmpty ? "mov" : received.file.pathExtension
             let base = received.file.deletingPathExtension().lastPathComponent
             let name = "\(base.isEmpty ? "video" : base).\(ext)"

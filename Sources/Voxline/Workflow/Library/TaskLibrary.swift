@@ -136,7 +136,7 @@ public final class TaskLibrary {
         let known = entries.compactMap(\.url) + recentDocumentURLs()
         do {
             let scan = try await Task.detached(priority: .utility) {
-                try Self.scanOtherTasks(excluding: url, tasksDirectory: tasks, sharedDirectory: shared, knownURLs: known)
+                try Self.scanTasks(excluding: url, tasksDirectory: tasks, sharedDirectory: shared, knownURLs: known)
             }.value
             guard !Task.isCancelled else { return }
             guard !scan.hasUndownloadedCloudTask, scan.warnings.isEmpty else {
@@ -304,20 +304,51 @@ public final class TaskLibrary {
         }
     }
 
-    nonisolated private static func scanOtherTasks(
-        excluding targetURL: URL,
+    struct StorageTaskContext: Sendable {
+        let tasksDirectory: URL
+        let sharedDirectory: URL?
+        let knownURLs: [URL]
+        let inMemoryTasks: [ProcessingTask]
+        let protectedTaskID: UUID?
+    }
+
+    func storageScanContext() -> StorageTaskContext {
+        var byID: [UUID: ProcessingTask] = [:]
+        for entry in entries {
+            if let task = entry.task { byID[task.id] = task }
+        }
+        for (id, entry) in openTasks {
+            if let task = entry.task { byID[id] = task }
+        }
+        let known = entries.compactMap(\.url) + openTasks.values.compactMap(\.url) + recentDocumentURLs()
+        return StorageTaskContext(
+            tasksDirectory: tasksDirectory,
+            sharedDirectory: sharedDocuments?.directory,
+            knownURLs: known,
+            inMemoryTasks: Array(byID.values),
+            protectedTaskID: protectedTaskID
+        )
+    }
+
+    nonisolated static func scanTasks(
+        excluding targetURL: URL? = nil,
         tasksDirectory: URL,
         sharedDirectory: URL?,
         knownURLs: [URL]
     ) throws -> (tasks: [ProcessingTask], warnings: [String], hasUndownloadedCloudTask: Bool) {
-        let localFiles = try FileManager.default.contentsOfDirectory(at: tasksDirectory, includingPropertiesForKeys: nil)
-            .filter { $0.pathExtension == "voxline" }
+        let localFiles: [URL]
+        do {
+            localFiles = try FileManager.default.contentsOfDirectory(at: tasksDirectory, includingPropertiesForKeys: nil)
+                .filter { $0.pathExtension == "voxline" }
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            localFiles = []
+        }
         let sharedFiles = try sharedDirectory.map {
             try FileManager.default.contentsOfDirectory(at: $0, includingPropertiesForKeys: nil)
                 .map(UbiquitousPath.logicalURL(for:))
                 .filter { $0.pathExtension == "voxline" }
         } ?? []
-        var checked: Set<URL> = [targetURL.resolvingSymlinksInPath().standardizedFileURL]
+        var checked: Set<URL> = targetURL.map { [$0.resolvingSymlinksInPath().standardizedFileURL] } ?? []
         var found: [ProcessingTask] = []
         var warnings: [String] = []
         var undownloaded = false

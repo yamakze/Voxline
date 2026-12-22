@@ -38,3 +38,15 @@
 "队列停止，未提交的工作需要恢复：%@" = "The queue stopped. Uncommitted work requires recovery: %1$@";
 
 "版本无法读取：%@" = "Unable to read version: %@";
+"“%@”仍有未完成转写的任务依赖原件，已跳过。" = "Skipped “%1$@” because an incomplete transcription still requires the original media.";
+"“%@”包含待恢复转写证据，已跳过。" = "Skipped “%1$@” because it holds pending transcription recovery evidence.";
+"“%@”所属任务正在队列中处理，已跳过。" = "Skipped “%1$@” because its task is queued or running.";
+"“%@”新增了任务引用，已跳过，请重新扫描后确认。" = "Skipped “%1$@” because new task references appeared. Rescan and confirm again.";
+"“%@”正在上传至 iCloud，已跳过。" = "Skipped “%1$@” because it is uploading to iCloud.";
+"“%@”正在使用中，已跳过。" = "Skipped “%1$@” because it is currently in use.";
+"“%@”状态已变化，已跳过。" = "Skipped “%1$@” because its state changed.";
+"存在未下载的 iCloud 任务或扫描警告，已跳过“%@”。" = "Skipped “%1$@” due to undownloaded iCloud tasks or scan warnings.";
+"存在未下载的 iCloud 任务或读取异常，已取消未使用文件清理。" = "Cancelled unused file cleanup due to undownloaded iCloud tasks or read errors.";
+"已跳过符号链接目录。" = "Skipped symbolic link directory.";
+"目标路径不在受管缓存目录内。" = "Target path is outside the app-managed cache directory.";
+"缓存项状态已变化，已跳过。" = "Skipped cache entry because its state changed.";

@@ -12,6 +12,7 @@ struct IOSMediaDetailView: View {
     let mediaID: UUID
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var appearance: AppearanceManager { AppearanceManager.shared }
     @State private var followsPlayback = true
     @State private var session: ProofreadingSession
     @State private var playback = MediaPlaybackController()
@@ -20,6 +21,7 @@ struct IOSMediaDetailView: View {
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var photoLoadTask: Task<Void, Never>?
     @State private var uncommittedPhotoURL: URL?
+    @State private var uncommittedPhotoLease: ManagedMediaLease?
     private struct Association: Identifiable {
         let id = UUID()
         let url: URL
@@ -101,8 +103,10 @@ struct IOSMediaDetailView: View {
                     let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: [picked])
                     if Task.isCancelled { ManagedMediaStore.shared.discard(urls); return }
                     if let url = urls.first, let current = self.item {
+                        uncommittedPhotoLease?.release()
                         if let stale = uncommittedPhotoURL { ManagedMediaStore.shared.discard([stale]) }
                         uncommittedPhotoURL = url
+                        uncommittedPhotoLease = ManagedMediaStore.shared.acquireLease(for: url)
                         association = .init(url: url, item: current)
                     } else if !errors.isEmpty {
                         session.errorMessage = errors.joined(separator: "\n")
@@ -110,6 +114,8 @@ struct IOSMediaDetailView: View {
                 }
             }
             .sheet(item: $association, onDismiss: {
+                uncommittedPhotoLease?.release()
+                uncommittedPhotoLease = nil
                 if let stale = uncommittedPhotoURL {
                     ManagedMediaStore.shared.discard([stale])
                     uncommittedPhotoURL = nil
@@ -117,7 +123,11 @@ struct IOSMediaDetailView: View {
             }) { candidate in
                 MediaRelinkSheet(item: candidate.item, initialURL: candidate.url) { updated, original, committedURL in
                     if updated != original { try commit(updated, original) }
-                    if committedURL == uncommittedPhotoURL { uncommittedPhotoURL = nil }
+                    if committedURL == uncommittedPhotoURL {
+                        uncommittedPhotoLease?.release()
+                        uncommittedPhotoLease = nil
+                        uncommittedPhotoURL = nil
+                    }
                     library.storage.notifyMediaAssociated(taskID: taskID)
                     if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: original) {
                         localAssociationRevision += 1
@@ -133,8 +143,15 @@ struct IOSMediaDetailView: View {
             .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
             .modifier(ProofreadingSheets(session: session, item: item, taskID: taskID, library: library.storage,
                 queue: library.queue, playback: playback, localAssociationRevision: localAssociationRevision))
+            .onReceive(NotificationCenter.default.publisher(for: .localMediaAssociationsDidChange)) { notification in
+                if let ids = notification.userInfo?["removedMediaIDs"] as? Set<UUID>, ids.contains(mediaID), !playback.isPlaying {
+                    localAssociationRevision += 1
+                }
+            }
             .onDisappear {
                 sharing.cancel(); photoLoadTask?.cancel()
+                uncommittedPhotoLease?.release()
+                uncommittedPhotoLease = nil
                 if let stale = uncommittedPhotoURL {
                     ManagedMediaStore.shared.discard([stale])
                     uncommittedPhotoURL = nil
@@ -148,7 +165,8 @@ struct IOSMediaDetailView: View {
     @ViewBuilder
     private func playerSection(_ item: TaskMediaItem, height: CGFloat) -> some View {
         if let player = playback.player {
-            ZStack(alignment: .bottom) {
+            let position = appearance.playerPosition
+            ZStack(alignment: position == .top ? .top : .bottom) {
                 if item.kind == .video {
                     VideoPlayer(player: player).frame(height: height)
                 } else {
@@ -167,23 +185,9 @@ struct IOSMediaDetailView: View {
                     .frame(height: min(150, height))
                 }
                 if !playback.activeSubtitles.isEmpty {
-                    VStack(spacing: 6) {
-                        ForEach(playback.activeSubtitles) { cue in
-                            VStack(spacing: 2) {
-                                if session.previewKind != .translation { Text(cue.sourceText).font(.subheadline.weight(.medium)) }
-                                if session.previewKind != .source {
-                                    if case .succeeded(let text, _) = cue.translation, cue.hasTranslation {
-                                        Text(text).font(.footnote).foregroundStyle(.secondary)
-                                    } else {
-                                        Text(L("待更新")).font(.caption2).foregroundStyle(.orange)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    .multilineTextAlignment(.center).padding(.horizontal, 14).padding(.vertical, 8)
-                    .nativeControlSurface(cornerRadius: 10).padding(.horizontal, 16)
-                    .padding(.bottom, item.kind == .video ? 16 : 8).allowsHitTesting(false)
+                    PlayerSubtitleOverlayView(cues: playback.activeSubtitles, previewKind: session.previewKind)
+                        .padding(.horizontal, 16)
+                        .padding(position == .top ? .top : .bottom, item.kind == .video ? 16 : 8)
                 }
             }
             ProofreadingPlayerControls(playback: playback, style: .card)
@@ -236,6 +240,7 @@ struct IOSMediaDetailView: View {
                     ProofreadingCueRow(
                         cue: cue, session: session,
                         isActive: activeIDs.contains(cue.id),
+                        isPast: cue.endMilliseconds <= playback.completedSubtitleEndMilliseconds,
                         canRetranslate: canRetranslate, isTaskRunning: library.queue.taskID == taskID,
                         onSeek: { followsPlayback = true; playback.seek(toMilliseconds: $0) },
                         onRetranslate: { session.retranslate([$0], taskID: taskID, mediaID: mediaID, queue: library.queue) },

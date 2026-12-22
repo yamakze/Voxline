@@ -84,3 +84,6 @@
 "直接识别 MP4、MOV、M4V、M4A、MP3、WAV 静态直链及 HLS 播放列表。" = "Direct MP4, MOV, M4V, M4A, MP3, WAV links and HLS playlists.";
 "此设备或所选语言不支持 Apple 转写。" = "Apple Speech is unavailable on this device or for the selected language.";
 "请在任务设置中下载 Apple 转写语言资源。" = "Download the language pack for Apple Speech in the task settings.";
+"媒体正在使用中，无法移除。" = "Media is currently in use and cannot be removed.";
+"已跳过符号链接目录。" = "Skipped symbolic link directory.";
+"目标路径不在受管本地媒体目录内。" = "Target path is outside the app-managed media directory.";

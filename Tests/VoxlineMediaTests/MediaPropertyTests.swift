@@ -107,4 +107,66 @@ struct MediaPropertyTests {
         #expect(AudioExtractor.resolveGap(expectedFrame: 1001, packetStart: 1004, hasOpenChunk: true) == .bridgeSilence(3))
         #expect(AudioExtractor.resolveGap(expectedFrame: 1001, packetStart: 1008, hasOpenChunk: true) == .splitChunk)
     }
+
+    @Test func managedContainerRemovalRespectsLeasesAndPreservesBookmarksOnFailureOrSiblingID() async throws {
+        let support = FileManager.default.temporaryDirectory.appending(path: "voxline-lease-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: support) }
+        let managed = ManagedMediaStore(applicationSupport: support)
+        let store = LocalMediaStore(directory: support.appending(path: LocalMediaStore.directoryPath), managedMedia: managed)
+
+        let containerA = try managed.createContainer()
+        let fileA = containerA.appending(path: "a.mp4")
+        try Data("video-a".utf8).write(to: fileA)
+
+        let containerB = try managed.createContainer()
+        let fileB = containerB.appending(path: "b.mp4")
+        try Data("video-b".utf8).write(to: fileB)
+
+        let sharedMediaID = UUID()
+        let idA = try MediaIdentity(fileName: "a.mp4", byteCount: 7, fingerprint: String(repeating: "1", count: 64),
+                                    durationMilliseconds: 2_000, audioTrackID: 1)
+        let idB = try MediaIdentity(fileName: "b.mp4", byteCount: 7, fingerprint: String(repeating: "2", count: 64),
+                                    durationMilliseconds: 2_000, audioTrackID: 1)
+        try await store.save(mediaID: sharedMediaID, identity: idA, url: fileA)
+        try await store.save(mediaID: sharedMediaID, identity: idB, url: fileB)
+
+        let snapshot = LocalMediaStore.inspectAssociations(applicationSupport: support, managedMedia: managed)
+        #expect(snapshot.warnings.isEmpty)
+        #expect(snapshot.records.count == 2)
+        let recordA = try #require(snapshot.records.first { $0.managedContainer?.standardizedFileURL == containerA.standardizedFileURL })
+
+        // Active RAII lease blocks container deletion and keeps bookmarks untouched.
+        do {
+            let lease = try #require(managed.acquireLease(for: fileA))
+            #expect(managed.isContainerActive(containerA))
+            let blocked = LocalMediaStore.removeManagedContainer(containerA, associationRecords: [recordA.recordURL],
+                                                                 applicationSupport: support, managedMedia: managed)
+            #expect(!blocked.removedContainer)
+            #expect(blocked.fileFailure != nil)
+            #expect(FileManager.default.fileExists(atPath: fileA.path))
+            #expect(FileManager.default.fileExists(atPath: recordA.recordURL.path))
+            lease.release()
+            lease.release() // idempotent
+        }
+        #expect(!managed.isContainerActive(containerA))
+
+        // Removing containerA deletes only containerA and recordA, leaving same-mediaID containerB & recordB intact.
+        let removed = LocalMediaStore.removeManagedContainer(containerA, associationRecords: [recordA.recordURL],
+                                                             applicationSupport: support, managedMedia: managed)
+        #expect(removed.removedContainer)
+        #expect(removed.removedAssociationCount == 1)
+        #expect(removed.fileFailure == nil && removed.associationFailures.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: containerA.path))
+        #expect(FileManager.default.fileExists(atPath: fileB.path))
+        let resolvedB = try await store.resolve(mediaID: sharedMediaID, identity: idB)
+        #expect(resolvedB?.url.standardizedFileURL == fileB.standardizedFileURL)
+
+        // Removing an external non-managed file is rejected.
+        let external = support.appending(path: "external.mp4")
+        try Data("external".utf8).write(to: external)
+        let rejected = LocalMediaStore.removeManagedContainer(external, associationRecords: [],
+                                                              applicationSupport: support, managedMedia: managed)
+        #expect(!rejected.removedContainer)
+        #expect(FileManager.default.fileExists(atPath: external.path))
+    }
 }

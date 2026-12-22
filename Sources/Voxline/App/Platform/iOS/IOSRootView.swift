@@ -33,7 +33,7 @@ public struct IOSRootView: View {
             }
             .tag(IOSTab.settings)
         }
-        .tint(Color.voxlineAccent)
+        .tint(AppearanceManager.shared.tintOverride)
         .modifier(VideoExportBar())
         .onChange(of: library.queue.taskID, initial: true) { _, _ in
             library.syncQueueActivity()
