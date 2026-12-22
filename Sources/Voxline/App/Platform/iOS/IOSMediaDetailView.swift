@@ -115,9 +115,9 @@ struct IOSMediaDetailView: View {
                     uncommittedPhotoURL = nil
                 }
             }) { candidate in
-                MediaRelinkSheet(item: candidate.item, initialURL: candidate.url) { updated, original in
+                MediaRelinkSheet(item: candidate.item, initialURL: candidate.url) { updated, original, committedURL in
                     if updated != original { try commit(updated, original) }
-                    uncommittedPhotoURL = nil
+                    if committedURL == uncommittedPhotoURL { uncommittedPhotoURL = nil }
                     library.storage.notifyMediaAssociated(taskID: taskID)
                     if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: original) {
                         localAssociationRevision += 1

@@ -23,7 +23,7 @@ extension MediaInspection {
 public struct MediaRelinkSheet: View {
     let item: TaskMediaItem
     let initialURL: URL?
-    let onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void
+    let onCommit: (TaskMediaItem, TaskMediaItem, URL) throws -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var showMediaImporter = false
@@ -37,7 +37,7 @@ public struct MediaRelinkSheet: View {
     @State private var isCommitting = false
     @State private var inspectionRequestID = UUID()
 
-    public init(item: TaskMediaItem, initialURL: URL? = nil, onCommit: @escaping (TaskMediaItem, TaskMediaItem) throws -> Void) {
+    public init(item: TaskMediaItem, initialURL: URL? = nil, onCommit: @escaping (TaskMediaItem, TaskMediaItem, URL) throws -> Void) {
         self.item = item
         self.initialURL = initialURL
         self.onCommit = onCommit
@@ -216,7 +216,7 @@ public struct MediaRelinkSheet: View {
                 }
                 try await LocalMediaStore.shared.relink(mediaID: original.id, identity: updated.media ?? candidate,
                                                         url: inspection.url) { [updated] in
-                    try onCommit(updated, original)
+                    try onCommit(updated, original, inspection.url)
                 }
                 dismiss()
             } catch {

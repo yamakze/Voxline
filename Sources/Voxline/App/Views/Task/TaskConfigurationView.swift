@@ -526,12 +526,9 @@ public struct TaskConfigurationView: View {
         .contentShape(Rectangle())
         .animation(.easeInOut(duration: 0.2), value: isDropTargeted)
         .padding(14)
-        #if os(macOS)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted, perform: handleDroppedProviders)
-        #endif
     }
 
-    #if os(macOS)
     private func handleDroppedProviders(_ providers: [NSItemProvider]) -> Bool {
         let matching = providers.filter { $0.canLoadObject(ofClass: URL.self) }
         guard !matching.isEmpty else { return false }
@@ -559,5 +556,4 @@ public struct TaskConfigurationView: View {
         }
         return true
     }
-    #endif
 }

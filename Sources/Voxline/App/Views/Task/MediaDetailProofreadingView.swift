@@ -63,7 +63,7 @@ public struct MediaDetailProofreadingView: View {
             SRTExportSheet(mediaTitle: item.media?.fileName ?? item.title, cues: item.cues, media: item.media, initialKind: initialOutputKind)
         }
         .sheet(isPresented: $showRelinkSheet) {
-            MediaRelinkSheet(item: item) { updated, original in
+            MediaRelinkSheet(item: item) { updated, original, _ in
                 if updated != original { try onCommit(updated, original) }
                 TaskLibrary.shared.notifyMediaAssociated(taskID: taskID)
                 if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: original) {
