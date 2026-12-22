@@ -715,7 +715,7 @@
 "仅重置本设备外观偏好，不影响任务、模型与导出设置。" = "Resets appearance preferences on this device only. Tasks, models, and export settings remain unchanged.";
 "任务与字幕" = "Tasks & Subtitles";
 "任务与字幕文档" = "Task & Subtitle Documents";
-"任务扫描未完整或存在未下载的 iCloud 任务，暂不列出未使用文件。" = "Unused files are hidden because the task scan is incomplete or iCloud tasks have not finished downloading.";
+"任务或媒体关联扫描不完整，暂不列出未使用文件。" = "Unused files are hidden because the task or media association scan is incomplete.";
 "任务正在队列中运行或排队" = "Task is running or queued";
 "任务转写尚未完成，仍依赖此原件" = "Transcription is incomplete and still needs this original";
 "保留待恢复的转写证据" = "Preserved for pending transcription recovery";
@@ -738,7 +738,7 @@
 "字幕位置" = "Subtitle Position";
 "存储" = "Storage";
 "存储管理" = "Storage Management";
-"存在未下载的 iCloud 任务或扫描警告" = "Undownloaded iCloud tasks or scan warnings exist";
+"任务或媒体关联扫描不完整" = "Task or media association scan incomplete";
 "孤立本地副本" = "Unreferenced local copy";
 "孤立转写缓存" = "Unreferenced transcription cache";
 "孤立音频提取缓存" = "Unreferenced audio extraction cache";

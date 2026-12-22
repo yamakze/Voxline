@@ -366,7 +366,7 @@ public struct StorageManagementView: View {
                     Text(kindLabel).font(.subheadline.weight(.medium))
                     if let first = entry.references.first {
                         Text(first.itemTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    } else {
+                    } else if entry.protectionReason != .incompleteScan {
                         Text(L("无任务引用")).font(.caption2)
                             .padding(.horizontal, 6).padding(.vertical, 1)
                             .background(Color.orange.opacity(0.14), in: .capsule)
@@ -433,7 +433,7 @@ public struct StorageManagementView: View {
                 .font(.caption).foregroundStyle(.secondary)
 
             if !inventory.isReferenceGraphComplete {
-                emptyRow(L("任务扫描未完整或存在未下载的 iCloud 任务，暂不列出未使用文件。"))
+                emptyRow(L("任务或媒体关联扫描不完整，暂不列出未使用文件。"))
             } else if !inventory.hasUnusedItems {
                 emptyRow(L("未发现孤立或失效的本机文件。"))
             } else {
@@ -716,7 +716,7 @@ public struct StorageManagementView: View {
         case .syncUploading: L("正在同步上传至 iCloud")
         case .incompleteTranscription: L("任务转写尚未完成，仍依赖此原件")
         case .pendingRecoveryEvidence: L("保留待恢复的转写证据")
-        case .incompleteScan: L("存在未下载的 iCloud 任务或扫描警告")
+        case .incompleteScan: L("任务或媒体关联扫描不完整")
         }
     }
 

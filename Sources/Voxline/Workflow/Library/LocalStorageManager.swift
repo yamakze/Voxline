@@ -369,7 +369,7 @@ public final class LocalStorageManager {
         guard fresh.isReferenceGraphComplete else {
             return StorageCleanupOutcome(
                 removedCount: 0, reclaimedBytes: 0,
-                skippedReasons: [String(localized: "存在未下载的 iCloud 任务或读取异常，已取消未使用文件清理。", bundle: voxlineLocalizationBundle)],
+                skippedReasons: [String(localized: "任务或媒体关联扫描不完整，已取消未使用文件清理。", bundle: voxlineLocalizationBundle)],
                 fileFailures: [], associationFailures: []
             )
         }
@@ -489,9 +489,10 @@ public final class LocalStorageManager {
         try Task.checkCancellation()
 
         // 2. Device-local association records (never triggers cloud fallback).
+        let taskScanComplete = !hasUndownloadedCloudTask && warnings.isEmpty
         let associationSnapshot = LocalMediaStore.inspectAssociations(applicationSupport: applicationSupport, managedMedia: managedMedia)
         warnings.append(contentsOf: associationSnapshot.warnings)
-        let isReferenceGraphComplete = !hasUndownloadedCloudTask && warnings.isEmpty
+        let isReferenceGraphComplete = taskScanComplete && associationSnapshot.warnings.isEmpty
 
         var associationsByContainer: [URL: [LocalAssociationRecord]] = [:]
         for record in associationSnapshot.records {
@@ -661,7 +662,7 @@ public final class LocalStorageManager {
                     protection = .queuedOrRunning
                 } else if hasPendingRecovery {
                     protection = .pendingRecoveryEvidence
-                } else if refs.isEmpty && !isReferenceGraphComplete {
+                } else if refs.isEmpty && !taskScanComplete {
                     protection = .incompleteScan
                 } else {
                     protection = nil
@@ -771,7 +772,7 @@ public final class LocalStorageManager {
         guard let enumerator = FileManager.default.enumerator(
             at: root,
             includingPropertiesForKeys: keys,
-            options: [.skipsPackageDescendants],
+            options: [],
             errorHandler: { url, error in
                 if enumerationWarning == nil { enumerationWarning = "\(url.lastPathComponent)：\(error.localizedDescription)" }
                 return true
@@ -842,7 +843,7 @@ public final class LocalStorageManager {
         case .syncUploading: String(localized: "“\(name)”正在上传至 iCloud，已跳过。", bundle: voxlineLocalizationBundle)
         case .incompleteTranscription: String(localized: "“\(name)”仍有未完成转写的任务依赖原件，已跳过。", bundle: voxlineLocalizationBundle)
         case .pendingRecoveryEvidence: String(localized: "“\(name)”包含待恢复转写证据，已跳过。", bundle: voxlineLocalizationBundle)
-        case .incompleteScan: String(localized: "存在未下载的 iCloud 任务或扫描警告，已跳过“\(name)”。", bundle: voxlineLocalizationBundle)
+        case .incompleteScan: String(localized: "任务或媒体关联扫描不完整，已跳过“\(name)”。", bundle: voxlineLocalizationBundle)
         }
     }
 }

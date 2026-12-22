@@ -45,8 +45,8 @@
 "“%@”正在上传至 iCloud，已跳过。" = "Skipped “%1$@” because it is uploading to iCloud.";
 "“%@”正在使用中，已跳过。" = "Skipped “%1$@” because it is currently in use.";
 "“%@”状态已变化，已跳过。" = "Skipped “%1$@” because its state changed.";
-"存在未下载的 iCloud 任务或扫描警告，已跳过“%@”。" = "Skipped “%1$@” due to undownloaded iCloud tasks or scan warnings.";
-"存在未下载的 iCloud 任务或读取异常，已取消未使用文件清理。" = "Cancelled unused file cleanup due to undownloaded iCloud tasks or read errors.";
+"任务或媒体关联扫描不完整，已跳过“%@”。" = "Skipped “%1$@” because the task or media association scan is incomplete.";
+"任务或媒体关联扫描不完整，已取消未使用文件清理。" = "Cancelled unused file cleanup because the task or media association scan is incomplete.";
 "已跳过符号链接目录。" = "Skipped symbolic link directory.";
 "目标路径不在受管缓存目录内。" = "Target path is outside the app-managed cache directory.";
 "缓存项状态已变化，已跳过。" = "Skipped cache entry because its state changed.";

@@ -52,7 +52,7 @@ struct TaskLibraryTests {
             forgetRecentDocument: { url in recent.removeAll { $0 == url } },
             resourceCleanup: .init(applicationSupport: support, caches: caches))
         try library.save(task, at: library.defaultURL(for: task.id))
-        let paths = [support.appendingPathComponent("Voxline/MediaAssociations/\(mediaID).json"),
+        let paths = [support.appendingPathComponent("Voxline/MediaAssociations/\(mediaID)-\(String(repeating: "a", count: 64))-1.json"),
                      caches.appendingPathComponent("Voxline/Audio/\(mediaID)/000000.wav"),
                      caches.appendingPathComponent("Voxline/Transcription/\(mediaID)/record.json")]
         for path in paths {
@@ -91,7 +91,7 @@ struct TaskLibraryTests {
         try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
         let associations = support.appendingPathComponent("Voxline/MediaAssociations")
         try FileManager.default.createDirectory(at: associations, withIntermediateDirectories: true)
-        let record = associations.appendingPathComponent("\(id).json")
+        let record = associations.appendingPathComponent("\(id)-\(String(repeating: "a", count: 64))-1.json")
         try Data("Blocked record".utf8).write(to: record)
         try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: associations.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: associations.path) }

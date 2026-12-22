@@ -288,7 +288,7 @@ public actor LocalMediaStore {
         } catch {
             return LocalAssociationSnapshot(records: [], warnings: ["\(directory.path)：\(error.localizedDescription)"])
         }
-        for file in files where file.pathExtension == "json" {
+        for file in files where scopedMediaID(of: file) != nil {
             do {
                 let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: Data(contentsOf: file))
                 try record.identity.validate()
@@ -416,8 +416,8 @@ public actor LocalMediaStore {
         if let replaced, let folder = store.container(of: replaced) { discarded.insert(folder) }
         do {
             let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
-            for file in files where file.pathExtension == "json" {
-                guard let id = UUID(uuidString: String(file.lastPathComponent.prefix(36))) else { continue }
+            for file in files {
+                guard let id = scopedMediaID(of: file) else { continue }
                 let remove = ids.contains(id) && !keep.contains(file.lastPathComponent)
                 if remove { records.append(file) }
                 do {
@@ -444,6 +444,14 @@ public actor LocalMediaStore {
 
     private func scopedRecordURL(mediaID: UUID, identity: MediaIdentity) throws -> URL {
         try baseDirectory().appending(path: Self.recordName(mediaID, identity))
+    }
+
+    // Only identity-scoped names can be opened by resolveLocal. Keep malformed
+    // scoped records in the scan so decoding failures still protect managed files.
+    private static func scopedMediaID(of file: URL) -> UUID? {
+        let name = file.lastPathComponent
+        guard file.pathExtension == "json", name.dropFirst(36).first == "-" else { return nil }
+        return UUID(uuidString: String(name.prefix(36)))
     }
 
     private static func recordName(_ id: UUID, _ media: MediaIdentity) -> String {

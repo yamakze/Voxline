@@ -83,6 +83,52 @@ struct LocalStorageManagerTests {
         }
     }
 
+    @Test func onlyScopedBookmarksAffectManagedCleanupAndCachesDependOnTasks() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let (container, file, identity) = try fixture.makeManagedFile(
+            name: "download.mp4", bytes: 4096, fingerprint: String(repeating: "c", count: 64)
+        )
+        let id = UUID()
+        let directory = fixture.supportDir.appending(path: LocalMediaStore.directoryPath)
+        try await fixture.mediaStore.save(mediaID: id, identity: identity, url: file)
+        let scoped = try #require(FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        let unscoped = directory.appending(path: "\(id).json")
+        try Data("{}".utf8).write(to: unscoped)
+        let cache = fixture.cachesDir.appending(path: "\(AudioExtractor.directoryPath)/\(id)")
+        try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: scoped)
+
+        let blocked = try await fixture.manager.scan()
+        #expect(!blocked.hasUndownloadedCloudTask)
+        #expect(blocked.warnings.count == 1)
+        #expect(blocked.managedMedia.first?.protectionReason == .incompleteScan)
+        let cleared = try await fixture.manager.clearProcessingCaches(selectedIDs: [.init(kind: .audioExtraction, mediaID: id)])
+        #expect(cleared.removedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: cache.path))
+
+        try await fixture.mediaStore.save(mediaID: id, identity: identity, url: file)
+        let inventory = try await fixture.manager.scan()
+        #expect(inventory.warnings.isEmpty)
+        #expect(inventory.unusedManagedMedia.count == 1)
+        let outcome = try await fixture.manager.cleanUnusedFiles(managedContainers: [container], caches: [], associations: [])
+        #expect(outcome.removedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(FileManager.default.fileExists(atPath: unscoped.path))
+    }
+
+    @Test func modelSizeIncludesCompiledCoreMLPackageWeights() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let weights = fixture.supportDir.appending(path: "Voxline/Models/AudioEncoder.mlmodelc/weights/weight.bin")
+        try FileManager.default.createDirectory(at: weights.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(repeating: 42, count: 65536).write(to: weights)
+        let allocated = try #require(weights.resourceValues(forKeys: [.totalFileAllocatedSizeKey]).totalFileAllocatedSize)
+        #expect(allocated > 0)
+        let inventory = try await fixture.manager.scan()
+        #expect(inventory.modelBytes == Int64(allocated))
+    }
+
     @Test func sharedManagedFileCountedOnceAndRefusesRemovalWhenNewReferenceAppears() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
