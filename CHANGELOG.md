@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.6.0 - 2026-12-22
+
+### New
+
+- In Settings, open Storage on Mac or Storage Management on iPhone and iPad to see how much space media, caches, models and tasks use. Remove downloads or local copies imported from Photos while keeping your subtitles and edits. You may need to relink the media to play it again or export a video.
+- Clear processing caches separately or review files no longer used by any task. Voxline shows which tasks share a local copy before you remove it.
+- In Settings → Appearance, choose an accent color and preview subtitle styles. Start with a proofreading preset or adjust text size, spacing, language order and how the current line is highlighted.
+- Adjust subtitle size, position and background opacity in the player. These settings stay on this device and leave exported videos unchanged.
+
+### Improved
+
+- Expand each storage category to browse files 20 at a time. You can select all eligible items without expanding the entire list.
+- The Mac sidebar now shows the number of installed media resolvers.
+
+---
+
+### 新增
+
+- 在设置中打开「存储」（Mac）或「存储管理」（iPhone 和 iPad），查看本机媒体、缓存、模型和任务的占用。移除下载的媒体或从相册导入的本地副本后，字幕和校对记录会保留。再次播放或导出视频时，可能需要重新关联媒体。
+- 支持单独清理处理缓存，也可以查看并清理没有任务使用的文件。移除本地副本前，可查看哪些任务共用这份媒体。
+- 在「设置 → 外观」中选择强调色，实时预览字幕样式。可直接套用校对预设，也可分别调整原文和译文字号、行距、双语顺序和当前句高亮方式。
+- 播放器字幕可调整字号、位置和背景不透明度。外观设置仅保存在当前设备，不影响导出视频的字幕样式。
+
+### 改进
+
+- 存储列表按类别展开，每次显示 20 项。无需逐页展开即可全选符合清理条件的项目。
+- Mac 侧栏现在会显示已安装的媒体解析器数量。
+
 ## 1.5.0 - 2026-12-22
 
 ### New
