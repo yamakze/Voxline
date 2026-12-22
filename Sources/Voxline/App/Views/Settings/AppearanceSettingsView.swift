@@ -21,25 +21,16 @@ public struct AppearanceSettingsView: View {
 
     private var previewColorScheme: ColorScheme { manager.mode.colorScheme ?? systemColorScheme }
 
-    private static let previewCueIDs = [UUID(), UUID(), UUID()]
-
-    private var previewCues: [SubtitleCue] {
-        let items: [(Int64, Int64, String, String)] = [
-            (12_000, 15_500,
-             L("欢迎收听本期节目，今天我们聊聊语音转写与字幕校对。"),
-             "Welcome to this episode on speech transcription and proofreading."),
-            (16_000, 20_500,
-             L("清晰的字号与高亮层级能减轻长时间校对的视觉疲劳。"),
-             "Clear font sizing and active highlights ease long proofreading sessions."),
-            (21_000, 24_800,
-             L("所有外观偏好仅保存在当前设备，不影响字幕导出结果。"),
-             "Appearance preferences stay on this device and never alter exports.")
-        ]
-        return zip(Self.previewCueIDs, items).compactMap { id, item in
-            guard var cue = try? SubtitleCue(id: id, startMilliseconds: item.0, endMilliseconds: item.1, sourceText: item.2) else {
-                return nil
-            }
-            cue.translation = .succeeded(text: item.3, sourceRevision: 1)
+    // These are sample subtitles. Keep both languages visible in every interface locale.
+    private static let samples = Result {
+        try [
+            (12_000, "雨停了。", "The rain has stopped."),
+            (16_000, "我们走回家吧。", "Let’s walk home."),
+            (21_000, "沿着河边走，好吗？", "Shall we take the river path?")
+        ].map { start, source, translation in
+            var cue = try SubtitleCue(id: UUID(), startMilliseconds: Int64(start),
+                                      endMilliseconds: Int64(start + 3_000), sourceText: source)
+            cue.translation = .succeeded(text: translation, sourceRevision: cue.sourceRevision)
             return cue
         }
     }
@@ -76,13 +67,7 @@ public struct AppearanceSettingsView: View {
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 14) {
-                    Picker(L("外观模式"), selection: $manager.mode) {
-                        Text(L("跟随系统")).tag(AppearanceMode.system)
-                        Text(L("浅色")).tag(AppearanceMode.light)
-                        Text(L("深色")).tag(AppearanceMode.dark)
-                    }
-                    .pickerStyle(.segmented).labelsHidden()
-
+                    modePicker.labelsHidden()
                     Divider()
                     accentColorRow
                     Divider()
@@ -118,45 +103,7 @@ public struct AppearanceSettingsView: View {
                         .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 14) {
-                    presetRow
-                    Divider()
-                    fontStepperRow(title: L("原文字号"), value: $manager.sourceFontSize, range: AppearanceManager.sourceFontRange)
-                    Divider()
-                    fontStepperRow(title: L("译文字号"), value: $manager.translationFontSize, range: AppearanceManager.translationFontRange)
-                    Divider()
-                    HStack {
-                        Text(L("行距与间距"))
-                        Spacer()
-                        Picker(L("行距与间距"), selection: $manager.cueDensity) {
-                            Text(L("紧凑")).tag(CueDensity.compact)
-                            Text(L("标准")).tag(CueDensity.standard)
-                            Text(L("宽松")).tag(CueDensity.comfortable)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 210)
-                    }
-                    Divider()
-                    HStack {
-                        Text(L("双语顺序"))
-                        Spacer()
-                        Picker(L("双语顺序"), selection: $manager.bilingualOrder) {
-                            Text(L("原文在上")).tag(BilingualOrder.sourceFirst)
-                            Text(L("译文在上")).tag(BilingualOrder.translationFirst)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 210)
-                    }
-                    Divider()
-                    HStack {
-                        Text(L("当前句高亮"))
-                        Spacer()
-                        Picker(L("当前句高亮"), selection: $manager.activeCueHighlight) {
-                            Text(L("背景与侧边线")).tag(ActiveCueHighlight.backgroundAndBar)
-                            Text(L("仅侧边线")).tag(ActiveCueHighlight.barOnly)
-                            Text(L("文字强调")).tag(ActiveCueHighlight.textEmphasis)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 260)
-                    }
-                    Divider()
-                    Toggle(L("淡化已播放字幕"), isOn: $manager.dimPlayedCues)
+                    proofreadingControls
                 }
                 .padding(16).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
 
@@ -168,21 +115,7 @@ public struct AppearanceSettingsView: View {
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
                 }
                 VStack(alignment: .leading, spacing: 14) {
-                    fontStepperRow(title: L("播放器字号"), value: $manager.playerFontSize, range: AppearanceManager.playerFontRange)
-                    Divider()
-                    playerOpacityRow
-                    Divider()
-                    HStack {
-                        Text(L("字幕位置"))
-                        Spacer()
-                        Picker(L("字幕位置"), selection: $manager.playerPosition) {
-                            Text(L("底部")).tag(PlayerSubtitlePosition.bottom)
-                            Text(L("顶部")).tag(PlayerSubtitlePosition.top)
-                        }
-                        .pickerStyle(.segmented).labelsHidden().frame(width: 180)
-                    }
-                    Divider()
-                    Toggle(L("双语顺序沿用校对偏好"), isOn: $manager.playerFollowsBilingualOrder)
+                    playerControls
                 }
                 .padding(16).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
 
@@ -226,13 +159,7 @@ public struct AppearanceSettingsView: View {
             }
 
             Section {
-                Picker(L("外观模式"), selection: $manager.mode) {
-                    Text(L("跟随系统")).tag(AppearanceMode.system)
-                    Text(L("浅色")).tag(AppearanceMode.light)
-                    Text(L("深色")).tag(AppearanceMode.dark)
-                }
-                .pickerStyle(.segmented)
-
+                modePicker
                 accentColorRow
 
                 Button(L("恢复主题默认")) { manager.resetTheme() }
@@ -240,37 +167,13 @@ public struct AppearanceSettingsView: View {
             } header: { Text(L("主题")) }
 
             Section {
-                presetRow
-                fontStepperRow(title: L("原文字号"), value: $manager.sourceFontSize, range: AppearanceManager.sourceFontRange)
-                fontStepperRow(title: L("译文字号"), value: $manager.translationFontSize, range: AppearanceManager.translationFontRange)
-                Picker(L("行距与间距"), selection: $manager.cueDensity) {
-                    Text(L("紧凑")).tag(CueDensity.compact)
-                    Text(L("标准")).tag(CueDensity.standard)
-                    Text(L("宽松")).tag(CueDensity.comfortable)
-                }
-                Picker(L("双语顺序"), selection: $manager.bilingualOrder) {
-                    Text(L("原文在上")).tag(BilingualOrder.sourceFirst)
-                    Text(L("译文在上")).tag(BilingualOrder.translationFirst)
-                }
-                Picker(L("当前句高亮"), selection: $manager.activeCueHighlight) {
-                    Text(L("背景与侧边线")).tag(ActiveCueHighlight.backgroundAndBar)
-                    Text(L("仅侧边线")).tag(ActiveCueHighlight.barOnly)
-                    Text(L("文字强调")).tag(ActiveCueHighlight.textEmphasis)
-                }
-                Toggle(L("淡化已播放字幕"), isOn: $manager.dimPlayedCues)
+                proofreadingControls
                 Button(L("恢复校对默认")) { manager.resetProofreading() }
                     .font(.subheadline).foregroundStyle(.secondary)
             } header: { Text(L("校对字幕")) }
 
             Section {
-                fontStepperRow(title: L("播放器字号"), value: $manager.playerFontSize, range: AppearanceManager.playerFontRange)
-                playerOpacityRow
-                Picker(L("字幕位置"), selection: $manager.playerPosition) {
-                    Text(L("底部")).tag(PlayerSubtitlePosition.bottom)
-                    Text(L("顶部")).tag(PlayerSubtitlePosition.top)
-                }
-                .pickerStyle(.segmented)
-                Toggle(L("双语顺序沿用校对偏好"), isOn: $manager.playerFollowsBilingualOrder)
+                playerControls
                 Button(L("恢复播放器默认")) {
                     manager.resetPlayerSubtitles()
                     draftPlayerOpacity = manager.playerBackgroundOpacity
@@ -294,6 +197,58 @@ public struct AppearanceSettingsView: View {
     #endif
 
     // MARK: - Shared Controls
+
+    private var modePicker: some View {
+        Picker(L("外观模式"), selection: $manager.mode) {
+            Text(L("跟随系统")).tag(AppearanceMode.system)
+            Text(L("浅色")).tag(AppearanceMode.light)
+            Text(L("深色")).tag(AppearanceMode.dark)
+        }
+        .pickerStyle(.segmented)
+    }
+
+    @ViewBuilder private var proofreadingControls: some View {
+        presetRow
+        fontStepperRow(title: L("原文字号"), value: $manager.sourceFontSize, range: AppearanceManager.sourceFontRange)
+        fontStepperRow(title: L("译文字号"), value: $manager.translationFontSize, range: AppearanceManager.translationFontRange)
+        optionPicker(L("行距与间距"), selection: $manager.cueDensity) {
+            Text(L("紧凑")).tag(CueDensity.compact)
+            Text(L("标准")).tag(CueDensity.standard)
+            Text(L("宽松")).tag(CueDensity.comfortable)
+        }
+        optionPicker(L("双语顺序"), selection: $manager.bilingualOrder) {
+            Text(L("原文在上")).tag(BilingualOrder.sourceFirst)
+            Text(L("译文在上")).tag(BilingualOrder.translationFirst)
+        }
+        optionPicker(L("当前句高亮"), selection: $manager.activeCueHighlight) {
+            Text(L("背景与侧边线")).tag(ActiveCueHighlight.backgroundAndBar)
+            Text(L("仅侧边线")).tag(ActiveCueHighlight.barOnly)
+            Text(L("文字强调")).tag(ActiveCueHighlight.textEmphasis)
+        }
+        Toggle(L("淡化已播放字幕"), isOn: $manager.dimPlayedCues)
+    }
+
+    @ViewBuilder private var playerControls: some View {
+        fontStepperRow(title: L("播放器字号"), value: $manager.playerFontSize, range: AppearanceManager.playerFontRange)
+        playerOpacityRow
+        Picker(L("字幕位置"), selection: $manager.playerPosition) {
+            Text(L("底部")).tag(PlayerSubtitlePosition.bottom)
+            Text(L("顶部")).tag(PlayerSubtitlePosition.top)
+        }
+        .pickerStyle(.segmented)
+        Toggle(L("双语顺序沿用校对偏好"), isOn: $manager.playerFollowsBilingualOrder)
+    }
+
+    private func optionPicker<Value: Hashable, Options: View>(_ title: String, selection: Binding<Value>,
+                                                              @ViewBuilder options: () -> Options) -> some View {
+        #if os(macOS)
+        LabeledContent(title) {
+            Picker(title, selection: selection, content: options).labelsHidden().pickerStyle(.segmented)
+        }
+        #else
+        Picker(title, selection: selection, content: options)
+        #endif
+    }
 
     private var accentColorRow: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -399,10 +354,17 @@ public struct AppearanceSettingsView: View {
 
     // MARK: - Live Previews
 
-    private var liveSubtitlePreviews: some View {
+    @ViewBuilder private var liveSubtitlePreviews: some View {
+        switch Self.samples {
+        case .failure(let error): Text(error.localizedDescription).foregroundStyle(.red)
+        case .success(let cues): subtitlePreviews(cues)
+        }
+    }
+
+    private func subtitlePreviews(_ cues: [SubtitleCue]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: manager.cueDensity.rowSpacing(readingMode: false)) {
-                ForEach(Array(previewCues.enumerated()), id: \.element.id) { index, cue in
+                ForEach(Array(cues.enumerated()), id: \.element.id) { index, cue in
                     previewCueRow(cue: cue, isPast: index == 0, isActive: index == 1)
                 }
             }
@@ -413,17 +375,11 @@ public struct AppearanceSettingsView: View {
             ZStack(alignment: manager.playerPosition == .top ? .top : .bottom) {
                 LinearGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.24), Color(red: 0.06, green: 0.08, blue: 0.12)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
-                PlayerSubtitleOverlayView(
-                    cues: [previewCues[1]],
-                    previewKind: .bilingual,
-                    fontSize: manager.playerFontSize,
-                    backgroundOpacity: draftPlayerOpacity,
-                    bilingualOrder: manager.effectivePlayerBilingualOrder
-                )
+                PlayerSubtitleOverlayView(cues: [cues[1]], previewKind: .bilingual, backgroundOpacity: draftPlayerOpacity)
                 .padding(.horizontal, 12)
                 .padding(manager.playerPosition == .top ? .top : .bottom, 10)
             }
-            .frame(height: 124)
+            .frame(minHeight: 124)
             .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1))
         }
@@ -431,67 +387,16 @@ public struct AppearanceSettingsView: View {
 
     private func previewCueRow(cue: SubtitleCue, isPast: Bool, isActive: Bool) -> some View {
         let density = manager.cueDensity
-        let highlight = manager.activeCueHighlight
-        let accent = manager.accentColor
-        let timestamp = String(format: "00:%02lld.000", cue.startMilliseconds / 1000)
         return HStack(alignment: .top, spacing: 10) {
-            HStack(spacing: 4) {
-                if isActive && highlight == .textEmphasis {
-                    Image(systemName: "play.fill").font(.system(size: 8))
-                }
-                Text(timestamp).font(.system(size: 11, weight: isActive ? .semibold : .medium, design: .monospaced))
-            }
-            .foregroundStyle(isActive ? accent : .secondary)
-            .frame(width: 72, alignment: .leading).padding(.top, 2)
-
+            CueTimestamp(milliseconds: cue.startMilliseconds, isActive: isActive)
+                .frame(width: 86, alignment: .leading).padding(.top, 2)
             VStack(alignment: .leading, spacing: density.blockSpacing) {
-                if manager.bilingualOrder == .translationFirst {
-                    previewTranslationLine(cue: cue, isActive: isActive)
-                    previewSourceLine(cue: cue, isActive: isActive)
-                } else {
-                    previewSourceLine(cue: cue, isActive: isActive)
-                    previewTranslationLine(cue: cue, isActive: isActive)
-                }
+                CueLines(cue: cue, isActive: isActive)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.horizontal, 10).padding(.vertical, density.verticalPadding(readingMode: false))
-        .background {
-            if isActive && highlight == .backgroundAndBar {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).fill(accent.opacity(0.12))
-            }
-        }
-        .overlay {
-            if isActive && highlight == .textEmphasis {
-                RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(accent.opacity(0.35), lineWidth: 1)
-            }
-        }
-        .overlay(alignment: .leading) {
-            if isActive && (highlight == .backgroundAndBar || highlight == .barOnly) {
-                Capsule().fill(accent).frame(width: highlight == .barOnly ? 4 : 3.5).padding(.vertical, 5).padding(.leading, 3)
-            }
-        }
-        .opacity(manager.dimPlayedCues && isPast && !isActive ? 0.8 : 1)
-    }
-
-    private func previewSourceLine(cue: SubtitleCue, isActive: Bool) -> some View {
-        let emphasized = isActive && manager.activeCueHighlight == .textEmphasis
-        return Text(cue.sourceText)
-            .font(.system(size: manager.effectiveSourceFontSize(readingMode: false), weight: isActive ? .semibold : .medium))
-            .foregroundStyle(emphasized ? manager.accentColor : .primary)
-            .lineSpacing(manager.cueDensity.sourceLineSpacing)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-
-    @ViewBuilder
-    private func previewTranslationLine(cue: SubtitleCue, isActive: Bool) -> some View {
-        if case .succeeded(let text, _) = cue.translation {
-            Text(text)
-                .font(.system(size: manager.effectiveTranslationFontSize(readingMode: false), weight: isActive ? .semibold : .regular))
-                .foregroundStyle(Color.voxlineTranslationText)
-                .lineSpacing(manager.cueDensity.translationLineSpacing)
-                .fixedSize(horizontal: false, vertical: true)
-        }
+        .modifier(CueHighlight(isActive: isActive, isPast: isPast))
     }
 
     private func presetTitle(_ preset: ProofreadingPreset) -> String {

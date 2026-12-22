@@ -24,14 +24,12 @@ struct ProofreadingCueRow: View {
     var onSaveEdit: (() -> Void)? = nil
     let onDelete: (SubtitleCue) -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var appearance: AppearanceManager { AppearanceManager.shared }
     private var isEditing: Bool { onSaveEdit != nil && session.editingSnapshot?.id == cue.id }
     private var actionsDisabled: Bool { isTaskRunning || session.editingSnapshot?.id != nil }
 
     var body: some View {
         let density = appearance.cueDensity
-        let highlight = appearance.activeCueHighlight
         let accent = appearance.accentColor
         HStack(alignment: .top, spacing: 10) {
             if session.isSelecting {
@@ -60,29 +58,7 @@ struct ProofreadingCueRow: View {
         #else
         .padding(.horizontal, 14).padding(.vertical, density.verticalPadding(readingMode: session.readingMode))
         #endif
-        .background {
-            if isActive && highlight == .backgroundAndBar {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accent.opacity(0.12))
-            } else if isHovered {
-                RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.06))
-            }
-        }
-        .overlay {
-            if isActive && highlight == .textEmphasis {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(accent.opacity(0.35), lineWidth: 1)
-            }
-        }
-        .overlay(alignment: .leading) {
-            if isActive && (highlight == .backgroundAndBar || highlight == .barOnly) {
-                Capsule().fill(accent).frame(width: highlight == .barOnly ? 4 : 3.5)
-                    .padding(.vertical, 6).padding(.leading, 3)
-                    .transition(reduceMotion ? .identity : .opacity)
-            }
-        }
-        .opacity(appearance.dimPlayedCues && isPast && !isActive && !isHovered && !isEditing ? 0.8 : 1)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isActive)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isHovered)
+        .modifier(CueHighlight(isActive: isActive, isPast: isPast, isHovered: isHovered, isEditing: isEditing))
         #if os(macOS)
         .onHover { isHovered = $0 }
         #endif
@@ -91,14 +67,7 @@ struct ProofreadingCueRow: View {
 
     private var timestamp: some View {
         Button { onSeek(cue.startMilliseconds) } label: {
-            HStack(spacing: 4) {
-                if isActive && appearance.activeCueHighlight == .textEmphasis {
-                    Image(systemName: "play.fill").font(.system(size: 8))
-                }
-                Text(formatCueTimestamp(cue.startMilliseconds))
-                    .font(.system(size: 11, weight: isActive ? .semibold : .medium, design: .monospaced))
-            }
-            .foregroundStyle(isActive ? appearance.accentColor : Color.secondary)
+            CueTimestamp(milliseconds: cue.startMilliseconds, isActive: isActive)
         }
         .buttonStyle(.plain)
     }
@@ -135,7 +104,10 @@ struct ProofreadingCueRow: View {
                     .focused($field, equals: .translation)
                     #endif
             } else {
-                orderedCueLines
+                CueLines(cue: cue, isActive: isActive, previewKind: session.previewKind,
+                         readingMode: session.readingMode)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onSeek(cue.startMilliseconds) }
             }
         }
         #if os(macOS)
@@ -146,49 +118,6 @@ struct ProofreadingCueRow: View {
             return .handled
         }
         #endif
-    }
-
-    @ViewBuilder
-    private var orderedCueLines: some View {
-        if appearance.bilingualOrder == .translationFirst && session.previewKind == .bilingual {
-            translationLine
-            sourceLine
-        } else {
-            if session.previewKind != .translation { sourceLine }
-            if session.previewKind != .source { translationLine }
-        }
-    }
-
-    private var sourceLine: some View {
-        let emphasized = isActive && appearance.activeCueHighlight == .textEmphasis
-        return Text(cue.sourceText)
-            .font(.system(size: appearance.effectiveSourceFontSize(readingMode: session.readingMode),
-                          weight: isActive ? .semibold : .medium))
-            .foregroundStyle(emphasized ? appearance.accentColor : .primary)
-            .lineSpacing(appearance.cueDensity.sourceLineSpacing)
-            .fixedSize(horizontal: false, vertical: true)
-            .contentShape(Rectangle())
-            .onTapGesture { onSeek(cue.startMilliseconds) }
-    }
-
-    @ViewBuilder
-    private var translationLine: some View {
-        switch cue.translation {
-        case .succeeded(let trans, _):
-            let emphasized = isActive && appearance.activeCueHighlight == .textEmphasis && session.previewKind == .translation
-            Text(trans)
-                .font(.system(size: appearance.effectiveTranslationFontSize(readingMode: session.readingMode),
-                              weight: isActive ? .semibold : .regular))
-                .foregroundStyle(emphasized ? appearance.accentColor : (session.previewKind == .bilingual ? Color.voxlineTranslationText : .primary))
-                .lineSpacing(appearance.cueDensity.translationLineSpacing)
-                .fixedSize(horizontal: false, vertical: true)
-                .contentShape(Rectangle())
-                .onTapGesture { onSeek(cue.startMilliseconds) }
-        case .failed(let reason):
-            Text(L("翻译失败：\(reason)")).font(.caption).foregroundStyle(.red)
-        case .pending:
-            Text(L("待翻译")).font(.caption).foregroundStyle(.secondary)
-        }
     }
 
     private func inlineField(_ title: String, text: Binding<String>, font: Font, border: Color) -> some View {
@@ -222,9 +151,110 @@ struct ProofreadingCueRow: View {
         #endif
     }
 
-    private func formatCueTimestamp(_ milliseconds: Int64) -> String {
+}
+
+struct CueTimestamp: View {
+    let milliseconds: Int64
+    let isActive: Bool
+
+    var body: some View {
+        let appearance = AppearanceManager.shared
         let total = milliseconds / 1000
-        return String(format: "%02lld:%02lld.%03lld", total / 60, total % 60, milliseconds % 1000)
+        let time = String(format: "%02lld:%02lld.%03lld", total / 60, total % 60, milliseconds % 1000)
+        HStack(spacing: 4) {
+            if isActive && appearance.activeCueHighlight == .textEmphasis {
+                Image(systemName: "play.fill").font(.system(size: 8))
+            }
+            Text(time)
+                .font(.system(size: 11, weight: isActive ? .semibold : .medium, design: .monospaced))
+        }
+        .foregroundStyle(isActive ? appearance.accentColor : Color.secondary)
+    }
+}
+
+struct CueHighlight: ViewModifier {
+    let isActive: Bool
+    let isPast: Bool
+    var isHovered = false
+    var isEditing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let appearance = AppearanceManager.shared
+        let highlight = appearance.activeCueHighlight
+        let accent = appearance.accentColor
+        content
+            .background {
+                if isActive && highlight == .backgroundAndBar {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(accent.opacity(0.12))
+                } else if isHovered {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.secondary.opacity(0.06))
+                }
+            }
+            .overlay {
+                if isActive && highlight == .textEmphasis {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(accent.opacity(0.35), lineWidth: 1)
+                }
+            }
+            .overlay(alignment: .leading) {
+                if isActive && (highlight == .backgroundAndBar || highlight == .barOnly) {
+                    Capsule().fill(accent).frame(width: highlight == .barOnly ? 4 : 3.5)
+                        .padding(.vertical, 6).padding(.leading, 3)
+                        .transition(reduceMotion ? .identity : .opacity)
+                }
+            }
+            .opacity(appearance.dimPlayedCues && isPast && !isActive && !isHovered && !isEditing ? 0.8 : 1)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isActive)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isHovered)
+    }
+}
+
+struct CueLines: View {
+    let cue: SubtitleCue
+    let isActive: Bool
+    var previewKind: SRTOutputKind = .bilingual
+    var readingMode = false
+    private var appearance: AppearanceManager { AppearanceManager.shared }
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+
+    @ViewBuilder
+    var body: some View {
+        if appearance.bilingualOrder == .translationFirst && previewKind == .bilingual {
+            translationLine
+            sourceLine
+        } else {
+            if previewKind != .translation { sourceLine }
+            if previewKind != .source { translationLine }
+        }
+    }
+
+    private var sourceLine: some View {
+        let emphasized = isActive && appearance.activeCueHighlight == .textEmphasis
+        return Text(cue.sourceText)
+            .font(.system(size: scale * appearance.effectiveSourceFontSize(readingMode: readingMode),
+                          weight: isActive ? .semibold : .medium))
+            .foregroundStyle(emphasized ? appearance.accentColor : .primary)
+            .lineSpacing(appearance.cueDensity.sourceLineSpacing)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    @ViewBuilder
+    private var translationLine: some View {
+        switch cue.translation {
+        case .succeeded(let trans, _):
+            let emphasized = isActive && appearance.activeCueHighlight == .textEmphasis && previewKind == .translation
+            Text(trans)
+                .font(.system(size: scale * appearance.effectiveTranslationFontSize(readingMode: readingMode),
+                              weight: isActive ? .semibold : .regular))
+                .foregroundStyle(emphasized ? appearance.accentColor : (previewKind == .bilingual ? Color.voxlineTranslationText : .primary))
+                .lineSpacing(appearance.cueDensity.translationLineSpacing)
+                .fixedSize(horizontal: false, vertical: true)
+        case .failed(let reason):
+            Text(L("翻译失败：\(reason)")).font(.caption).foregroundStyle(.red)
+        case .pending:
+            Text(L("待翻译")).font(.caption).foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -232,16 +262,14 @@ struct ProofreadingCueRow: View {
 struct PlayerSubtitleOverlayView: View {
     let cues: [SubtitleCue]
     let previewKind: SRTOutputKind
-    var fontSize: Double? = nil
     var backgroundOpacity: Double? = nil
-    var bilingualOrder: BilingualOrder? = nil
 
     private var appearance: AppearanceManager { AppearanceManager.shared }
 
     var body: some View {
-        let base = CGFloat(fontSize ?? appearance.playerFontSize)
+        let base = CGFloat(appearance.playerFontSize)
         let opacity = backgroundOpacity ?? appearance.playerBackgroundOpacity
-        let order = bilingualOrder ?? appearance.effectivePlayerBilingualOrder
+        let order = appearance.effectivePlayerBilingualOrder
         let sourceSize: CGFloat = previewKind == .bilingual ? max(11, base - 3) : base + 1
         let translationSize: CGFloat = previewKind == .bilingual ? base : base + 1
         let needsTextShadow = opacity < 0.2

@@ -755,7 +755,6 @@
 "恢复全部外观默认" = "Reset All Appearance Defaults";
 "恢复播放器默认" = "Reset Player Subtitles";
 "恢复校对默认" = "Reset Proofreading";
-"所有外观偏好仅保存在当前设备，不影响字幕导出结果。" = "All appearance preferences stay on this device and do not affect subtitle exports.";
 "扫描中…" = "Scanning…";
 "按名称" = "Name";
 "按大小" = "Size";
@@ -779,14 +778,12 @@
 "校对预设" = "Proofreading Preset";
 "检测到尚未下载到本机的 iCloud 任务。为避免误删被引用的文件，已暂停未使用文件与受管副本的清理，请先下载任务后再重新扫描。" = "Undownloaded iCloud tasks were detected. Cleanup of managed copies and unused files is paused until those tasks are downloaded and rescanned.";
 "模型文件" = "Models";
-"欢迎收听本期节目，今天我们聊聊语音转写与字幕校对。" = "Welcome to this episode on speech transcription and subtitle proofreading.";
 "正在使用中（播放、导出、下载或导入草稿）" = "In use (playback, export, download, or import draft)";
 "正在同步上传至 iCloud" = "Uploading to iCloud";
 "正在扫描本机存储…" = "Scanning local storage…";
 "正在清理…" = "Cleaning…";
 "海蓝" = "Blue";
 "淡化已播放字幕" = "Dim Played Subtitles";
-"清晰的字号与高亮层级能减轻长时间校对的视觉疲劳。" = "Clear font sizes and active highlights reduce fatigue during long sessions.";
 "清理 %lld 个未使用的文件？" = "Clean %1$lld unused files?";
 "清理 %lld 项处理缓存？" = "Clear %1$lld processing caches?";
 "清理处理缓存" = "Clear Processing Caches";
