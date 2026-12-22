@@ -64,10 +64,11 @@ public struct ManagedMediaStore: Sendable {
         rootURL = applicationSupport.appending(path: "Voxline/ImportedMedia", directoryHint: .isDirectory)
     }
 
-    public func createContainer() throws -> URL {
+    public func createLeasedContainer() throws -> (url: URL, lease: ManagedMediaLease) {
         let container = rootURL.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        let lease = leases.acquire(container: container)
         try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
-        return container
+        return (container, lease)
     }
 
     public func container(of url: URL) -> URL? {

@@ -1,17 +1,17 @@
 import AVFoundation
 import Foundation
-import os
 import VoxlineCore
 
 public struct MediaImportSource: Sendable {
     public let url: URL
     public let title: String?
     public let subtitle: SubtitleImportSelection?
-    public let isManaged: Bool
+    public let lease: ManagedMediaLease?
+    public var isManaged: Bool { lease != nil }
 
-    public init(url: URL, managed: Bool = false, title: String? = nil, subtitle: SubtitleImportSelection? = nil) {
+    public init(url: URL, lease: ManagedMediaLease? = nil, title: String? = nil, subtitle: SubtitleImportSelection? = nil) {
         self.url = url
-        self.isManaged = managed
+        self.lease = lease
         self.title = title
         self.subtitle = subtitle
     }
@@ -21,7 +21,6 @@ public struct MediaImportSource: Sendable {
 /// Voxline pipeline inspects, transcribes, plays back, and exports them identically to local media.
 public actor RemoteMediaMaterializer {
     public static let shared = RemoteMediaMaterializer()
-    private static let logger = Logger(subsystem: "dev.voxline.media", category: "Materializer")
 
     private let storage: ManagedMediaStore
     private let httpClient: any ResolverHTTPClient
@@ -43,13 +42,14 @@ public actor RemoteMediaMaterializer {
             for (index, selection) in selections.enumerated() {
                 try Task.checkCancellation()
                 progress(index, nil)
-                let url = try await download(stream: selection.stream, suggestedTitle: selection.title) { progress(index, $0) }
-                files.append(url)
+                let (container, lease) = try storage.createLeasedContainer()
+                files.append(container)
+                let url = try await download(in: container, stream: selection.stream, suggestedTitle: selection.title) { progress(index, $0) }
                 var subtitle: SubtitleImportSelection?
                 if let selected = selection.subtitle {
                     subtitle = try await downloadSubtitle(selected, transformer: subtitleTransformer)
                 }
-                sources.append(.init(url: url, managed: true, title: selection.title, subtitle: subtitle))
+                sources.append(.init(url: url, lease: lease, title: selection.title, subtitle: subtitle))
             }
             try Task.checkCancellation()
             return sources
@@ -59,28 +59,18 @@ public actor RemoteMediaMaterializer {
         }
     }
 
-    private func download(stream: ResolvedMediaStream, suggestedTitle: String,
+    private func download(in container: URL, stream: ResolvedMediaStream, suggestedTitle: String,
                           onProgress: @escaping @Sendable (Double?) -> Void = { _ in }) async throws -> URL {
         guard let scheme = stream.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
-        let container = try storage.createContainer()
-        let lease = storage.acquireLease(for: container)
-        defer { lease?.release() }
         let baseName = Self.sanitizedFilename(suggestedTitle)
-        do {
-            if stream.format == .hls {
-                return try await exportHLS(stream: stream, baseName: baseName, container: container, onProgress: onProgress)
-            }
-            let destination = container.appendingPathComponent("\(baseName).\(stream.format.fileExtension)")
-            try await downloadDirectFile(stream: stream, to: destination, onProgress: onProgress)
-            return destination
-        } catch {
-            do { try FileManager.default.removeItem(at: container) }
-            catch let removeError as CocoaError where removeError.code == .fileNoSuchFile {}
-            catch { Self.logger.error("Cannot discard failed download container: \(error.localizedDescription)") }
-            throw error
+        if stream.format == .hls {
+            return try await exportHLS(stream: stream, baseName: baseName, container: container, onProgress: onProgress)
         }
+        let destination = container.appendingPathComponent("\(baseName).\(stream.format.fileExtension)")
+        try await downloadDirectFile(stream: stream, to: destination, onProgress: onProgress)
+        return destination
     }
 
     public func downloadSubtitle(_ subtitle: ResolvedMediaSubtitle,

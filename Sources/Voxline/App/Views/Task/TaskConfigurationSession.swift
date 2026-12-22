@@ -93,8 +93,8 @@ final class TaskConfigurationSession {
         let url: URL
         let kind: TaskMediaKind
         let displayTitle: String?
-        let isManaged: Bool
-        var lease: ManagedMediaLease?
+        var isManaged: Bool { lease != nil }
+        let lease: ManagedMediaLease?
         var inspection: MediaInspection?
         var trackID: Int32?
         var subtitle: SubtitleImportSelection?
@@ -294,9 +294,8 @@ final class TaskConfigurationSession {
                     errorMessage = "\(url.lastPathComponent)：\(error.localizedDescription)"
                     continue
                 }
-                let lease = source.isManaged ? managedMedia.acquireLease(for: url) : nil
                 let candidate = ImportCandidate(url: url, kind: kind, displayTitle: source.title,
-                                                isManaged: source.isManaged, lease: lease, subtitle: source.subtitle)
+                                                lease: source.lease, subtitle: source.subtitle)
                 candidates.append(candidate)
             }
             let language = transcriptionProvider == .appleSpeech

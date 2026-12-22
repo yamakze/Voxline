@@ -34,6 +34,7 @@ public struct ManagedMediaStorageEntry: Identifiable, Equatable, Sendable {
     public let modifiedAt: Date?
     public let references: [StorageTaskReference]
     public let associationRecordURLs: [URL]
+    let fingerprints: Set<String>
     public let protectionReason: StorageProtectionReason?
     public let isUnused: Bool
 
@@ -162,7 +163,6 @@ public final class LocalStorageManager {
     private struct RuntimeSnapshot: Sendable {
         let taskContext: TaskLibrary.StorageTaskContext
         let scheduledMediaIDs: Set<UUID>
-        let queueTaskID: UUID?
         let uploadingFingerprints: Set<String>
         let isSyncChanging: Bool
         let activeLeases: Set<URL>
@@ -180,7 +180,6 @@ public final class LocalStorageManager {
         return RuntimeSnapshot(
             taskContext: context,
             scheduledMediaIDs: queue?.scheduledMediaIDs ?? [],
-            queueTaskID: queue?.taskID,
             uploadingFingerprints: syncCoordinator?.uploadingOriginalFingerprints ?? [],
             isSyncChanging: syncCoordinator?.isChanging ?? false,
             activeLeases: managedMedia.activeContainers(),
@@ -217,7 +216,7 @@ public final class LocalStorageManager {
         if let queue, entry.references.contains(where: { queue.scheduledMediaIDs.contains($0.mediaID) }) {
             return .queuedOrRunning
         }
-        if let syncCoordinator, syncCoordinator.isChanging || syncCoordinator.isCopyingOriginalMedia { return .syncUploading }
+        if let syncCoordinator, syncCoordinator.isChanging || !entry.fingerprints.isDisjoint(with: syncCoordinator.uploadingOriginalFingerprints) { return .syncUploading }
         return nil
     }
 
@@ -558,7 +557,6 @@ public final class LocalStorageManager {
             let isActiveLease = snapshot.activeLeases.contains(key)
             let isQueuedOrRunning = matchedPairs.contains { pair in
                 snapshot.taskContext.protectedTaskID == pair.task.id
-                    || snapshot.queueTaskID == pair.task.id && snapshot.scheduledMediaIDs.contains(pair.item.id)
                     || snapshot.scheduledMediaIDs.contains(pair.item.id)
             }
             let isSyncUploading = snapshot.isSyncChanging || !fingerprints.isDisjoint(with: snapshot.uploadingFingerprints)
@@ -590,6 +588,7 @@ public final class LocalStorageManager {
                 modifiedAt: values?.contentModificationDate,
                 references: refs.sorted { $0.taskTitle.localizedStandardCompare($1.taskTitle) == .orderedAscending },
                 associationRecordURLs: records.map(\.recordURL),
+                fingerprints: fingerprints,
                 protectionReason: protection,
                 isUnused: isUnused
             ))

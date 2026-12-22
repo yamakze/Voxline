@@ -52,7 +52,7 @@ struct LocalStorageManagerTests {
         func cleanup() { try? FileManager.default.removeItem(at: root) }
 
         func makeManagedFile(name: String, bytes: Int, fingerprint: String) throws -> (container: URL, file: URL, identity: MediaIdentity) {
-            let container = try managed.createContainer()
+            let container = try managed.createLeasedContainer().url
             let file = container.appendingPathComponent(name)
             try Data(repeating: 0x42, count: bytes).write(to: file)
             let identity = try MediaIdentity(fileName: name, byteCount: Int64(bytes),

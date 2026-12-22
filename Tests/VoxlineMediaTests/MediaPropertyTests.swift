@@ -74,14 +74,14 @@ struct MediaPropertyTests {
         let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: support) }
         let managed = ManagedMediaStore(applicationSupport: support)
-        let url = try managed.createContainer().appending(path: "clip.mp4")
+        let url = try managed.createLeasedContainer().url.appending(path: "clip.mp4")
         try Data([1]).write(to: url)
         let identity = try MediaIdentity(fileName: "clip.mp4", byteCount: 1, fingerprint: String(repeating: "a", count: 64),
                                          durationMilliseconds: 1000, audioTrackID: 1)
         let store = LocalMediaStore(directory: support.appending(path: LocalMediaStore.directoryPath), managedMedia: managed)
         let first = UUID(), second = UUID()
         for id in [first, second] { try await store.save(mediaID: id, identity: identity, url: url) }
-        let replacement = try managed.createContainer().appending(path: "clip.mp4")
+        let replacement = try managed.createLeasedContainer().url.appending(path: "clip.mp4")
         try Data([1]).write(to: replacement)
         await #expect(throws: CocoaError.self) {
             try await store.relink(mediaID: first, identity: identity, url: replacement) {
@@ -114,11 +114,11 @@ struct MediaPropertyTests {
         let managed = ManagedMediaStore(applicationSupport: support)
         let store = LocalMediaStore(directory: support.appending(path: LocalMediaStore.directoryPath), managedMedia: managed)
 
-        let containerA = try managed.createContainer()
+        let containerA = try managed.createLeasedContainer().url
         let fileA = containerA.appending(path: "a.mp4")
         try Data("video-a".utf8).write(to: fileA)
 
-        let containerB = try managed.createContainer()
+        let containerB = try managed.createLeasedContainer().url
         let fileB = containerB.appending(path: "b.mp4")
         try Data("video-b".utf8).write(to: fileB)
 

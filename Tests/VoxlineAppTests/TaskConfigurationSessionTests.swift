@@ -70,7 +70,7 @@ struct TaskConfigurationSessionTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let managed = ManagedMediaStore(applicationSupport: root)
-        let url = try managed.createContainer().appending(path: "speech.wav")
+        let url = try managed.createLeasedContainer().url.appending(path: "speech.wav")
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16000))
         buffer.frameLength = buffer.frameCapacity
@@ -85,14 +85,16 @@ struct TaskConfigurationSessionTests {
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("tasks"))
         let mediaStore = LocalMediaStore(directory: root.appendingPathComponent("associations"), managedMedia: managed)
         let session = TaskConfigurationSession(task: task, mediaStore: mediaStore, managedMedia: managed)
-        session.importMedia([.init(url: url, managed: true), .init(url: broken)])
+        session.importMedia([.init(url: url, lease: managed.acquireLease(for: url)), .init(url: broken)])
         while session.isInspecting { try await Task.sleep(for: .milliseconds(10)) }
         let candidate = try #require(session.candidates.first)
+        #expect(managed.isContainerActive(url))
         let saved = try await session.commit(comparedTo: { task }) { prepared in
             session.removeCandidate(candidate)
             try library.save(prepared)
         }
         session.releaseScopedResources()
+        #expect(!managed.isContainerActive(url))
         #expect(FileManager.default.fileExists(atPath: url.path))
         let item = try #require(saved.items.first)
         let identity = try #require(item.media)

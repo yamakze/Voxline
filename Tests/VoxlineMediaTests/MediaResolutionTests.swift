@@ -380,6 +380,8 @@ struct MediaResolutionTests {
         let url = try #require(saved.first?.url)
         #expect(try Data(contentsOf: url) == Data("audio".utf8))
         let containers = url.deletingLastPathComponent().deletingLastPathComponent()
+        #expect(storage.isContainerActive(url))
+        saved.first?.lease?.release()
         storage.discard([url])
 
         let missing = ResolvedMediaSubtitle(label: "missing", format: .srt, url: base.appending(path: "missing"))
@@ -389,15 +391,17 @@ struct MediaResolutionTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: containers.path).isEmpty)
 
         let pending = ResolvedMediaSubtitle(label: "pending", format: .srt, url: base.appending(path: "pending"))
-        let task = Task { try await loader.materialize([("third", stream, pending)]) { _, _ in } }
+        let task = Task { try await loader.materialize([media, ("third", stream, pending)]) { _, _ in } }
         defer { task.cancel() }
         let deadline = ContinuousClock.now.advanced(by: .seconds(5))
         while !FileManager.default.fileExists(atPath: marker.path) {
             try #require(ContinuousClock.now < deadline)
             try await Task.sleep(for: .milliseconds(10))
         }
+        #expect(storage.activeContainers().count == 2)
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+        #expect(storage.activeContainers().isEmpty)
         #expect(try FileManager.default.contentsOfDirectory(atPath: containers.path).isEmpty)
     }
 }

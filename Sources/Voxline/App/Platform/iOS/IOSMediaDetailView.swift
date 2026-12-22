@@ -20,8 +20,7 @@ struct IOSMediaDetailView: View {
     @State private var importingPhotoVideo = false
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var photoLoadTask: Task<Void, Never>?
-    @State private var uncommittedPhotoURL: URL?
-    @State private var uncommittedPhotoLease: ManagedMediaLease?
+    @State private var uncommittedPhoto: MediaImportSource?
     private struct Association: Identifiable {
         let id = UUID()
         let url: URL
@@ -35,6 +34,11 @@ struct IOSMediaDetailView: View {
         self.library = library; self.taskID = taskID; self.mediaID = mediaID
         let item = library.task(taskID)?.items.first { $0.id == mediaID }
         _session = State(initialValue: ProofreadingSession(previewKind: item?.cues.contains(where: \.hasTranslation) == true ? .bilingual : .source))
+    }
+
+    private func discardUncommittedPhoto() {
+        if let source = uncommittedPhoto { ManagedMediaStore.shared.discard([source.url]) }
+        uncommittedPhoto = nil
     }
 
     private func commit(_ updated: TaskMediaItem, _ original: TaskMediaItem) throws {
@@ -100,34 +104,24 @@ struct IOSMediaDetailView: View {
                 selectedPhotoItem = nil
                 photoLoadTask?.cancel()
                 photoLoadTask = Task { @MainActor in
-                    let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: [picked])
-                    if Task.isCancelled { ManagedMediaStore.shared.discard(urls); return }
-                    if let url = urls.first, let current = self.item {
-                        uncommittedPhotoLease?.release()
-                        if let stale = uncommittedPhotoURL { ManagedMediaStore.shared.discard([stale]) }
-                        uncommittedPhotoURL = url
-                        uncommittedPhotoLease = ManagedMediaStore.shared.acquireLease(for: url)
-                        association = .init(url: url, item: current)
+                    let (sources, errors) = await IOSPhotoVideoLoader.importVideos(from: [picked])
+                    guard !Task.isCancelled, let current = self.item else {
+                        ManagedMediaStore.shared.discard(sources.map(\.url))
+                        return
+                    }
+                    if let source = sources.first {
+                        discardUncommittedPhoto()
+                        uncommittedPhoto = source
+                        association = .init(url: source.url, item: current)
                     } else if !errors.isEmpty {
                         session.errorMessage = errors.joined(separator: "\n")
                     }
                 }
             }
-            .sheet(item: $association, onDismiss: {
-                uncommittedPhotoLease?.release()
-                uncommittedPhotoLease = nil
-                if let stale = uncommittedPhotoURL {
-                    ManagedMediaStore.shared.discard([stale])
-                    uncommittedPhotoURL = nil
-                }
-            }) { candidate in
+            .sheet(item: $association, onDismiss: discardUncommittedPhoto) { candidate in
                 MediaRelinkSheet(item: candidate.item, initialURL: candidate.url) { updated, original, committedURL in
                     if updated != original { try commit(updated, original) }
-                    if committedURL == uncommittedPhotoURL {
-                        uncommittedPhotoLease?.release()
-                        uncommittedPhotoLease = nil
-                        uncommittedPhotoURL = nil
-                    }
+                    if committedURL == uncommittedPhoto?.url { uncommittedPhoto = nil }
                     library.storage.notifyMediaAssociated(taskID: taskID)
                     if MediaPlaybackController.SourceIdentity(item: updated) == MediaPlaybackController.SourceIdentity(item: original) {
                         localAssociationRevision += 1
@@ -150,12 +144,7 @@ struct IOSMediaDetailView: View {
             }
             .onDisappear {
                 sharing.cancel(); photoLoadTask?.cancel()
-                uncommittedPhotoLease?.release()
-                uncommittedPhotoLease = nil
-                if let stale = uncommittedPhotoURL {
-                    ManagedMediaStore.shared.discard([stale])
-                    uncommittedPhotoURL = nil
-                }
+                discardUncommittedPhoto()
             }
         } else {
             ContentUnavailableView(L("媒体不存在"), systemImage: "film")

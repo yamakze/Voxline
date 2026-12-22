@@ -479,14 +479,12 @@ public struct TaskConfigurationView: View {
         photoImportTask?.cancel()
         photoImportTask = Task { @MainActor in
             defer { photoImportTask = nil }
-            let (urls, errors) = await IOSPhotoVideoLoader.importVideos(from: items)
+            let (sources, errors) = await IOSPhotoVideoLoader.importVideos(from: items)
             if Task.isCancelled {
-                ManagedMediaStore.shared.discard(urls)
+                ManagedMediaStore.shared.discard(sources.map(\.url))
                 return
             }
-            if !urls.isEmpty {
-                session.importMedia(urls.map { MediaImportSource(url: $0, managed: true) })
-            }
+            if !sources.isEmpty { session.importMedia(sources) }
             if !errors.isEmpty { session.errorMessage = errors.joined(separator: "\n") }
         }
     }
