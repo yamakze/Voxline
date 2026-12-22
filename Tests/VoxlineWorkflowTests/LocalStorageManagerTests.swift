@@ -83,6 +83,14 @@ struct LocalStorageManagerTests {
         }
     }
 
+    @Test func cancelledInventoryDoesNotPublishAPartialScan() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let scan = Task { try await fixture.manager.scan() }
+        scan.cancel()
+        await #expect(throws: CancellationError.self) { try await scan.value }
+    }
+
     @Test func onlyScopedBookmarksAffectManagedCleanupAndCachesDependOnTasks() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
@@ -302,7 +310,7 @@ struct LocalStorageManagerTests {
         #expect(inv1.managedMediaBytes > 0)
     }
 
-    @Test func protectedQueuedTaskAndPendingRecoveryEvidenceAreNotCleaned() async throws {
+    @Test func activeTaskBlocksCleanupButDiagnosticCopiesAreIndependent() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }
 
@@ -320,7 +328,7 @@ struct LocalStorageManagerTests {
         #expect(blocked.removedCount == 0)
         #expect(FileManager.default.fileExists(atPath: file.path))
 
-        // Pending recovery evidence protects transcription cache while allowing nothing destructive.
+        // Recovery evidence is persisted in the checkpoint, independently of diagnostic files.
         fixture.library.protectedTaskID = nil
         var recoveryItem = TaskMediaItem(title: "Recoverable", kind: .audio, source: .localFile(fileName: "rec.m4a"))
         let recID = try MediaIdentity(fileName: "rec.m4a", byteCount: 512, fingerprint: String(repeating: "9", count: 64),
@@ -349,10 +357,17 @@ struct LocalStorageManagerTests {
         let inv2 = try await fixture.manager.scan()
         let recCacheID = ProcessingCacheEntry.ID(kind: .transcription, mediaID: recoveryItem.id)
         let recEntry = try #require(inv2.processingCaches.first { $0.id == recCacheID })
-        #expect(recEntry.protectionReason == .pendingRecoveryEvidence)
+        #expect(recEntry.isRemovable)
+        fixture.library.protectedTaskID = recTask.id
         let blockedCache = try await fixture.manager.clearProcessingCaches(selectedIDs: [recCacheID])
         #expect(blockedCache.removedCount == 0)
         #expect(FileManager.default.fileExists(atPath: recCacheFile.path))
+        fixture.library.protectedTaskID = nil
+        let cleared = try await fixture.manager.clearProcessingCaches(selectedIDs: [recCacheID])
+        #expect(cleared.removedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: recCacheFile.path))
+        let reopened = TaskLibrary(tasksDirectory: fixture.tasksDir)
+        #expect(reopened.task(for: recTask.id)?.items.first?.checkpoint == recTask.items[0].checkpoint)
     }
 
     @Test func mergesReferencesAcrossMultipleDocumentVersionsOfSameTaskIDAndDefaultInitSharesLeases() async throws {

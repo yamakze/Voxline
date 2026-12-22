@@ -22,7 +22,6 @@ public enum StorageProtectionReason: Equatable, Sendable {
     case queuedOrRunning
     case syncUploading
     case incompleteTranscription
-    case pendingRecoveryEvidence
     case incompleteScan
 }
 
@@ -100,13 +99,18 @@ public struct LocalStorageInventory: Sendable {
         managedMediaBytes + processingCacheBytes + modelBytes + taskDocumentsBytes
     }
 
-    public var unusedManagedMedia: [ManagedMediaStorageEntry] { managedMedia.filter(\.isUnused) }
-    public var unusedCaches: [ProcessingCacheEntry] { processingCaches.filter(\.isUnused) }
+    public let unusedManagedMedia: [ManagedMediaStorageEntry]
+    public let unusedCaches: [ProcessingCacheEntry]
+    public let unusedBytes: Int64
 
-    public var unusedBytes: Int64 {
-        unusedManagedMedia.reduce(0) { $0 + $1.byteCount }
-            + unusedCaches.reduce(0) { $0 + $1.byteCount }
-            + orphanedAssociations.reduce(0) { $0 + $1.byteCount }
+    public func relatedCaches(removing containers: Set<URL>) -> [ProcessingCacheEntry] {
+        var affected = Set<UUID>(), retained = Set<UUID>()
+        for entry in managedMedia {
+            if containers.contains(entry.id) { affected.formUnion(entry.referencedMediaIDs) }
+            else { retained.formUnion(entry.referencedMediaIDs) }
+        }
+        affected.subtract(retained)
+        return processingCaches.filter { $0.isRemovable && affected.contains($0.mediaID) }
     }
 
     public var hasUnusedItems: Bool {
@@ -115,11 +119,11 @@ public struct LocalStorageInventory: Sendable {
 }
 
 public struct StorageCleanupOutcome: Sendable, Equatable {
-    public let removedCount: Int
-    public let reclaimedBytes: Int64
-    public let skippedReasons: [String]
-    public let fileFailures: [String]
-    public let associationFailures: [String]
+    public fileprivate(set) var removedCount = 0
+    public fileprivate(set) var reclaimedBytes: Int64 = 0
+    public fileprivate(set) var skippedReasons: [String] = []
+    public fileprivate(set) var fileFailures: [String] = []
+    public fileprivate(set) var associationFailures: [String] = []
 
     public var failures: [String] { fileFailures + associationFailures }
     public var hasFailures: Bool { !fileFailures.isEmpty || !associationFailures.isEmpty }
@@ -189,13 +193,19 @@ public final class LocalStorageManager {
     }
 
     public func scan() async throws -> LocalStorageInventory {
+        try await inventory(for: nil)
+    }
+
+    private func inventory(for selection: Selection?) async throws -> LocalStorageInventory {
         let snapshot = captureRuntimeSnapshot()
         let appSupport = applicationSupport
         let cachesDir = caches
         let managed = managedMedia
-        return try await Task.detached(priority: .utility) {
-            try Self.buildInventory(snapshot: snapshot, applicationSupport: appSupport, caches: cachesDir, managedMedia: managed)
-        }.value
+        let worker = Task.detached(priority: .utility) {
+            try Self.buildInventory(snapshot: snapshot, applicationSupport: appSupport, caches: cachesDir,
+                                    managedMedia: managed, selection: selection)
+        }
+        return try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
     }
 
     private func currentCacheProtection(for entry: ProcessingCacheEntry) -> StorageProtectionReason? {
@@ -243,208 +253,102 @@ public final class LocalStorageManager {
         return (outcome.removed, nil, outcome.failure)
     }
 
-    // MARK: - Action 1: Clear Processing Caches
+    // A cleanup scan rechecks references across the library but measures only its targets.
+    private struct Selection: Sendable {
+        var media: [URL: Set<UUID>] = [:]
+        var caches: Set<ProcessingCacheEntry.ID> = []
+        var associations: Set<URL> = []
+        var includeRelatedCaches = false
+        var unusedOnly = false
+    }
 
     public func clearProcessingCaches(selectedIDs: Set<ProcessingCacheEntry.ID>) async throws -> StorageCleanupOutcome {
-        guard !selectedIDs.isEmpty else {
-            return StorageCleanupOutcome(removedCount: 0, reclaimedBytes: 0, skippedReasons: [], fileFailures: [], associationFailures: [])
-        }
-        let fresh = try await scan()
-        let byID = Dictionary(uniqueKeysWithValues: fresh.processingCaches.map { ($0.id, $0) })
-
-        var removed = 0
-        var reclaimed: Int64 = 0
-        var skips: [String] = []
-        var failures: [String] = []
-
-        for id in selectedIDs {
-            guard let entry = byID[id] else { continue }
-            let outcome = await deleteCacheEntry(entry)
-            if outcome.removed {
-                removed += 1
-                reclaimed += entry.byteCount
-            }
-            if let skip = outcome.skippedReason { skips.append(skip) }
-            if let error = outcome.failure { failures.append(error) }
-        }
-        return StorageCleanupOutcome(removedCount: removed, reclaimedBytes: reclaimed,
-                                     skippedReasons: skips, fileFailures: failures, associationFailures: [])
+        try await clean(.init(caches: selectedIDs))
     }
 
-    // MARK: - Action 2: Remove Selected Managed Media
-
-    /// `expectedTaskIDsByContainer` records the set of affected tasks confirmed by the user.
-    /// If new task references appeared since the inventory was scanned, the container is skipped safely.
     public func removeManagedMedia(expectedTaskIDsByContainer: [URL: Set<UUID>],
                                    alsoClearCaches: Bool = false) async throws -> StorageCleanupOutcome {
-        guard !expectedTaskIDsByContainer.isEmpty else {
-            return StorageCleanupOutcome(removedCount: 0, reclaimedBytes: 0, skippedReasons: [], fileFailures: [], associationFailures: [])
-        }
-        let fresh = try await scan()
-        let byContainer = Dictionary(uniqueKeysWithValues: fresh.managedMedia.map { ($0.containerURL.standardizedFileURL, $0) })
-        let cacheByMediaID = Dictionary(grouping: fresh.processingCaches, by: \.mediaID)
-        let appSupport = applicationSupport
-        let managed = managedMedia
-
-        var removed = 0
-        var reclaimed: Int64 = 0
-        var skips: [String] = []
-        var fileFailures: [String] = []
-        var assocFailures: [String] = []
-        var removedContainers = Set<URL>()
-        var removedMediaIDs = Set<UUID>()
-
-        for (rawContainer, confirmedTaskIDs) in expectedTaskIDsByContainer {
-            let key = rawContainer.standardizedFileURL
-            guard let entry = byContainer[key] else { continue }
-            if let reason = currentManagedMediaProtection(for: entry) {
-                skips.append(Self.skipMessage(name: entry.fileName, reason: reason))
-                continue
-            }
-            let currentTaskIDs = entry.referencedTaskIDs
-            if !currentTaskIDs.isSubset(of: confirmedTaskIDs) {
-                skips.append(String(localized: "“\(entry.fileName)”新增了任务引用，已跳过，请重新扫描后确认。", bundle: voxlineLocalizationBundle))
-                continue
-            }
-            let removal = await Task.detached(priority: .utility) {
-                LocalMediaStore.removeManagedContainer(
-                    entry.containerURL,
-                    associationRecords: entry.associationRecordURLs,
-                    applicationSupport: appSupport,
-                    managedMedia: managed
-                )
-            }.value
-            if removal.removedContainer {
-                removed += 1
-                reclaimed += entry.byteCount
-                removedContainers.insert(key)
-                removedMediaIDs.formUnion(entry.referencedMediaIDs)
-            }
-            if let fileFailure = removal.fileFailure { fileFailures.append(fileFailure) }
-            assocFailures.append(contentsOf: removal.associationFailures)
-        }
-
-        if alsoClearCaches, !removedMediaIDs.isEmpty {
-            let stillManagedMediaIDs = Set(
-                fresh.managedMedia
-                    .filter { !removedContainers.contains($0.containerURL.standardizedFileURL) }
-                    .flatMap(\.referencedMediaIDs)
-            )
-            for mediaID in removedMediaIDs where !stillManagedMediaIDs.contains(mediaID) {
-                for cache in cacheByMediaID[mediaID] ?? [] {
-                    let outcome = await deleteCacheEntry(cache)
-                    if outcome.removed {
-                        removed += 1
-                        reclaimed += cache.byteCount
-                    }
-                    if let skip = outcome.skippedReason { skips.append(skip) }
-                    if let error = outcome.failure { fileFailures.append(error) }
-                }
-            }
-        }
-
-        if !removedMediaIDs.isEmpty {
-            NotificationCenter.default.post(
-                name: .localMediaAssociationsDidChange,
-                object: nil,
-                userInfo: ["removedMediaIDs": removedMediaIDs]
-            )
-        }
-        return StorageCleanupOutcome(
-            removedCount: removed, reclaimedBytes: reclaimed,
-            skippedReasons: skips, fileFailures: fileFailures, associationFailures: assocFailures
-        )
+        try await clean(.init(media: expectedTaskIDsByContainer, includeRelatedCaches: alsoClearCaches))
     }
 
-    // MARK: - Action 3: Clean Unused Files
-
-    public func cleanUnusedFiles(managedContainers: Set<URL>,
-                                 caches selectedCaches: Set<ProcessingCacheEntry.ID>,
+    public func cleanUnusedFiles(managedContainers: Set<URL>, caches: Set<ProcessingCacheEntry.ID>,
                                  associations: Set<URL>) async throws -> StorageCleanupOutcome {
-        guard !managedContainers.isEmpty || !selectedCaches.isEmpty || !associations.isEmpty else {
-            return StorageCleanupOutcome(removedCount: 0, reclaimedBytes: 0, skippedReasons: [], fileFailures: [], associationFailures: [])
-        }
-        let fresh = try await scan()
-        guard fresh.isReferenceGraphComplete else {
-            return StorageCleanupOutcome(
-                removedCount: 0, reclaimedBytes: 0,
-                skippedReasons: [String(localized: "任务或媒体关联扫描不完整，已取消未使用文件清理。", bundle: voxlineLocalizationBundle)],
-                fileFailures: [], associationFailures: []
-            )
-        }
-        let unusedMediaByURL = Dictionary(uniqueKeysWithValues: fresh.unusedManagedMedia.map { ($0.containerURL.standardizedFileURL, $0) })
-        let unusedCacheByID = Dictionary(uniqueKeysWithValues: fresh.unusedCaches.map { ($0.id, $0) })
-        let unusedAssocByURL = Dictionary(uniqueKeysWithValues: fresh.orphanedAssociations.map { ($0.recordURL.standardizedFileURL, $0) })
-        let appSupport = applicationSupport
-        let managed = managedMedia
+        let media = Dictionary(uniqueKeysWithValues: managedContainers.map { ($0, Set<UUID>()) })
+        return try await clean(.init(media: media, caches: caches, associations: associations, unusedOnly: true))
+    }
 
-        var removed = 0
-        var reclaimed: Int64 = 0
-        var skips: [String] = []
-        var fileFailures: [String] = []
-        var assocFailures: [String] = []
-        var alreadyDeletedAssociations = Set<URL>()
+    private func clean(_ selection: Selection) async throws -> StorageCleanupOutcome {
+        var result = StorageCleanupOutcome()
+        guard !selection.media.isEmpty || !selection.caches.isEmpty || !selection.associations.isEmpty else { return result }
+        let fresh = try await inventory(for: selection)
+        try Task.checkCancellation()
+        if selection.unusedOnly && !fresh.isReferenceGraphComplete {
+            result.skippedReasons.append(String(localized: "任务或媒体关联扫描不完整，已取消未使用文件清理。", bundle: voxlineLocalizationBundle))
+            return result
+        }
 
-        for raw in managedContainers {
-            let key = raw.standardizedFileURL
-            guard let entry = unusedMediaByURL[key] else {
-                skips.append(String(localized: "“\(raw.lastPathComponent)”状态已变化，已跳过。", bundle: voxlineLocalizationBundle))
+        let byContainer = Dictionary(uniqueKeysWithValues: fresh.managedMedia.map { ($0.id, $0) })
+        var removedContainers = Set<URL>(), removedMediaIDs = Set<UUID>()
+        for (url, confirmed) in selection.media {
+            guard let entry = byContainer[url.standardizedFileURL], !selection.unusedOnly || entry.isUnused else {
+                result.skippedReasons.append(String(localized: "“\(url.lastPathComponent)”状态已变化，已跳过。", bundle: voxlineLocalizationBundle))
                 continue
             }
             if let reason = currentManagedMediaProtection(for: entry) {
-                skips.append(Self.skipMessage(name: entry.fileName, reason: reason))
+                result.skippedReasons.append(Self.skipMessage(name: entry.fileName, reason: reason))
                 continue
             }
-            let removal = await Task.detached(priority: .utility) {
-                LocalMediaStore.removeManagedContainer(
-                    entry.containerURL,
-                    associationRecords: entry.associationRecordURLs,
-                    applicationSupport: appSupport,
-                    managedMedia: managed
-                )
+            guard entry.referencedTaskIDs.isSubset(of: confirmed) else {
+                result.skippedReasons.append(String(localized: "“\(entry.fileName)”新增了任务引用，已跳过，请重新扫描后确认。", bundle: voxlineLocalizationBundle))
+                continue
+            }
+            let removal = await Task.detached(priority: .utility) { [applicationSupport, managedMedia] in
+                LocalMediaStore.removeManagedContainer(entry.containerURL, associationRecords: entry.associationRecordURLs,
+                                                       applicationSupport: applicationSupport, managedMedia: managedMedia)
             }.value
             if removal.removedContainer {
-                removed += 1
-                reclaimed += entry.byteCount
-                for url in entry.associationRecordURLs { alreadyDeletedAssociations.insert(url.standardizedFileURL) }
+                result.removedCount += 1
+                result.reclaimedBytes += entry.byteCount
+                removedContainers.insert(entry.id)
+                removedMediaIDs.formUnion(entry.referencedMediaIDs)
             }
-            if let failure = removal.fileFailure { fileFailures.append(failure) }
-            assocFailures.append(contentsOf: removal.associationFailures)
+            if let failure = removal.fileFailure { result.fileFailures.append(failure) }
+            result.associationFailures.append(contentsOf: removal.associationFailures)
+        }
+        if !removedMediaIDs.isEmpty {
+            NotificationCenter.default.post(name: .localMediaAssociationsDidChange, object: nil,
+                                            userInfo: ["removedMediaIDs": removedMediaIDs])
         }
 
-        for cacheID in selectedCaches {
-            guard let entry = unusedCacheByID[cacheID] else {
-                skips.append(String(localized: "缓存项状态已变化，已跳过。", bundle: voxlineLocalizationBundle))
+        var cacheIDs = selection.caches
+        if selection.includeRelatedCaches {
+            cacheIDs.formUnion(fresh.relatedCaches(removing: removedContainers).map(\.id))
+        }
+        for entry in fresh.processingCaches where cacheIDs.contains(entry.id) {
+            guard !selection.unusedOnly || entry.isUnused else {
+                result.skippedReasons.append(String(localized: "缓存项状态已变化，已跳过。", bundle: voxlineLocalizationBundle))
                 continue
             }
             let outcome = await deleteCacheEntry(entry)
             if outcome.removed {
-                removed += 1
-                reclaimed += entry.byteCount
+                result.removedCount += 1
+                result.reclaimedBytes += entry.byteCount
             }
-            if let skip = outcome.skippedReason { skips.append(skip) }
-            if let failure = outcome.failure { fileFailures.append(failure) }
+            if let skip = outcome.skippedReason { result.skippedReasons.append(skip) }
+            if let failure = outcome.failure { result.fileFailures.append(failure) }
         }
 
-        let remainingAssoc = associations.compactMap { raw -> OrphanedAssociationEntry? in
-            let key = raw.standardizedFileURL
-            guard !alreadyDeletedAssociations.contains(key) else { return nil }
-            return unusedAssocByURL[key]
-        }
-        if !remainingAssoc.isEmpty {
-            let assocResult = await Task.detached(priority: .utility) {
-                LocalMediaStore.removeOrphanedAssociations(remainingAssoc.map(\.recordURL), applicationSupport: appSupport)
+        // Orphaned records exclude bookmarks removed with their managed containers.
+        let records = fresh.orphanedAssociations.filter { selection.associations.contains($0.id) }
+        if !records.isEmpty {
+            let outcome = await Task.detached(priority: .utility) { [applicationSupport] in
+                LocalMediaStore.removeOrphanedAssociations(records.map(\.recordURL), applicationSupport: applicationSupport)
             }.value
-            removed += assocResult.removed
-            let failedNames = Set(assocResult.failures.compactMap { $0.split(separator: "：").first.map(String.init) })
-            for item in remainingAssoc where !failedNames.contains(item.recordURL.lastPathComponent) {
-                reclaimed += item.byteCount
-            }
-            assocFailures.append(contentsOf: assocResult.failures)
+            result.removedCount += outcome.removed.count
+            for item in records where outcome.removed.contains(item.id) { result.reclaimedBytes += item.byteCount }
+            result.associationFailures.append(contentsOf: outcome.failures)
         }
-
-        return StorageCleanupOutcome(removedCount: removed, reclaimedBytes: reclaimed,
-                                     skippedReasons: skips, fileFailures: fileFailures, associationFailures: assocFailures)
+        return result
     }
 
     // MARK: - Read-Only Inventory Builder
@@ -452,7 +356,7 @@ public final class LocalStorageManager {
     nonisolated private static func buildInventory(snapshot: RuntimeSnapshot,
                                                    applicationSupport: URL,
                                                    caches: URL,
-                                                   managedMedia: ManagedMediaStore) throws -> LocalStorageInventory {
+                                                   managedMedia: ManagedMediaStore, selection: Selection?) throws -> LocalStorageInventory {
         try Task.checkCancellation()
         var warnings: [String] = []
 
@@ -471,7 +375,8 @@ public final class LocalStorageManager {
             hasUndownloadedCloudTask = hasUndownloadedCloudTask || scan.hasUndownloadedCloudTask
             warnings.append(contentsOf: scan.warnings)
             allTasks.append(contentsOf: scan.tasks)
-        } catch {
+        } catch is CancellationError { throw CancellationError() }
+        catch {
             warnings.append(error.localizedDescription)
         }
         for warning in snapshot.entryUnreadableWarnings where !warnings.contains(warning) {
@@ -489,7 +394,7 @@ public final class LocalStorageManager {
 
         // 2. Device-local association records (never triggers cloud fallback).
         let taskScanComplete = !hasUndownloadedCloudTask && warnings.isEmpty
-        let associationSnapshot = LocalMediaStore.inspectAssociations(applicationSupport: applicationSupport, managedMedia: managedMedia)
+        let associationSnapshot = try LocalMediaStore.inspectAssociations(applicationSupport: applicationSupport, managedMedia: managedMedia)
         warnings.append(contentsOf: associationSnapshot.warnings)
         let isReferenceGraphComplete = taskScanComplete && associationSnapshot.warnings.isEmpty
 
@@ -528,7 +433,8 @@ public final class LocalStorageManager {
             guard values?.isSymbolicLink != true, values?.isDirectory == true,
                   UUID(uuidString: dir.lastPathComponent) != nil else { continue }
             let key = dir.standardizedFileURL
-            let measurement = measureDirectory(dir, globalSeenIDs: &seenManagedFileIDs)
+            let measure = selection.map { $0.media[key] != nil } ?? true
+            let measurement = measure ? try measureDirectory(dir, globalSeenIDs: &seenManagedFileIDs) : DirectoryMeasurement()
             if let error = measurement.warning {
                 categoryScanFailed = true
                 warnings.append(error)
@@ -603,6 +509,8 @@ public final class LocalStorageManager {
         var totalCacheBytes: Int64 = 0
         var seenCacheFileIDs = Set<AnyHashable>()
 
+        let relatedIDs = selection?.includeRelatedCaches == true
+            ? Set(managedEntries.filter { selection?.media[$0.id] != nil }.flatMap(\.referencedMediaIDs)) : []
         let cacheSpecs: [(ProcessingCacheKind, URL)] = [
             (.audioExtraction, caches.appendingPathComponent(AudioExtractor.directoryPath, isDirectory: true)),
             (.transcription, caches.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath, isDirectory: true))
@@ -629,7 +537,9 @@ public final class LocalStorageManager {
                 let values = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey])
                 guard values?.isSymbolicLink != true, values?.isDirectory == true,
                       let mediaID = UUID(uuidString: dir.lastPathComponent) else { continue }
-                let measurement = measureDirectory(dir, globalSeenIDs: &seenCacheFileIDs)
+                let cacheID = ProcessingCacheEntry.ID(kind: kind, mediaID: mediaID)
+                if let selection, !selection.caches.contains(cacheID), !relatedIDs.contains(mediaID) { continue }
+                let measurement = try measureDirectory(dir, globalSeenIDs: &seenCacheFileIDs)
                 if let error = measurement.warning {
                     categoryScanFailed = true
                     warnings.append(error)
@@ -646,21 +556,9 @@ public final class LocalStorageManager {
                 }
                 let isQueuedOrRunning = snapshot.scheduledMediaIDs.contains(mediaID)
                     || pairs.contains { snapshot.taskContext.protectedTaskID == $0.task.id }
-                let hasPendingRecovery = kind == .transcription && pairs.contains { pair in
-                    guard let checkpoint = pair.item.checkpoint, !checkpoint.transcriptionSettled else { return false }
-                    return checkpoint.chunks.contains { chunk in
-                        switch chunk.state {
-                        case .failed(_, .some), .cancelled(.some), .skipped(_, .some): true
-                        default: false
-                        }
-                    }
-                }
-
                 let protection: StorageProtectionReason?
                 if isQueuedOrRunning {
                     protection = .queuedOrRunning
-                } else if hasPendingRecovery {
-                    protection = .pendingRecoveryEvidence
                 } else if refs.isEmpty && !taskScanComplete {
                     protection = .incompleteScan
                 } else {
@@ -669,7 +567,7 @@ public final class LocalStorageManager {
 
                 let isUnused = isReferenceGraphComplete && refs.isEmpty && protection == nil
                 cacheEntries.append(ProcessingCacheEntry(
-                    id: .init(kind: kind, mediaID: mediaID),
+                    id: cacheID,
                     directoryURL: dir.standardizedFileURL,
                     byteCount: measurement.directoryBytes,
                     modifiedAt: values?.contentModificationDate,
@@ -683,11 +581,14 @@ public final class LocalStorageManager {
 
         // 5. Orphaned / stale associations (only when reference graph is complete).
         var orphanedAssociations: [OrphanedAssociationEntry] = []
-        if isReferenceGraphComplete {
+        let unusedMedia = managedEntries.filter(\.isUnused)
+        let unusedCaches = cacheEntries.filter(\.isUnused)
+        if isReferenceGraphComplete && selection?.associations.isEmpty != true {
             let unusedManagedAssociationURLs = Set(
-                managedEntries.filter(\.isUnused).flatMap(\.associationRecordURLs).map(\.standardizedFileURL)
+                unusedMedia.flatMap(\.associationRecordURLs).map(\.standardizedFileURL)
             )
             for record in associationSnapshot.records {
+                if let selection, !selection.associations.contains(record.recordURL) { continue }
                 guard !unusedManagedAssociationURLs.contains(record.recordURL.standardizedFileURL) else { continue }
                 if let container = record.managedContainer, snapshot.activeLeases.contains(container.standardizedFileURL) {
                     continue
@@ -709,23 +610,21 @@ public final class LocalStorageManager {
         }
 
         // 6. Read-only category totals: Whisper models & local task documents.
-        var modelSeenIDs = Set<AnyHashable>()
-        let modelsRoot = applicationSupport.appendingPathComponent("Voxline/Models", isDirectory: true)
-        let modelsMeasurement = measureDirectory(modelsRoot, globalSeenIDs: &modelSeenIDs, ignoreMissingRoot: true)
-        if let error = modelsMeasurement.warning {
-            categoryScanFailed = true
-            warnings.append(error)
+        var modelBytes: Int64 = 0, taskBytes: Int64 = 0
+        if selection == nil {
+            var seen = Set<AnyHashable>()
+            let models = try measureDirectory(applicationSupport.appendingPathComponent("Voxline/Models"), globalSeenIDs: &seen)
+            let tasks = try measureDirectory(snapshot.taskContext.tasksDirectory, globalSeenIDs: &seen)
+            modelBytes = models.uniqueAddedBytes
+            taskBytes = tasks.uniqueAddedBytes
+            for error in [models.warning, tasks.warning].compactMap({ $0 }) {
+                warnings.append(error)
+                categoryScanFailed = true
+            }
         }
-
-        var taskSeenIDs = Set<AnyHashable>()
-        let tasksMeasurement = measureDirectory(snapshot.taskContext.tasksDirectory, globalSeenIDs: &taskSeenIDs, ignoreMissingRoot: true)
-        if let error = tasksMeasurement.warning {
-            categoryScanFailed = true
-            warnings.append(error)
-        }
-
-        let availableDiskBytes = availableCapacity(for: applicationSupport)
-        let isTotalComplete = isReferenceGraphComplete && !categoryScanFailed
+        let unusedBytes = unusedMedia.reduce(Int64(0)) { $0 + $1.byteCount }
+            + unusedCaches.reduce(Int64(0)) { $0 + $1.byteCount }
+            + orphanedAssociations.reduce(Int64(0)) { $0 + $1.byteCount }
 
         return LocalStorageInventory(
             managedMedia: managedEntries,
@@ -733,13 +632,14 @@ public final class LocalStorageManager {
             orphanedAssociations: orphanedAssociations,
             managedMediaBytes: totalManagedBytes,
             processingCacheBytes: totalCacheBytes,
-            modelBytes: modelsMeasurement.uniqueAddedBytes,
-            taskDocumentsBytes: tasksMeasurement.uniqueAddedBytes,
-            availableDiskBytes: availableDiskBytes,
+            modelBytes: modelBytes,
+            taskDocumentsBytes: taskBytes,
+            availableDiskBytes: selection == nil ? availableCapacity(for: applicationSupport) : nil,
             hasUndownloadedCloudTask: hasUndownloadedCloudTask,
             warnings: warnings,
             isReferenceGraphComplete: isReferenceGraphComplete,
-            isTotalComplete: isTotalComplete
+            isTotalComplete: selection == nil && isReferenceGraphComplete && !categoryScanFailed,
+            unusedManagedMedia: unusedMedia, unusedCaches: unusedCaches, unusedBytes: unusedBytes
         )
     }
 
@@ -753,15 +653,10 @@ public final class LocalStorageManager {
     }
 
     nonisolated private static func measureDirectory(_ root: URL,
-                                                     globalSeenIDs: inout Set<AnyHashable>,
-                                                     ignoreMissingRoot: Bool = false) -> DirectoryMeasurement {
+                                                     globalSeenIDs: inout Set<AnyHashable>) throws -> DirectoryMeasurement {
         var result = DirectoryMeasurement()
-        let rootValues = try? root.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey])
-        if rootValues?.isSymbolicLink == true { return result }
-        guard FileManager.default.fileExists(atPath: root.path) else {
-            if !ignoreMissingRoot { return result }
-            return result
-        }
+        guard FileManager.default.fileExists(atPath: root.path) else { return result }
+        if try root.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == true { return result }
         let keys: [URLResourceKey] = [
             .isRegularFileKey, .isSymbolicLinkKey, .isDirectoryKey,
             .totalFileAllocatedSizeKey, .fileAllocatedSizeKey, .fileSizeKey, .fileResourceIdentifierKey
@@ -781,8 +676,15 @@ public final class LocalStorageManager {
             return result
         }
 
+        let resourceKeys = Set(keys)
         for case let item as URL in enumerator {
-            guard let values = try? item.resourceValues(forKeys: Set(keys)) else { continue }
+            try Task.checkCancellation()
+            let values: URLResourceValues
+            do { values = try item.resourceValues(forKeys: resourceKeys) }
+            catch {
+                enumerationWarning = error.localizedDescription
+                continue
+            }
             if values.isSymbolicLink == true {
                 if values.isDirectory == true { enumerator.skipDescendants() }
                 continue
@@ -841,7 +743,6 @@ public final class LocalStorageManager {
         case .queuedOrRunning: String(localized: "“\(name)”所属任务正在队列中处理，已跳过。", bundle: voxlineLocalizationBundle)
         case .syncUploading: String(localized: "“\(name)”正在上传至 iCloud，已跳过。", bundle: voxlineLocalizationBundle)
         case .incompleteTranscription: String(localized: "“\(name)”仍有未完成转写的任务依赖原件，已跳过。", bundle: voxlineLocalizationBundle)
-        case .pendingRecoveryEvidence: String(localized: "“\(name)”包含待恢复转写证据，已跳过。", bundle: voxlineLocalizationBundle)
         case .incompleteScan: String(localized: "任务或媒体关联扫描不完整，已跳过“\(name)”。", bundle: voxlineLocalizationBundle)
         }
     }

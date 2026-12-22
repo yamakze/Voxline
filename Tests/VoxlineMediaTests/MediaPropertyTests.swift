@@ -130,7 +130,7 @@ struct MediaPropertyTests {
         try await store.save(mediaID: sharedMediaID, identity: idA, url: fileA)
         try await store.save(mediaID: sharedMediaID, identity: idB, url: fileB)
 
-        let snapshot = LocalMediaStore.inspectAssociations(applicationSupport: support, managedMedia: managed)
+        let snapshot = try LocalMediaStore.inspectAssociations(applicationSupport: support, managedMedia: managed)
         #expect(snapshot.warnings.isEmpty)
         #expect(snapshot.records.count == 2)
         let recordA = try #require(snapshot.records.first { $0.managedContainer?.standardizedFileURL == containerA.standardizedFileURL })

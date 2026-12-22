@@ -39,7 +39,6 @@
 
 "版本无法读取：%@" = "Unable to read version: %@";
 "“%@”仍有未完成转写的任务依赖原件，已跳过。" = "Skipped “%1$@” because an incomplete transcription still requires the original media.";
-"“%@”包含待恢复转写证据，已跳过。" = "Skipped “%1$@” because it holds pending transcription recovery evidence.";
 "“%@”所属任务正在队列中处理，已跳过。" = "Skipped “%1$@” because its task is queued or running.";
 "“%@”新增了任务引用，已跳过，请重新扫描后确认。" = "Skipped “%1$@” because new task references appeared. Rescan and confirm again.";
 "“%@”正在上传至 iCloud，已跳过。" = "Skipped “%1$@” because it is uploading to iCloud.";

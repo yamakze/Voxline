@@ -715,7 +715,6 @@ public struct StorageManagementView: View {
         case .queuedOrRunning: L("任务正在队列中运行或排队")
         case .syncUploading: L("正在同步上传至 iCloud")
         case .incompleteTranscription: L("任务转写尚未完成，仍依赖此原件")
-        case .pendingRecoveryEvidence: L("保留待恢复的转写证据")
         case .incompleteScan: L("任务或媒体关联扫描不完整")
         }
     }

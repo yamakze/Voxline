@@ -353,6 +353,7 @@ public final class TaskLibrary {
         var warnings: [String] = []
         var undownloaded = false
         for otherURL in knownURLs + localFiles + sharedFiles {
+            try Task.checkCancellation()
             let logical = UbiquitousPath.logicalURL(for: otherURL)
             guard checked.insert(logical.resolvingSymlinksInPath().standardizedFileURL).inserted else { continue }
             if case .placeholder = UbiquitousPath.presence(of: logical) {

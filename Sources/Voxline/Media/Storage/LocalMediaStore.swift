@@ -276,7 +276,7 @@ public actor LocalMediaStore {
 
     /// Read-only inspection of device-local association records. Never touches cloud original fallback.
     public static func inspectAssociations(applicationSupport: URL,
-                                           managedMedia: ManagedMediaStore? = nil) -> LocalAssociationSnapshot {
+                                           managedMedia: ManagedMediaStore? = nil) throws -> LocalAssociationSnapshot {
         let directory = applicationSupport.appending(path: directoryPath, directoryHint: .isDirectory)
         let store = managedMedia ?? ManagedMediaStore(applicationSupport: applicationSupport)
         var records: [LocalAssociationRecord] = []
@@ -290,6 +290,7 @@ public actor LocalMediaStore {
             return LocalAssociationSnapshot(records: [], warnings: ["\(directory.path)：\(error.localizedDescription)"])
         }
         for file in files where scopedMediaID(of: file) != nil {
+            try Task.checkCancellation()
             do {
                 let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: Data(contentsOf: file))
                 try record.identity.validate()
@@ -373,15 +374,15 @@ public actor LocalMediaStore {
         let outcome = removeOrphanedAssociations(associationRecords, applicationSupport: applicationSupport)
         return ManagedContainerRemovalResult(
             removedContainer: true,
-            removedAssociationCount: outcome.removed,
+            removedAssociationCount: outcome.removed.count,
             fileFailure: nil,
             associationFailures: outcome.failures
         )
     }
 
-    public static func removeOrphanedAssociations(_ recordURLs: [URL], applicationSupport: URL) -> (removed: Int, failures: [String]) {
+    public static func removeOrphanedAssociations(_ recordURLs: [URL], applicationSupport: URL) -> (removed: Set<URL>, failures: [String]) {
         let basePath = applicationSupport.appending(path: directoryPath, directoryHint: .isDirectory).standardizedFileURL.path
-        var removed = 0
+        var removed = Set<URL>()
         var failures: [String] = []
         for url in recordURLs {
             let standardized = url.standardizedFileURL
@@ -392,7 +393,7 @@ public actor LocalMediaStore {
             }
             do {
                 try FileManager.default.removeItem(at: standardized)
-                removed += 1
+                removed.insert(standardized)
             } catch let error as CocoaError where error.code == .fileNoSuchFile {
                 continue
             } catch {

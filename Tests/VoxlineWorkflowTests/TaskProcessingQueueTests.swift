@@ -328,6 +328,16 @@ struct TaskProcessingQueueTests {
                 reason: evidence.failureReason!, evidence: evidence)
         }
         try library.save(task)
+        let cacheID = ProcessingCacheEntry.ID(kind: .transcription, mediaID: task.items[0].id)
+        let diagnostics = directory.appendingPathComponent("\(TranscriptionEvidenceCodec.directoryPath)/\(cacheID.mediaID)")
+        try FileManager.default.createDirectory(at: diagnostics, withIntermediateDirectories: true)
+        for chunk in try #require(task.items[0].checkpoint).chunks {
+            guard case .failed(_, let evidence?) = chunk.state else { throw CheckpointError.invalidRecord }
+            try TranscriptionEvidenceCodec.encode(evidence).write(to: diagnostics.appendingPathComponent("\(chunk.id).json"))
+        }
+        let storage = LocalStorageManager(library: library, applicationSupport: directory, caches: directory)
+        let outcome = try await storage.clearProcessingCaches(selectedIDs: [cacheID])
+        try #require(outcome.removedCount == 1 && !FileManager.default.fileExists(atPath: diagnostics.path))
         let reopened = TaskLibrary(tasksDirectory: directory)
         let pipeline = ControlledPipeline()
         let queue = TaskProcessingQueue(library: reopened, pipeline: pipeline, translationPipeline: TranslationNotExpected())
