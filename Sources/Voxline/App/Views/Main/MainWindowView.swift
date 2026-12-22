@@ -2,6 +2,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import VoxlineCore
+import VoxlineMedia
 import VoxlineTranslation
 import VoxlineWorkflow
 
@@ -9,6 +10,7 @@ public struct MainWindowView: View {
     @State private var library = TaskLibrary.shared
     @State private var translationStore = TranslationServiceStore.shared
     @State private var cloudStore = CloudTranscriptionServiceStore.shared
+    @State private var resolverStore = MediaResolverStore.shared
     @State private var selectedTab: NavigationItem = .allTasks
     @State private var selectedMediaID: UUID?
     @State private var configurationTask: ProcessingTask?
@@ -59,6 +61,7 @@ public struct MainWindowView: View {
             }
         }
         .errorAlert(L("任务操作失败"), message: $errorMessage)
+        .task { await resolverStore.load() }
         .onDisappear {
             for url in openedScopedURLs { url.stopAccessingSecurityScopedResource() }
             openedScopedURLs.removeAll()
@@ -73,7 +76,7 @@ public struct MainWindowView: View {
             Section(L("服务")) {
                 sidebarLink(.translationServices, title: L("翻译服务"), icon: "character.book.closed", count: translationStore.services.count)
                 sidebarLink(.cloudTranscriptionServices, title: L("云端转写"), icon: "waveform.badge.mic", count: cloudStore.services.count)
-                sidebarLink(.mediaResolvers, title: L("媒体解析器"), icon: "puzzlepiece.extension")
+                sidebarLink(.mediaResolvers, title: L("媒体解析器"), icon: "puzzlepiece.extension", count: resolverStore.resolvers.count)
             }
         }
         .listStyle(.sidebar)
@@ -91,7 +94,7 @@ public struct MainWindowView: View {
         }
     }
 
-    private func sidebarLink(_ item: NavigationItem, title: String, icon: String, count: Int = 0) -> some View {
+    private func sidebarLink(_ item: NavigationItem, title: String, icon: String, count: Int) -> some View {
         NavigationLink(value: item) {
             HStack {
                 Label(title, systemImage: icon)
