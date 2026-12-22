@@ -12,7 +12,7 @@ public struct StorageManagementView: View {
     @State private var isCleaning = false
     @State private var scanError: String?
     @State private var lastOutcome: StorageCleanupOutcome?
-    @State private var scanTask: Task<Void, Never>?
+    @State private var scanID = UUID()
 
     @State private var mediaSearch = ""
     @State private var sortBySize = true
@@ -74,9 +74,19 @@ public struct StorageManagementView: View {
                         warningsCard(inventory.warnings)
                     }
 
-                    managedMediaSection(inventory)
-                    processingCachesSection(inventory)
-                    unusedFilesSection(inventory)
+                    StorageGroup(title: L("本地媒体"), count: inventory.managedMedia.count,
+                                 size: formatBytes(inventory.managedMediaBytes)) {
+                        managedMediaSection(inventory)
+                    }
+                    StorageGroup(title: L("处理缓存"), count: inventory.processingCaches.count,
+                                 size: formatBytes(inventory.processingCacheBytes)) {
+                        processingCachesSection(inventory)
+                    }
+                    StorageGroup(title: L("未使用的文件"), count: inventory.unusedManagedMedia.count
+                                 + inventory.unusedCaches.count + inventory.orphanedAssociations.count,
+                                 size: inventory.isReferenceGraphComplete ? formatBytes(inventory.unusedBytes) : nil) {
+                        unusedFilesSection(inventory)
+                    }
                     readOnlyCategoriesSection(inventory)
                 } else if isScanning {
                     VStack(spacing: 10) {
@@ -91,15 +101,31 @@ public struct StorageManagementView: View {
         #if os(iOS)
         .navigationTitle(L("存储管理"))
         #endif
-        .onAppear { startScan() }
-        .onDisappear { scanTask?.cancel(); scanTask = nil }
+        .disabled(isCleaning)
+        .task(id: scanID) {
+            isScanning = true
+            scanError = nil
+            defer { if !Task.isCancelled { isScanning = false } }
+            do {
+                let result = try await manager.scan()
+                try Task.checkCancellation()
+                inventory = result
+                pruneSelections(against: result)
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { scanError = error.localizedDescription }
+            }
+        }
         .sheet(isPresented: $showRemoveMediaConfirm) { removeMediaConfirmSheet }
         .confirmationDialog(
             L("清理 \(selectedCacheIDs.count) 项处理缓存？"),
             isPresented: $showClearCachesConfirm,
             titleVisibility: .visible
         ) {
-            Button(L("清理处理缓存"), role: .destructive) { executeClearCaches() }
+            Button(L("清理处理缓存"), role: .destructive) {
+                clean { [selectedCacheIDs] in try await manager.clearProcessingCaches(selectedIDs: selectedCacheIDs) }
+            }
             Button(L("取消"), role: .cancel) {}
         } message: {
             Text(L("预计释放约 \(formatBytes(selectedCacheBytes))。将保留本地媒体、任务与字幕；后续重新处理可能需要重新提取音频或再次调用收费转写服务。"))
@@ -109,7 +135,12 @@ public struct StorageManagementView: View {
             isPresented: $showCleanUnusedConfirm,
             titleVisibility: .visible
         ) {
-            Button(L("清理未使用的文件"), role: .destructive) { executeCleanUnused() }
+            Button(L("清理未使用的文件"), role: .destructive) {
+                clean { [selectedUnusedMedia, selectedUnusedCaches, selectedUnusedAssociations] in
+                    try await manager.cleanUnusedFiles(managedContainers: selectedUnusedMedia, caches: selectedUnusedCaches,
+                                                       associations: selectedUnusedAssociations)
+                }
+            }
             Button(L("取消"), role: .cancel) {}
         } message: {
             Text(L("预计释放约 \(formatBytes(selectedUnusedBytes))。仅移除经确认无任务引用且未在使用的本机文件。"))
@@ -129,7 +160,7 @@ public struct StorageManagementView: View {
                         Text(isCleaning ? L("正在清理…") : L("扫描中…")).font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
-                    Button { startScan() } label: { Label(L("重新扫描"), systemImage: "arrow.clockwise") }
+                    Button { scanID = UUID() } label: { Label(L("重新扫描"), systemImage: "arrow.clockwise") }
                         .buttonStyle(.bordered).controlSize(.small)
                 }
             }
@@ -177,7 +208,7 @@ public struct StorageManagementView: View {
                 Label(L("部分目录扫描存在异常"), systemImage: "exclamationmark.triangle.fill")
                     .font(.subheadline.weight(.semibold)).foregroundStyle(.orange)
                 Spacer()
-                Button(L("重试")) { startScan() }.buttonStyle(.bordered).controlSize(.small).disabled(isScanning || isCleaning)
+                Button(L("重试")) { scanID = UUID() }.buttonStyle(.bordered).controlSize(.small).disabled(isScanning || isCleaning)
             }
             ForEach(warnings.prefix(5), id: \.self) { warning in
                 Text(warning).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
@@ -195,7 +226,7 @@ public struct StorageManagementView: View {
         let icon = outcome.hasFailures ? "exclamationmark.triangle" : (outcome.hasSkips ? "info.circle" : "checkmark.circle")
         var parts: [String] = []
         if outcome.removedCount > 0 {
-            parts.append(L("已移除 \(outcome.removedCount) 项，实际释放 \(formatBytes(outcome.reclaimedBytes))。"))
+            parts.append(L("已移除 \(outcome.removedCount) 项，共 \(formatBytes(outcome.reclaimedBytes))。"))
         } else if !outcome.hasFailures {
             parts.append(L("未移除任何文件。"))
         }
@@ -220,8 +251,7 @@ public struct StorageManagementView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L("本地媒体")).font(.headline)
-                Text("(\(inventory.managedMedia.count))").font(.subheadline).foregroundStyle(.secondary)
+                if !selectedMediaURLs.isEmpty { Text(formatBytes(selectedMediaBytes)).font(.caption.monospacedDigit()) }
                 Spacer()
                 if !removableIDs.isEmpty {
                     Button(allSelected ? L("取消全选") : L("全选可移除")) {
@@ -252,8 +282,8 @@ public struct StorageManagementView: View {
                     .pickerStyle(.segmented).labelsHidden().frame(width: 150)
                 }
 
-                VStack(spacing: 8) {
-                    ForEach(filtered) { entry in
+                StorageRows(count: filtered.count) { limit in
+                    ForEach(filtered.prefix(limit)) { entry in
                         managedMediaRow(entry)
                     }
                 }
@@ -262,51 +292,10 @@ public struct StorageManagementView: View {
     }
 
     private func managedMediaRow(_ entry: ManagedMediaStorageEntry) -> some View {
-        let selected = selectedMediaURLs.contains(entry.id)
-        return HStack(alignment: .top, spacing: 10) {
-            Button {
-                guard entry.isRemovable else { return }
-                if selected { selectedMediaURLs.remove(entry.id) } else { selectedMediaURLs.insert(entry.id) }
-            } label: {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(entry.isRemovable ? (selected ? Color.voxlineAccent : Color.secondary) : Color.secondary.opacity(0.4))
-            }
-            .buttonStyle(.plain)
-            .disabled(!entry.isRemovable || isCleaning)
-            .accessibilityLabel(selected ? L("取消选择") : L("选择"))
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(entry.fileName).font(.subheadline.weight(.medium)).lineLimit(1)
-                    Text(L("本地副本")).font(.caption2)
-                        .padding(.horizontal, 6).padding(.vertical, 1)
-                        .background(Color.secondary.opacity(0.12), in: .capsule)
-                        .foregroundStyle(.secondary)
-                    if entry.isUnused {
-                        Text(L("无任务引用")).font(.caption2)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Color.orange.opacity(0.14), in: .capsule)
-                            .foregroundStyle(.orange)
-                    }
-                }
-                if !entry.references.isEmpty {
-                    let taskNames = Array(Set(entry.references.map(\.taskTitle))).sorted().joined(separator: "、")
-                    Text(L("关联任务：\(taskNames)")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-                if let reason = entry.protectionReason {
-                    Label(protectionLabel(reason), systemImage: "lock.fill")
-                        .font(.caption2).foregroundStyle(.orange)
-                }
-            }
-            Spacer()
-            Text(formatBytes(entry.byteCount)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-        }
-        .padding(12)
-        .nativeControlSurface(cornerRadius: 10)
+        storageRow(id: entry.id, selection: $selectedMediaURLs, title: entry.fileName,
+                   detail: L("本地副本"), bytes: entry.byteCount, references: entry.references,
+                   unused: entry.isUnused, protection: entry.protectionReason)
     }
-
-    // MARK: - Processing Caches
 
     private func processingCachesSection(_ inventory: LocalStorageInventory) -> some View {
         let removableIDs = Set(inventory.processingCaches.filter(\.isRemovable).map(\.id))
@@ -314,8 +303,7 @@ public struct StorageManagementView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L("处理缓存")).font(.headline)
-                Text("(\(inventory.processingCaches.count))").font(.subheadline).foregroundStyle(.secondary)
+                if !selectedCacheIDs.isEmpty { Text(formatBytes(selectedCacheBytes)).font(.caption.monospacedDigit()) }
                 Spacer()
                 if !removableIDs.isEmpty {
                     Button(allSelected ? L("取消全选") : L("全选可清理")) {
@@ -337,8 +325,8 @@ public struct StorageManagementView: View {
             if inventory.processingCaches.isEmpty {
                 emptyRow(L("当前没有处理缓存。"))
             } else {
-                VStack(spacing: 8) {
-                    ForEach(inventory.processingCaches) { entry in
+                StorageRows(count: inventory.processingCaches.count) { limit in
+                    ForEach(inventory.processingCaches.prefix(limit)) { entry in
                         cacheRow(entry)
                     }
                 }
@@ -347,46 +335,10 @@ public struct StorageManagementView: View {
     }
 
     private func cacheRow(_ entry: ProcessingCacheEntry) -> some View {
-        let selected = selectedCacheIDs.contains(entry.id)
-        let kindLabel = entry.kind == .audioExtraction ? L("音频提取缓存") : L("转写缓存")
-        return HStack(alignment: .top, spacing: 10) {
-            Button {
-                guard entry.isRemovable else { return }
-                if selected { selectedCacheIDs.remove(entry.id) } else { selectedCacheIDs.insert(entry.id) }
-            } label: {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
-                    .foregroundStyle(entry.isRemovable ? (selected ? Color.voxlineAccent : Color.secondary) : Color.secondary.opacity(0.4))
-            }
-            .buttonStyle(.plain)
-            .disabled(!entry.isRemovable || isCleaning)
-
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(kindLabel).font(.subheadline.weight(.medium))
-                    if let first = entry.references.first {
-                        Text(first.itemTitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    } else if entry.protectionReason != .incompleteScan {
-                        Text(L("无任务引用")).font(.caption2)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Color.orange.opacity(0.14), in: .capsule)
-                            .foregroundStyle(.orange)
-                    }
-                }
-                if !entry.references.isEmpty {
-                    let tasks = Array(Set(entry.references.map(\.taskTitle))).sorted().joined(separator: "、")
-                    Text(L("所属任务：\(tasks)")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
-                if let reason = entry.protectionReason {
-                    Label(protectionLabel(reason), systemImage: "lock.fill")
-                        .font(.caption2).foregroundStyle(.orange)
-                }
-            }
-            Spacer()
-            Text(formatBytes(entry.byteCount)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-        }
-        .padding(12)
-        .nativeControlSurface(cornerRadius: 10)
+        storageRow(id: entry.id, selection: $selectedCacheIDs,
+                   title: entry.kind == .audioExtraction ? L("音频提取缓存") : L("转写缓存"),
+                   detail: entry.references.first?.itemTitle, bytes: entry.byteCount,
+                   references: entry.references, unused: entry.isUnused, protection: entry.protectionReason)
     }
 
     // MARK: - Unused Files Subset
@@ -402,12 +354,9 @@ public struct StorageManagementView: View {
 
         return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Text(L("未使用的文件")).font(.headline)
                 if inventory.isReferenceGraphComplete && inventory.hasUnusedItems {
-                    Text(formatBytes(inventory.unusedBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                }
-                Spacer()
-                if inventory.isReferenceGraphComplete && inventory.hasUnusedItems {
+                    if selectedUnusedCount > 0 { Text(formatBytes(selectedUnusedBytes)).font(.caption.monospacedDigit()) }
+                    Spacer()
                     Button(allSelected ? L("取消全选") : L("全选")) {
                         if allSelected {
                             selectedUnusedMedia.removeAll()
@@ -437,62 +386,58 @@ public struct StorageManagementView: View {
             } else if !inventory.hasUnusedItems {
                 emptyRow(L("未发现孤立或失效的本机文件。"))
             } else {
-                VStack(spacing: 8) {
-                    ForEach(inventory.unusedManagedMedia) { item in
-                        unusedToggleRow(
-                            title: item.fileName,
-                            subtitle: L("孤立本地副本"),
-                            bytes: item.byteCount,
-                            isSelected: selectedUnusedMedia.contains(item.id)
-                        ) {
-                            if selectedUnusedMedia.contains(item.id) { selectedUnusedMedia.remove(item.id) }
-                            else { selectedUnusedMedia.insert(item.id) }
-                        }
+                StorageRows(count: allUnusedMedia.count + allUnusedCaches.count + allUnusedAssoc.count) { limit in
+                    let cacheLimit = max(0, limit - allUnusedMedia.count)
+                    let associationLimit = max(0, cacheLimit - allUnusedCaches.count)
+                    ForEach(inventory.unusedManagedMedia.prefix(limit)) { item in
+                        storageRow(id: item.id, selection: $selectedUnusedMedia, title: item.fileName,
+                                   detail: L("孤立本地副本"), bytes: item.byteCount)
                     }
-                    ForEach(inventory.unusedCaches) { item in
-                        unusedToggleRow(
-                            title: item.kind == .audioExtraction ? L("孤立音频提取缓存") : L("孤立转写缓存"),
-                            subtitle: item.mediaID.uuidString,
-                            bytes: item.byteCount,
-                            isSelected: selectedUnusedCaches.contains(item.id)
-                        ) {
-                            if selectedUnusedCaches.contains(item.id) { selectedUnusedCaches.remove(item.id) }
-                            else { selectedUnusedCaches.insert(item.id) }
-                        }
+                    ForEach(inventory.unusedCaches.prefix(cacheLimit)) { item in
+                        storageRow(id: item.id, selection: $selectedUnusedCaches,
+                                   title: item.kind == .audioExtraction ? L("孤立音频提取缓存") : L("孤立转写缓存"),
+                                   detail: item.mediaID.uuidString, bytes: item.byteCount)
                     }
-                    ForEach(inventory.orphanedAssociations) { item in
-                        unusedToggleRow(
-                            title: item.fileName,
-                            subtitle: item.isMissingFile ? L("原文件已不存在的关联记录") : L("无任务引用的关联记录"),
-                            bytes: item.byteCount,
-                            isSelected: selectedUnusedAssociations.contains(item.id)
-                        ) {
-                            if selectedUnusedAssociations.contains(item.id) { selectedUnusedAssociations.remove(item.id) }
-                            else { selectedUnusedAssociations.insert(item.id) }
-                        }
+                    ForEach(inventory.orphanedAssociations.prefix(associationLimit)) { item in
+                        storageRow(id: item.id, selection: $selectedUnusedAssociations, title: item.fileName,
+                                   detail: item.isMissingFile ? L("原文件已不存在的关联记录") : L("无任务引用的关联记录"),
+                                   bytes: item.byteCount)
                     }
                 }
             }
         }
     }
 
-    private func unusedToggleRow(title: String, subtitle: String, bytes: Int64, isSelected: Bool, toggle: @escaping () -> Void) -> some View {
-        HStack(spacing: 10) {
-            Button(action: toggle) {
-                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).foregroundStyle(isSelected ? Color.voxlineAccent : .secondary)
+    private func storageRow<ID: Hashable>(id: ID, selection: Binding<Set<ID>>, title: String,
+                                          detail: String?, bytes: Int64, references: [StorageTaskReference] = [],
+                                          unused: Bool = false, protection: StorageProtectionReason? = nil) -> some View {
+        let selected = selection.wrappedValue.contains(id)
+        return Button {
+            if selected { selection.wrappedValue.remove(id) } else { selection.wrappedValue.insert(id) }
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(selected ? Color.voxlineAccent : .secondary)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                    if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
+                    if !references.isEmpty {
+                        let names = Set(references.map(\.taskTitle)).sorted().joined(separator: "、")
+                        Text(L("关联任务：\(names)")).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    if unused { Text(L("无任务引用")).font(.caption2).foregroundStyle(.orange) }
+                    if let protection {
+                        Label(protectionLabel(protection), systemImage: "lock.fill").font(.caption2).foregroundStyle(.orange)
+                    }
+                }
+                Spacer()
+                Text(formatBytes(bytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
             }
-            .buttonStyle(.plain).disabled(isCleaning)
-
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
-                Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            }
-            Spacer()
-            Text(formatBytes(bytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            .padding(12).nativeControlSurface(cornerRadius: 10).contentShape(Rectangle())
         }
-        .padding(12)
-        .nativeControlSurface(cornerRadius: 10)
+        .buttonStyle(.plain).disabled(protection != nil)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(selected ? L("取消选择") : L("选择"))
     }
 
     // MARK: - Read-Only Categories
@@ -531,8 +476,9 @@ public struct StorageManagementView: View {
     private var removeMediaConfirmSheet: some View {
         let selectedEntries = (inventory?.managedMedia ?? []).filter { selectedMediaURLs.contains($0.id) }
         let mediaBytes = selectedEntries.reduce(0) { $0 + $1.byteCount }
-        let affectedTaskNames = Array(Set(selectedEntries.flatMap(\.references).map(\.taskTitle))).sorted()
-        let relatedCacheBytes = optionalCacheBytes(for: selectedEntries)
+        let tasks = Dictionary(grouping: selectedEntries.flatMap(\.references), by: \.taskID)
+            .compactMap { $0.value.first }.sorted { $0.taskTitle.localizedStandardCompare($1.taskTitle) == .orderedAscending }
+        let relatedCacheBytes = inventory?.relatedCaches(removing: selectedMediaURLs).reduce(Int64(0)) { $0 + $1.byteCount } ?? 0
 
         return ModalSheetScaffold(
             title: L("移除 \(selectedEntries.count) 个本地媒体文件？"),
@@ -546,11 +492,11 @@ public struct StorageManagementView: View {
                     LabeledContent(L("预计释放本地媒体"), value: formatBytes(mediaBytes))
                         .font(.subheadline)
 
-                    if !affectedTaskNames.isEmpty {
+                    if !tasks.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(L("受影响的任务（\(affectedTaskNames.count)）")).font(.caption.bold()).foregroundStyle(.secondary)
-                            ForEach(affectedTaskNames, id: \.self) { name in
-                                Text("• \(name)").font(.caption)
+                            Text(L("受影响的任务（\(tasks.count)）")).font(.caption.bold()).foregroundStyle(.secondary)
+                            ForEach(tasks, id: \.taskID) { task in
+                                Text("• \(task.taskTitle)").font(.caption)
                             }
                         }
                         .padding(10)
@@ -574,7 +520,10 @@ public struct StorageManagementView: View {
         } footerTrailing: {
             Button(L("移除本地媒体"), role: .destructive) {
                 showRemoveMediaConfirm = false
-                executeRemoveManagedMedia(entries: selectedEntries, alsoClearCaches: alsoClearCachesOnMediaRemoval)
+                let targets = Dictionary(uniqueKeysWithValues: selectedEntries.map { ($0.id, $0.referencedTaskIDs) })
+                clean { [alsoClearCachesOnMediaRemoval] in
+                    try await manager.removeManagedMedia(expectedTaskIDsByContainer: targets, alsoClearCaches: alsoClearCachesOnMediaRemoval)
+                }
             }
             .buttonStyle(.borderedProminent)
             .tint(.red)
@@ -583,75 +532,19 @@ public struct StorageManagementView: View {
 
     // MARK: - Actions
 
-    private func startScan() {
-        scanTask?.cancel()
-        isScanning = true
-        scanError = nil
-        scanTask = Task {
-            defer { isScanning = false }
-            do {
-                let result = try await manager.scan()
-                guard !Task.isCancelled else { return }
-                inventory = result
-                pruneSelections(against: result)
-            } catch is CancellationError {
-                return
-            } catch {
-                scanError = error.localizedDescription
-            }
-        }
-    }
-
-    private func executeRemoveManagedMedia(entries: [ManagedMediaStorageEntry], alsoClearCaches: Bool) {
-        let targets = Dictionary(uniqueKeysWithValues: entries.map { ($0.containerURL, $0.referencedTaskIDs) })
+    private func clean(_ action: @escaping @MainActor () async throws -> StorageCleanupOutcome) {
         isCleaning = true
+        lastOutcome = nil
         Task {
             defer { isCleaning = false }
             do {
-                lastOutcome = try await manager.removeManagedMedia(expectedTaskIDsByContainer: targets, alsoClearCaches: alsoClearCaches)
-                selectedMediaURLs.removeAll()
-                startScan()
+                lastOutcome = try await action()
+                scanID = UUID()
             } catch {
                 scanError = error.localizedDescription
             }
         }
     }
-
-    private func executeClearCaches() {
-        let ids = selectedCacheIDs
-        isCleaning = true
-        Task {
-            defer { isCleaning = false }
-            do {
-                lastOutcome = try await manager.clearProcessingCaches(selectedIDs: ids)
-                selectedCacheIDs.removeAll()
-                startScan()
-            } catch {
-                scanError = error.localizedDescription
-            }
-        }
-    }
-
-    private func executeCleanUnused() {
-        let media = selectedUnusedMedia
-        let caches = selectedUnusedCaches
-        let assocs = selectedUnusedAssociations
-        isCleaning = true
-        Task {
-            defer { isCleaning = false }
-            do {
-                lastOutcome = try await manager.cleanUnusedFiles(managedContainers: media, caches: caches, associations: assocs)
-                selectedUnusedMedia.removeAll()
-                selectedUnusedCaches.removeAll()
-                selectedUnusedAssociations.removeAll()
-                startScan()
-            } catch {
-                scanError = error.localizedDescription
-            }
-        }
-    }
-
-    // MARK: - Helpers
 
     private func pruneSelections(against inventory: LocalStorageInventory) {
         selectedMediaURLs.formIntersection(Set(inventory.managedMedia.filter(\.isRemovable).map(\.id)))
@@ -667,14 +560,18 @@ public struct StorageManagementView: View {
             entry.fileName.localizedCaseInsensitiveContains(query)
                 || entry.references.contains { $0.taskTitle.localizedCaseInsensitiveContains(query) }
         }
+        if sortBySize { return filtered }
         return filtered.sorted { lhs, rhs in
-            if sortBySize && lhs.byteCount != rhs.byteCount { return lhs.byteCount > rhs.byteCount }
             return lhs.fileName.localizedStandardCompare(rhs.fileName) == .orderedAscending
         }
     }
 
+    private var selectedMediaBytes: Int64 {
+        (inventory?.managedMedia ?? []).lazy.filter { selectedMediaURLs.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
+    }
+
     private var selectedCacheBytes: Int64 {
-        (inventory?.processingCaches ?? []).filter { selectedCacheIDs.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
+        (inventory?.processingCaches ?? []).lazy.filter { selectedCacheIDs.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
     }
 
     private var selectedUnusedCount: Int {
@@ -683,24 +580,10 @@ public struct StorageManagementView: View {
 
     private var selectedUnusedBytes: Int64 {
         guard let inventory else { return 0 }
-        let media = inventory.unusedManagedMedia.filter { selectedUnusedMedia.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
-        let caches = inventory.unusedCaches.filter { selectedUnusedCaches.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
-        let assocs = inventory.orphanedAssociations.filter { selectedUnusedAssociations.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
+        let media = inventory.unusedManagedMedia.lazy.filter { selectedUnusedMedia.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
+        let caches = inventory.unusedCaches.lazy.filter { selectedUnusedCaches.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
+        let assocs = inventory.orphanedAssociations.lazy.filter { selectedUnusedAssociations.contains($0.id) }.reduce(0) { $0 + $1.byteCount }
         return media + caches + assocs
-    }
-
-    private func optionalCacheBytes(for entries: [ManagedMediaStorageEntry]) -> Int64 {
-        guard let inventory else { return 0 }
-        let selectedContainerKeys = Set(entries.map { $0.containerURL.standardizedFileURL })
-        let mediaIDs = Set(entries.flatMap(\.referencedMediaIDs))
-        let stillReferenced = Set(
-            inventory.managedMedia
-                .filter { !selectedContainerKeys.contains($0.containerURL.standardizedFileURL) }
-                .flatMap(\.referencedMediaIDs)
-        )
-        return inventory.processingCaches
-            .filter { $0.isRemovable && mediaIDs.contains($0.mediaID) && !stillReferenced.contains($0.mediaID) }
-            .reduce(0) { $0 + $1.byteCount }
     }
 
     private func emptyRow(_ text: String) -> some View {
@@ -721,5 +604,50 @@ public struct StorageManagementView: View {
 
     private func formatBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
+    }
+}
+
+private struct StorageGroup<Content: View>: View {
+    let title: String
+    let count: Int
+    let size: String?
+    @ViewBuilder let content: () -> Content
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded { content().padding(.top, 8) }
+        } label: {
+            HStack {
+                Text(title).font(.headline)
+                Spacer()
+                if let size {
+                    Text("(\(count))")
+                    Text(size).monospacedDigit()
+                } else {
+                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+                }
+            }
+            .font(.subheadline)
+        }
+        .padding(12)
+        .nativeControlSurface(cornerRadius: 12)
+    }
+}
+
+private struct StorageRows<Rows: View>: View {
+    let count: Int
+    @ViewBuilder let rows: (Int) -> Rows
+    @State private var limit = 20
+
+    var body: some View {
+        LazyVStack(spacing: 8) {
+            rows(limit)
+            if count > limit {
+                Button(L("显示更多（剩余 \(count - limit) 项）")) { limit += 20 }
+                    .buttonStyle(.borderless).padding(.vertical, 6)
+            }
+        }
+        .onChange(of: count) { limit = 20 }
     }
 }
