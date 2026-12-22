@@ -192,7 +192,8 @@ struct SyncPropertyTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov")
-        let copyA = root.appendingPathComponent("a.mov")
+        let managed = ManagedMediaStore(applicationSupport: root)
+        let copyA = try managed.createLeasedContainer().url.appendingPathComponent("a.mov")
         let copyB = root.appendingPathComponent("b.mov")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: fixture, to: copyA)
@@ -207,7 +208,7 @@ struct SyncPropertyTests {
         let inspB = try await inspector.inspect(copyB)
         let idB = try inspB.identity(audioTrackID: #require(inspB.audioTracks.last?.id))
 
-        let store = LocalMediaStore(directory: root.appendingPathComponent("bookmarks", isDirectory: true))
+        let store = LocalMediaStore(directory: root.appending(path: LocalMediaStore.directoryPath), managedMedia: managed)
         let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local", isDirectory: true))
         let coordinator = TaskSyncCoordinator(library: library, storageURL: root.appendingPathComponent("sync.json"),
                                               mediaStore: store, inspector: inspector)
@@ -232,6 +233,19 @@ struct SyncPropertyTests {
         let media = targetA.deletingLastPathComponent()
         let staged = try FileManager.default.contentsOfDirectory(at: media, includingPropertiesForKeys: nil)
         #expect(staged.count == 1 && staged[0].lastPathComponent.hasSuffix(".partial.mov"))
+        // A coordinated upload protects its own source, not every local download.
+        let unrelated = try managed.createLeasedContainer().url
+        try Data("unused".utf8).write(to: unrelated.appendingPathComponent("extra.mov"))
+        let storage = LocalStorageManager(library: library, syncCoordinator: coordinator,
+                                          applicationSupport: root, caches: root, managedMedia: managed)
+        let inventory = try await storage.scan()
+        let source = try #require(inventory.managedMedia.first { $0.fileName == "a.mov" })
+        #expect(source.protectionReason == .syncUploading)
+        let removal = try await storage.cleanUnusedFiles(managedContainers: [unrelated], caches: [], associations: [])
+        #expect(removal.removedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: unrelated.path))
+        #expect(FileManager.default.fileExists(atPath: copyA.path))
+
         coordinator.cancelOriginalMediaUpload()
         barrier.proceed.signal()
         try await library.publishSharedCheckpointsAsync()
