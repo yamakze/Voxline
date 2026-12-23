@@ -8,7 +8,7 @@ help:
 	@echo 'make build/run       Build or launch the Mac app (CONFIGURATION=debug|release)'
 	@echo 'make test            Run core workflow tests'
 	@echo 'make lint            Check Swift module boundaries'
-	@echo 'make ios/ios-run     Build or launch the iPhone 17 Pro Simulator (SIMULATOR_UDID=...)'
+	@echo 'make ios/ios-run     Build or launch the iPhone 17 Simulator (SIMULATOR_UDID=...)'
 	@echo 'make ios-ui          Build and reset the iPhone 17 preview (SCENE=tasks, see docs/ios-ui.md)'
 	@echo 'make ios-scene       Reset and open a scene without rebuilding'
 	@echo 'make ios-shot        Add the current screen to the gallery (SCENE=tasks SHOT=before|after)'

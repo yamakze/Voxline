@@ -24,11 +24,10 @@ esac
 action="${3:-ios-run}"
 scene="${4:-tasks}"
 shot="${5:-after}"
-model="iPhone 17 Pro"
+model="iPhone 17"
 bundle=dev.voxline.ios
 output=.build/ios/ui
 if [[ "$action" != ios-run ]]; then
-    model="iPhone 17"
     bundle=dev.voxline.ios.preview
     case "$scene" in
         tasks|empty|detail|proofreading|settings|settings.storage|settings.appearance|settings.resolvers) ;;
