@@ -151,7 +151,6 @@
 "字幕预览" = "Subtitle preview";
 "完成" = "Done";
 "实时同步状态与统计" = "Sync Status";
-"导入任务" = "Import Task";
 "导入任务文件…" = "Import Task File…";
 "导出 SRT 字幕" = "Export SRT Subtitles";
 "导出" = "Export";
@@ -819,3 +818,11 @@
 "预计释放约 %@。仅移除经确认无任务引用且未在使用的本机文件。" = "Estimated to free about %1$@. Only confirmed unreferenced and inactive local files will be removed.";
 "预计释放约 %@。将保留本地媒体、任务与字幕；后续重新处理可能需要重新提取音频或再次调用收费转写服务。" = "Estimated to free about %1$@. Local media, tasks, and subtitles are kept; reprocessing later may re-extract audio or call paid transcription services again.";
 "显示更多（剩余 %lld 项）" = "Show More (%lld Remaining)";
+"新建或导入任务" = "Create or Import a Task";
+"创建第一份字幕" = "Create your first subtitles";
+"添加音频、视频或媒体链接，生成字幕后即可校对、翻译和导出。" = "Add audio, a video, or a media link to generate subtitles. Then review, translate, and export them.";
+"播放速度" = "Playback Speed";
+"没有匹配的媒体，请尝试其他文件名或任务名。" = "No matching media. Try another file or task name.";
+"解析器详情" = "Resolver Details";
+"匹配域名：%@" = "Matching domains: %@";
+"所有域名" = "All domains";

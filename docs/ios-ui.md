@@ -32,6 +32,7 @@ make ios-ui-test
 | proofreading | 1 秒本地样片和 16 条双语字幕，适合检查排版与编辑 |
 | settings | 设置 |
 | settings.appearance | 外观与字幕预览 |
+| settings.resolvers | 媒体解析器，含内置解析器的开关、配置和详情 |
 | settings.storage | 存储管理，含 25 个孤立媒体文件和 25 份处理缓存 |
 
 `UI_THEME=light|dark`、`UI_LANGUAGE=zh-Hans|en`、`UI_SIZE=large`（动态字体 XXXL）仅影响本次启动，省略时跟随系统。UI 测试使用 XCUITest 点击任务、设置、存储管理并返回，结果覆盖写入 `.build/ios/ui/Test.xcresult`。

@@ -176,35 +176,47 @@ public struct StorageBreakdownBar<Trailing: View>: View {
     }
 
     public var body: some View {
+        let used = segments.filter { $0.byteCount > 0 }
         VStack(alignment: .leading, spacing: 10) {
             GeometryReader { geometry in
-                let total = max(Double(totalDiskBytes), 1.0)
+                let available = max(0, geometry.size.width - CGFloat(max(0, used.count - 1)) * 2)
+                let total = Double(max(totalDiskBytes, 1))
+                let widths = used.map { max(4, Double($0.byteCount) / total * available) }
+                let scale = available / max(available, widths.reduce(0, +), 1)
                 HStack(spacing: 2) {
-                    ForEach(segments) { segment in
-                        let width = max(Double(segment.byteCount) / total * geometry.size.width, segment.byteCount > 0 ? 4.0 : 0.0)
-                        Capsule()
-                            .fill(LinearGradient(colors: [segment.color, segment.color.opacity(0.85)], startPoint: .top, endPoint: .bottom))
-                            .frame(width: width)
+                    ForEach(Array(used.enumerated()), id: \.element.id) { index, segment in
+                        Capsule().fill(segment.color).frame(width: widths[index] * scale)
                     }
-                    Capsule().fill(Color.secondary.opacity(0.12))
                 }
             }
-            .frame(height: 8).clipShape(Capsule())
+            .frame(height: 8)
+            .background(Color.secondary.opacity(0.12), in: .capsule)
+            .accessibilityHidden(true)
 
-            HStack(alignment: .center, spacing: 16) {
-                ForEach(segments) { segment in
-                    HStack(spacing: 5) {
-                        Circle().fill(segment.color).frame(width: 8, height: 8)
-                        Text(segment.title).font(.caption).foregroundStyle(.primary)
-                        let mb = Double(segment.byteCount) / 1_000_000.0
-                        Text(mb >= 1000 ? String(format: "%.1f GB", mb / 1000.0) : String(format: "%.0f MB", mb))
-                            .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                    }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    ForEach(used) { segment in legend(segment, compact: true) }
+                    Spacer(minLength: 0)
+                    trailing
                 }
-                Spacer()
-                trailing
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(used) { segment in legend(segment, compact: false) }
+                    trailing
+                }
             }
         }
+    }
+
+    private func legend(_ segment: StorageSegment, compact: Bool) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(segment.color).frame(width: 8, height: 8)
+            Text(segment.title)
+            if !compact { Spacer(minLength: 4) }
+            Text(ByteCountFormatter.string(fromByteCount: segment.byteCount, countStyle: .file))
+                .monospacedDigit().foregroundStyle(.secondary).fixedSize()
+        }
+        .font(.caption)
+        .accessibilityElement(children: .combine)
     }
 }
 

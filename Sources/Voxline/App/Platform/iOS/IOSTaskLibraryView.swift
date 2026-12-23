@@ -34,14 +34,17 @@ struct IOSTaskLibraryView: View {
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: UUID.self) { IOSTaskDetailView(library: library, taskID: $0) }
             .toolbar {
-                ToolbarItemGroup(placement: .primaryAction) {
-                    Menu {
-                        Button { newTaskDraft = ProcessingTask() } label: { Label(L("新建任务"), systemImage: "plus") }
-                        Button { importing = true } label: { Label(L("导入任务文件…"), systemImage: "square.and.arrow.down") }
-                    } label: {
-                        Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Color.voxlineAccent)
+                if !library.storage.entries.isEmpty {
+                    ToolbarItem(placement: .primaryAction) {
+                        Menu {
+                            Button { newTaskDraft = ProcessingTask() } label: { Label(L("新建任务"), systemImage: "plus") }
+                            Button { importing = true } label: { Label(L("导入任务文件…"), systemImage: "square.and.arrow.down") }
+                        } label: {
+                            Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Color.voxlineAccent)
+                        }
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel(L("新建或导入任务"))
                     }
-                    .menuIndicator(.hidden)
                 }
             }
             .sheet(item: $newTaskDraft) { draft in
@@ -74,16 +77,35 @@ struct IOSTaskLibraryView: View {
     }
 
     private var emptyStateView: some View {
-        ContentUnavailableView {
-            Label(L("暂无任务"), systemImage: "waveform.badge.magnifyingglass")
-        } actions: {
-            HStack(spacing: 14) {
-                Button { newTaskDraft = ProcessingTask() } label: { Label(L("新建任务"), systemImage: "plus").font(.headline).padding(.horizontal, 6) }
-                    .buttonStyle(.borderedProminent)
-                Button { importing = true } label: { Label(L("导入任务"), systemImage: "square.and.arrow.down") }.buttonStyle(.bordered)
+        ScrollView {
+            VStack(spacing: 28) {
+                VStack(spacing: 14) {
+                    Image(systemName: "waveform.and.mic")
+                        .font(.system(size: 52, weight: .medium))
+                        .foregroundStyle(Color.voxlineAccent)
+                        .accessibilityHidden(true)
+                    Text(L("创建第一份字幕")).font(.title2.bold())
+                    Text(L("添加音频、视频或媒体链接，生成字幕后即可校对、翻译和导出。"))
+                        .font(.body).foregroundStyle(.secondary)
+                }
+                VStack(spacing: 10) {
+                    Button { newTaskDraft = ProcessingTask() } label: {
+                        Label(L("新建任务"), systemImage: "plus").font(.headline).frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    Button { importing = true } label: {
+                        Label(L("导入任务文件…"), systemImage: "square.and.arrow.down")
+                            .frame(minHeight: 44)
+                    }
+                }
             }
-            .padding(.top, 4)
+            .multilineTextAlignment(.center)
+            .frame(maxWidth: 320)
+            .padding(28)
+            .frame(maxWidth: .infinity)
         }
+        .scrollBounceBehavior(.basedOnSize)
+        .defaultScrollAnchor(.center, for: .alignment)
     }
 
     private var taskList: some View {

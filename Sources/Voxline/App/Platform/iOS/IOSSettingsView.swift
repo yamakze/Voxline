@@ -4,6 +4,7 @@ import VoxlineCore
 
 struct IOSSettingsView: View {
     #if DEBUG && targetEnvironment(simulator)
+    @State private var showResolvers = IOSPreviewScene.current == .resolvers
     @State private var showStorage = IOSPreviewScene.current == .storage
     @State private var showAppearance = IOSPreviewScene.current == .appearance
     #endif
@@ -31,6 +32,7 @@ struct IOSSettingsView: View {
         }
         .navigationTitle(String(localized: "设置", bundle: appLocalizationBundle))
         #if DEBUG && targetEnvironment(simulator)
+        .navigationDestination(isPresented: $showResolvers) { MediaResolversSettingsView() }
         .navigationDestination(isPresented: $showStorage) { StorageManagementView() }
         .navigationDestination(isPresented: $showAppearance) { AppearanceSettingsView() }
         #endif

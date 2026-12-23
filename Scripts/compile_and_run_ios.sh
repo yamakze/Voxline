@@ -31,7 +31,7 @@ if [[ "$action" != ios-run ]]; then
     model="iPhone 17"
     bundle=dev.voxline.ios.preview
     case "$scene" in
-        tasks|empty|detail|proofreading|settings|settings.storage|settings.appearance) ;;
+        tasks|empty|detail|proofreading|settings|settings.storage|settings.appearance|settings.resolvers) ;;
         *) echo "Unknown scene: $scene" >&2; exit 1 ;;
     esac
     [[ ! -L .build && ! -L .build/ios && ! -L "$output" ]] || {

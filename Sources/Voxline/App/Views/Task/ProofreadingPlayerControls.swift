@@ -2,6 +2,8 @@ import SwiftUI
 import VoxlineMedia
 #if os(macOS)
 import AppKit
+#else
+import AVKit
 #endif
 
 struct PlaybackRateMenu: View {
@@ -13,10 +15,10 @@ struct PlaybackRateMenu: View {
         Menu {
             if let audioTrackID { Text(L("轨 \(audioTrackID)")); Divider() }
             ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0] as [Float], id: \.self) { speed in
-                Button(speed == 1.0 && !compact ? L("1.0x (正常)") : String(format: "%.2gx", speed)) { playback.setRate(speed) }
+                Button(speed == 1.0 && !compact ? L("1.0x (正常)") : String(format: "%.3gx", speed)) { playback.setRate(speed) }
             }
         } label: {
-            Text(compact ? String(format: "%.2gx", playback.playbackRate) : String(format: "%.2fx", playback.playbackRate))
+            Text(compact ? String(format: "%.3gx", playback.playbackRate) : String(format: "%.2fx", playback.playbackRate))
                 .font(compact ? .caption2.bold() : .system(size: 11, weight: .semibold, design: .monospaced))
                 .padding(.horizontal, compact ? 8 : 7).padding(.vertical, compact ? 5 : 2.5)
                 .background(Color.secondary.opacity(compact ? 0.12 : 0.10), in: .capsule)
@@ -26,6 +28,9 @@ struct PlaybackRateMenu: View {
         .menuStyle(.borderlessButton)
         #else
         .buttonStyle(.plain)
+        .frame(minWidth: 44, minHeight: 44)
+        .accessibilityLabel(L("播放速度"))
+        .accessibilityValue(String(format: "%.3gx", playback.playbackRate))
         #endif
         .menuIndicator(.hidden)
     }
@@ -56,25 +61,38 @@ struct ProofreadingPlayerControls: View {
         VStack(spacing: 6) {
             HStack(spacing: 10) {
                 PlaybackCurrentTime(playback: playback).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                PlaybackProgressSlider(playback: playback, minimumDuration: 0.1).tint(Color.voxlineAccent).disabled(!playback.isReady)
+                PlaybackProgressSlider(playback: playback, minimumDuration: 0.1).accessibilityLabel(L("播放进度")).tint(Color.voxlineAccent).disabled(!playback.isReady)
                 Text(playback.formattedDuration).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
             }
             .padding(.horizontal, 14)
 
-            HStack(spacing: 30) {
-                Button { playback.seekRelative(by: -5) } label: { Image(systemName: "gobackward.5").font(.title3) }
+            HStack(spacing: 6) {
+                #if os(iOS)
+                PlaybackRoutePicker().frame(width: 44, height: 44)
+                Spacer(minLength: 0)
+                #endif
+                Button { playback.seekRelative(by: -5) } label: { Image(systemName: "gobackward.5").font(.title3).frame(width: 44, height: 44) }
                     .accessibilityLabel(L("快退 5 秒"))
                 Button { playback.togglePlayPause() } label: {
                     Image(systemName: playback.isPlaying ? "pause.circle.fill" : "play.circle.fill")
-                        .font(.system(size: 38)).foregroundStyle(Color.voxlineAccent)
+                        .font(.system(size: 38)).foregroundStyle(Color.voxlineAccent).frame(width: 44, height: 44)
                 }
                 .accessibilityLabel(playback.isPlaying ? L("暂停") : L("播放"))
-                Button { playback.seekRelative(by: 5) } label: { Image(systemName: "goforward.5").font(.title3) }
+                Button { playback.seekRelative(by: 5) } label: { Image(systemName: "goforward.5").font(.title3).frame(width: 44, height: 44) }
                     .accessibilityLabel(L("快进 5 秒"))
+                #if os(iOS)
+                Spacer(minLength: 0)
+                Button { playback.toggleMute() } label: {
+                    Image(systemName: playback.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
+                        .frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(playback.isMuted ? L("取消静音") : L("静音"))
+                #endif
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 8)
+            .buttonStyle(.plain).disabled(!playback.isReady)
         }
-        .padding(.vertical, 8).background(Color.secondary.opacity(0.05))
+        .padding(.vertical, 4).background(Color.secondary.opacity(0.05))
     }
 
     #if os(macOS)
@@ -170,6 +188,18 @@ struct ProofreadingPlayerControls: View {
     }
     #endif
 }
+
+#if os(iOS)
+private struct PlaybackRoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let picker = AVRoutePickerView()
+        picker.tintColor = .label
+        return picker
+    }
+
+    func updateUIView(_ view: AVRoutePickerView, context: Context) {}
+}
+#endif
 
 private struct PlaybackCurrentTime: View {
     let playback: MediaPlaybackController

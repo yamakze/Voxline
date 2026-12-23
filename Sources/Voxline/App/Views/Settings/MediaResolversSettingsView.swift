@@ -44,17 +44,21 @@ public struct MediaResolversSettingsView: View {
                     }
                 }
             }
+            #if os(iOS)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            #else
             .padding(24)
+            #endif
         }
         #if os(iOS)
-        .navigationTitle(L("媒体解析器"))
+        .navigationTitle(L("媒体解析器")).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
                     Button { showFileImporter = true } label: { Label(L("从文件导入脚本…"), systemImage: "doc.badge.plus") }
                     Button { showURLImporter = true } label: { Label(L("从链接导入脚本…"), systemImage: "link.badge.plus") }
                 } label: {
-                    Image(systemName: "plus")
+                    Label(L("导入脚本…"), systemImage: "plus")
                 }
             }
         }
@@ -138,26 +142,21 @@ public struct MediaResolversSettingsView: View {
 
     private func resolverRow(_ resolver: InstalledMediaResolver) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(alignment: .top, spacing: 10) {
+            HStack(spacing: 10) {
                 IconBadge(
                     systemName: resolver.origin == .direct ? "globe" : "puzzlepiece.extension",
                     tint: resolver.isEnabled ? (resolver.origin == .direct ? .blue : .indigo) : .secondary,
                     size: 36, cornerRadius: 8
                 )
                 VStack(alignment: .leading, spacing: 4) {
+                    Text(resolver.manifest.name).font(.headline)
                     HStack(spacing: 6) {
-                        Text(resolver.manifest.name).font(.subheadline.weight(.semibold))
-                        Text("v\(resolver.manifest.version)").font(.caption2.monospaced()).foregroundStyle(.secondary)
                         badge(for: resolver)
+                        Text("v\(resolver.manifest.version)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
-                    if let summary = resolver.manifest.summary {
-                        Text(summary).font(.caption).foregroundStyle(.secondary)
-                    }
-                    Text(resolver.manifest.hosts.joined(separator: ", "))
-                        .font(.caption2.monospaced()).foregroundStyle(.tertiary).lineLimit(1)
                 }
-                Spacer()
-                Toggle("", isOn: Binding(
+                Spacer(minLength: 0)
+                Toggle(resolver.manifest.name, isOn: Binding(
                     get: { resolver.isEnabled },
                     set: { enabled in
                         do { try store.setEnabled(enabled, id: resolver.id) }
@@ -166,31 +165,55 @@ public struct MediaResolversSettingsView: View {
                 ))
                 .labelsHidden()
             }
+            if let summary = resolver.manifest.summary {
+                Text(summary).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            #if os(iOS)
+            HStack(alignment: .top, spacing: 16) {
+                if !resolver.manifest.settings.isEmpty {
+                    Button(L("配置")) { editingResolver = resolver }.buttonStyle(.bordered)
+                }
+                DisclosureGroup(L("解析器详情")) {
+                    resolverDetails(resolver)
+                }
+            }
+            .font(.subheadline)
+            #else
+            resolverDetails(resolver)
+            #endif
+        }
+        .padding(14)
+        .nativeControlSurface()
+    }
 
-            HStack(spacing: 8) {
+    private func resolverDetails(_ resolver: InstalledMediaResolver) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            let hosts = resolver.manifest.hosts
+            let domains = hosts == ["*"] ? L("所有域名") : hosts.joined(separator: ", ")
+            Text(L("匹配域名：\(domains)"))
+            Text(resolver.id).font(.caption.monospaced())
+            HStack(spacing: 12) {
+                #if os(macOS)
                 if !resolver.manifest.settings.isEmpty {
                     Button(L("配置")) { editingResolver = resolver }
-                        .buttonStyle(.bordered).controlSize(.small)
                 }
+                #endif
                 if let script = resolver.script {
                     Button(L("复制脚本")) {
                         copyToPasteboard(script)
                         statusBanner = L("已复制“\(resolver.manifest.name)”脚本到剪贴板。")
                     }
-                    .buttonStyle(.bordered).controlSize(.small)
                 }
                 if resolver.origin == .custom || resolver.origin == .override {
                     Button(resolver.origin == .override ? L("恢复内置") : L("删除"), role: .destructive) {
                         deletingResolver = resolver
                     }
-                    .buttonStyle(.borderless).foregroundStyle(.red).controlSize(.small)
                 }
-                Spacer()
-                Text(resolver.id).font(.caption2.monospaced()).foregroundStyle(.tertiary)
             }
+            .buttonStyle(.bordered).controlSize(.small)
         }
-        .padding(14)
-        .nativeControlSurface()
+        .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func badge(for resolver: InstalledMediaResolver) -> some View {
@@ -207,7 +230,7 @@ public struct MediaResolversSettingsView: View {
             tint = .teal
         }
         return Text(title)
-            .font(.system(size: 10, weight: .semibold))
+            .font(.caption2.weight(.semibold))
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(tint.opacity(0.14), in: .capsule)
             .foregroundStyle(tint)

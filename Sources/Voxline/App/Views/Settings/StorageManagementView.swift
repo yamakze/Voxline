@@ -96,10 +96,14 @@ public struct StorageManagementView: View {
                     .frame(maxWidth: .infinity).padding(.vertical, 60)
                 }
             }
+            #if os(iOS)
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            #else
             .padding(24)
+            #endif
         }
         #if os(iOS)
-        .navigationTitle(L("存储管理"))
+        .navigationTitle(L("存储管理")).navigationBarTitleDisplayMode(.inline)
         #endif
         .disabled(isCleaning)
         .task(id: scanID) {
@@ -273,15 +277,26 @@ public struct StorageManagementView: View {
             if inventory.managedMedia.isEmpty {
                 emptyRow(L("本机受管目录中暂无导入的媒体副本。"))
             } else {
-                HStack(spacing: 10) {
+                #if os(iOS)
+                let searchLayout = AnyLayout(VStackLayout(spacing: 10))
+                #else
+                let searchLayout = AnyLayout(HStackLayout(spacing: 10))
+                #endif
+                searchLayout {
                     TextField(L("搜索文件名或关联任务…"), text: $mediaSearch).textFieldStyle(.roundedBorder)
                     Picker(L("排序"), selection: $sortBySize) {
                         Text(L("按大小")).tag(true)
                         Text(L("按名称")).tag(false)
                     }
-                    .pickerStyle(.segmented).labelsHidden().frame(width: 150)
+                    .pickerStyle(.segmented).labelsHidden()
+                    #if os(macOS)
+                    .frame(width: 150)
+                    #endif
                 }
 
+                if filtered.isEmpty {
+                    emptyRow(L("没有匹配的媒体，请尝试其他文件名或任务名。"))
+                }
                 StorageRows(count: filtered.count) { limit in
                     ForEach(filtered.prefix(limit)) { entry in
                         managedMediaRow(entry)
@@ -431,7 +446,7 @@ public struct StorageManagementView: View {
                     }
                 }
                 Spacer()
-                Text(formatBytes(bytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                Text(formatBytes(bytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
             }
             .padding(12).nativeControlSurface(cornerRadius: 10).contentShape(Rectangle())
         }
@@ -446,25 +461,33 @@ public struct StorageManagementView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("其他类别")).font(.headline)
             VStack(spacing: 8) {
-                HStack {
+                let models = HStack {
                     Label(L("语音识别模型"), systemImage: "cpu").font(.subheadline)
-                    Spacer()
-                    Text(formatBytes(inventory.modelBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Text(formatBytes(inventory.modelBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                     #if os(macOS)
                     if let onOpenModels {
                         Button(L("管理模型"), action: onOpenModels).buttonStyle(.bordered).controlSize(.small)
                     }
                     #else
-                    NavigationLink(L("管理模型")) { ModelManagementView() }.font(.subheadline)
+                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
                     #endif
                 }
-                .padding(12).nativeControlSurface(cornerRadius: 10)
+                #if os(iOS)
+                NavigationLink { ModelManagementView() } label: {
+                    models.padding(12).nativeControlSurface(cornerRadius: 10).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(L("管理模型"))
+                #else
+                models.padding(12).nativeControlSurface(cornerRadius: 10)
+                #endif
 
                 HStack {
                     Label(L("任务与字幕文档"), systemImage: "doc.text").font(.subheadline)
                     Spacer()
-                    Text(formatBytes(inventory.taskDocumentsBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
-                    Text(L("只读")).font(.caption2).foregroundStyle(.tertiary)
+                    Text(formatBytes(inventory.taskDocumentsBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+                    Text(L("只读")).font(.caption2).foregroundStyle(.secondary).fixedSize()
                 }
                 .padding(12).nativeControlSurface(cornerRadius: 10)
             }
@@ -619,11 +642,15 @@ private struct StorageGroup<Content: View>: View {
             if expanded { content().padding(.top, 8) }
         } label: {
             HStack {
-                Text(title).font(.headline)
-                Spacer()
+                Text(title).font(.headline).foregroundStyle(Color.primary)
+                if size != nil {
+                    Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(Color.secondary)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.secondary.opacity(0.12), in: .capsule).fixedSize()
+                }
+                Spacer(minLength: 4)
                 if let size {
-                    Text("(\(count))")
-                    Text(size).monospacedDigit()
+                    Text(size).monospacedDigit().foregroundStyle(Color.secondary).fixedSize()
                 } else {
                     Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
                 }

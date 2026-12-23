@@ -8,6 +8,8 @@ public struct AppearanceSettingsView: View {
     #if os(macOS)
     @State private var draftTintOpacity: Double
     @State private var isEditingTintOpacity = false
+    #else
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
     @State private var draftPlayerOpacity: Double
     @State private var isEditingPlayerOpacity = false
@@ -253,7 +255,7 @@ public struct AppearanceSettingsView: View {
     private var accentColorRow: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(L("强调色"))
-            HStack(spacing: 12) {
+            let options = Group {
                 ForEach(AccentColorOption.allCases) { option in
                     let isSelected = manager.accentColorOption == option
                     Button {
@@ -280,7 +282,8 @@ public struct AppearanceSettingsView: View {
                                 }
                             }
                             .frame(width: 28, height: 28)
-                            Text(option.label).font(.caption2).foregroundStyle(isSelected ? .primary : .secondary).lineLimit(1)
+                            Text(option.label).font(.caption2).foregroundStyle(isSelected ? .primary : .secondary)
+                                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
                         }
                         .frame(maxWidth: .infinity)
                         .contentShape(Rectangle())
@@ -290,6 +293,12 @@ public struct AppearanceSettingsView: View {
                     .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
             }
+            #if os(iOS)
+            let columns = horizontalSizeClass == .compact ? 3 : AccentColorOption.allCases.count
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: columns), spacing: 12) { options }
+            #else
+            HStack(spacing: 12) { options }
+            #endif
         }
     }
 

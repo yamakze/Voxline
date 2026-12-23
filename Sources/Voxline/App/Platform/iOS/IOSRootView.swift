@@ -31,7 +31,7 @@ public struct IOSRootView: View {
                 ProgressView().task {
                     do {
                         try await preview.seed(library)
-                        if [.settings, .appearance, .storage].contains(preview) { selectedTab = .settings }
+                        if [.settings, .appearance, .storage, .resolvers].contains(preview) { selectedTab = .settings }
                         self.preview = nil
                     } catch { previewError = String(describing: error) }
                 }

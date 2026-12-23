@@ -5,6 +5,7 @@ import VoxlineMedia
 
 enum IOSPreviewScene: String {
     case empty, tasks, detail, proofreading, settings
+    case resolvers = "settings.resolvers"
     case storage = "settings.storage"
     case appearance = "settings.appearance"
 
