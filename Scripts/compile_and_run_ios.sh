@@ -10,7 +10,7 @@ if [[ "${1:-}" == --list ]]; then
     xcrun simctl list devices available
     exit
 fi
-if (( $# > 2 )); then
+if (( $# > 5 )); then
     echo "Usage: Scripts/compile_and_run_ios.sh [simulator-UDID] [debug|release] | --list" >&2
     exit 2
 fi
@@ -21,40 +21,107 @@ case "$configuration" in
     debug|release) ;;
     *) echo "Configuration must be debug or release." >&2; exit 2 ;;
 esac
-# Default to the iPhone 17 Pro; other devices can be selected explicitly by UDID.
-device_id=$(xcrun simctl list devices available --json | python3 -c '
+action="${3:-ios-run}"
+scene="${4:-tasks}"
+shot="${5:-after}"
+model="iPhone 17 Pro"
+bundle=dev.voxline.ios
+output=.build/ios/ui
+if [[ "$action" != ios-run ]]; then
+    model="iPhone 17"
+    bundle=dev.voxline.ios.preview
+    case "$scene" in
+        tasks|empty|detail|proofreading|settings|settings.storage|settings.appearance) ;;
+        *) echo "Unknown scene: $scene" >&2; exit 1 ;;
+    esac
+    [[ ! -L .build && ! -L .build/ios && ! -L "$output" ]] || {
+        echo "Refusing redirected preview directory: $output" >&2; exit 1;
+    }
+fi
+device_info=$(xcrun simctl list devices available --json | python3 -c '
 import json, sys
 devices = [d for runtime, group in json.load(sys.stdin)["devices"].items()
            if ".iOS-" in runtime for d in group if d["isAvailable"]]
-requested = sys.argv[1]
+requested, model = sys.argv[1:]
 if requested:
     selected = next((d for d in devices if d["udid"] == requested), None)
 else:
-    selected = next((d for d in devices if d["name"] == "iPhone 17 Pro" and d["state"] == "Booted"), None)
+    selected = next((d for d in devices if d["name"] == model and d["state"] == "Booted"), None)
     if selected is None:
-        selected = next((d for d in devices if d["name"] == "iPhone 17 Pro"), None)
+        selected = next((d for d in devices if d["name"] == model), None)
 if selected is None:
-    sys.exit("找不到目标 iOS 模拟器；用 --list 查看设备，并指定 UDID，或在 Xcode 创建 iPhone 17 Pro。")
-print(selected["udid"])
-' "$device_id")
-
-./Scripts/build-ios.sh simulator "$configuration" "platform=iOS Simulator,id=$device_id"
+    sys.exit(f"Missing {model} simulator. Use --list and SIMULATOR_UDID.")
+print(selected["udid"], selected["state"])
+' "$device_id" "$model")
+read -r device_id device_state <<< "$device_info"
+destination="platform=iOS Simulator,id=$device_id"
+case "$action" in
+    ios-run) Scripts/build-ios.sh simulator "$configuration" "$destination" ;;
+    ios-ui) VOXLINE_UI_ACTION=run Scripts/build-ios.sh simulator debug "$destination" ;;
+    ios-ui-test)
+        mkdir -p "$output"
+        rm -rf "$output/Test.xcresult"
+        VOXLINE_UI_ACTION=test Scripts/build-ios.sh simulator debug "$destination"
+        exit ;;
+    ios-shot)
+        [[ "$shot" == before || "$shot" == after ]] || exit 1
+        exec swift Scripts/capture-ui.swift --platform ios --device "$device_id" --output "$output/gallery" --page "$scene-$shot" ;;
+    ios-scene|ios-ui-clean) ;;
+    *) exit 1 ;;
+esac
 case "$configuration" in
     debug) xcode_configuration=Debug ;;
     release) xcode_configuration=Release ;;
 esac
 app_bundle="$PWD/.build/ios/simulator/DerivedData/Build/Products/$xcode_configuration-iphonesimulator/Voxline.app"
-device_state=$(xcrun simctl list devices available --json | python3 -c '
-import json, sys
-print(next(d["state"] for group in json.load(sys.stdin)["devices"].values()
-           for d in group if d["udid"] == sys.argv[1]))
-' "$device_id")
+if [[ "$action" == ios-ui || "$action" == ios-scene ]]; then
+    [[ "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app_bundle/Info.plist")" == "$bundle" ]] || {
+        echo "Run make ios-ui first." >&2; exit 1;
+    }
+    case "${UI_THEME:-system}" in
+        system) mode=0 ;;
+        light) mode=1 ;;
+        dark) mode=2 ;;
+        *) echo "UI_THEME must be system, light or dark" >&2; exit 1 ;;
+    esac
+    set -- -voxline.appearance.mode "$mode"
+    case "${UI_LANGUAGE:-system}" in
+        system) ;;
+        en|zh-Hans) set -- "$@" -AppleLanguages "($UI_LANGUAGE)" ;;
+        *) echo "UI_LANGUAGE must be system, en or zh-Hans" >&2; exit 1 ;;
+    esac
+    case "${UI_SIZE:-system}" in
+        system) ;;
+        large) set -- "$@" -UIPreferredContentSizeCategoryName UICTContentSizeCategoryXXXL ;;
+        *) echo "UI_SIZE must be system or large" >&2; exit 1 ;;
+    esac
+else
+    set --
+fi
 if [[ "$device_state" == Shutdown ]]; then
     xcrun simctl boot "$device_id"
 fi
 xcrun simctl bootstatus "$device_id" -b
+if [[ "$action" != ios-run ]]; then
+    apps=$(xcrun simctl listapps "$device_id")
+    for id in "$bundle" dev.voxline.ios-uitests.xctrunner; do
+        if [[ "$apps" == *"\"$id\" ="* ]]; then
+            echo "Uninstalling $id from $device_id"
+            xcrun simctl uninstall "$device_id" "$id"
+        fi
+    done
+    if [[ "$action" == ios-ui-clean ]]; then
+        if [[ "$device_state" == Shutdown ]]; then xcrun simctl shutdown "$device_id"; fi
+        exec Scripts/clean.sh simulator
+    fi
+fi
 open -a Simulator --args -CurrentDeviceUDID "$device_id"
 xcrun simctl install "$device_id" "$app_bundle"
 # Replacing the installed app preserves its sandbox data; launch terminates an old instance.
-xcrun simctl launch --terminate-running-process "$device_id" dev.voxline.ios
+if [[ "$action" != ios-run ]]; then
+    data=$(xcrun simctl get_app_container "$device_id" "$bundle" data)
+    cp Tests/VoxlineMediaTests/Fixtures/multi-audio.mov "$data/Documents/preview.mov"
+    export SIMCTL_CHILD_VOXLINE_SCENE="$scene"
+fi
+xcrun simctl launch --terminate-running-process "$device_id" "$bundle" "$@"
 echo "已在模拟器启动 Voxline：$device_id"

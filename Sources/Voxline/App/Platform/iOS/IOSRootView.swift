@@ -15,9 +15,36 @@ public struct IOSRootView: View {
         case settings
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var preview = IOSPreviewScene.current
+    @State private var previewError: String?
+    #endif
+
     public init() {}
 
     public var body: some View {
+        #if DEBUG && targetEnvironment(simulator)
+        if let preview {
+            if let previewError {
+                Text(verbatim: previewError)
+            } else {
+                ProgressView().task {
+                    do {
+                        try await preview.seed(library)
+                        if [.settings, .appearance, .storage].contains(preview) { selectedTab = .settings }
+                        self.preview = nil
+                    } catch { previewError = String(describing: error) }
+                }
+            }
+        } else {
+            tabs
+        }
+        #else
+        tabs
+        #endif
+    }
+
+    private var tabs: some View {
         TabView(selection: $selectedTab) {
             IOSTaskLibraryView()
                 .tabItem {

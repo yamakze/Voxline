@@ -16,6 +16,15 @@ struct IOSTaskLibraryView: View {
     @State private var sharing = IOSExportHelper()
     @State private var conflictResolutionTaskID: UUID?
 
+    #if DEBUG && targetEnvironment(simulator)
+    init() {
+        if let scene = IOSPreviewScene.current, [.detail, .proofreading].contains(scene),
+           let task = IOSTaskLibrary.shared.tasks.first(where: { !$0.items.isEmpty && $0.items[0].hasSourceSubtitles }) {
+            _navigationPath = State(initialValue: NavigationPath([task.id]))
+        }
+    }
+    #endif
+
     var body: some View {
         NavigationStack(path: $navigationPath) {
             Group {
@@ -199,6 +208,16 @@ private struct IOSTaskDetailView: View {
     @State private var sharing = IOSExportHelper()
     @State private var changingCloudService = false
     @State private var selectedMediaID: UUID?
+
+    #if DEBUG && targetEnvironment(simulator)
+    init(library: IOSTaskLibrary, taskID: UUID) {
+        self.library = library
+        self.taskID = taskID
+        if IOSPreviewScene.current == .proofreading {
+            _selectedMediaID = State(initialValue: library.task(taskID)?.items.first?.id)
+        }
+    }
+    #endif
 
     private var fileState: TaskSyncCoordinator.FileState? {
         library.storage.url(for: taskID).flatMap { syncSettings.fileStates[$0.standardizedFileURL] }

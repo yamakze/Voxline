@@ -13,14 +13,22 @@ done
 
 echo "Before:"
 du -sh .build
-# Keep SwiftPM repositories, checkouts, binary artifacts and workspace state.
-for path in .build .build/index-build; do
-    rm -rf "$path"/{arm64,x86_64}-apple-macosx "$path"/{debug,release,plugins} \
-        "$path"/{debug,release,plugin-tools}.yaml "$path"/build.db
-done
-rm -rf .build/{localization,packaging}
-# Keep Xcode's SourcePackages and build logs for both simulator and IPA builds.
-for path in .build/ios/{simulator,device}/DerivedData; do
+echo "Removing .build/ios/ui (preview gallery and UI test result)"
+rm -rf .build/ios/ui
+platforms=(simulator)
+if [[ "${1:-}" != simulator ]]; then
+    platforms+=(device)
+    # Keep SwiftPM repositories, checkouts, binary artifacts and workspace state.
+    for path in .build .build/index-build; do
+        rm -rf "$path"/{arm64,x86_64}-apple-macosx "$path"/{debug,release,plugins} \
+            "$path"/{debug,release,plugin-tools}.yaml "$path"/build.db
+    done
+    rm -rf .build/{localization,packaging}
+fi
+# Preserve SourcePackages so the next preview works offline.
+for platform in "${platforms[@]}"; do
+    path=".build/ios/$platform/DerivedData"
+    echo "Removing $path build products, indexes and caches"
     rm -rf "$path"/{Build,Index.noindex,ModuleCache.noindex,CompilationCache.noindex,SDKStatCaches.noindex}
 done
 echo "After:"

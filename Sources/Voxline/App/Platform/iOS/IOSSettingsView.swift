@@ -3,6 +3,10 @@ import SwiftUI
 import VoxlineCore
 
 struct IOSSettingsView: View {
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var showStorage = IOSPreviewScene.current == .storage
+    @State private var showAppearance = IOSPreviewScene.current == .appearance
+    #endif
     var body: some View {
         Form {
             Section(String(localized: "外观", bundle: appLocalizationBundle)) {
@@ -26,6 +30,10 @@ struct IOSSettingsView: View {
             }
         }
         .navigationTitle(String(localized: "设置", bundle: appLocalizationBundle))
+        #if DEBUG && targetEnvironment(simulator)
+        .navigationDestination(isPresented: $showStorage) { StorageManagementView() }
+        .navigationDestination(isPresented: $showAppearance) { AppearanceSettingsView() }
+        #endif
     }
 }
 

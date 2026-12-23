@@ -28,5 +28,15 @@ final class VoxlineIOSUITests: XCTestCase {
             XCTAssertTrue(navBar.waitForExistence(timeout: 5), "Expected navigation bar \(expectedNavTitles) after tapping tab \(index)")
             XCTAssertEqual(app.state, .runningForeground)
         }
+
+        let titles = ["存储管理", "Storage Management"]
+        let storage = NSPredicate(format: "identifier IN %@ OR label IN %@", titles, titles)
+        let link = app.buttons.matching(storage).firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        let storageBar = app.navigationBars.matching(storage).firstMatch
+        XCTAssertTrue(storageBar.waitForExistence(timeout: 5))
+        storageBar.buttons.firstMatch.tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
     }
 }
