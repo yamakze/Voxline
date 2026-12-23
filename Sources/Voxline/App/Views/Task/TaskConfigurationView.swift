@@ -42,7 +42,7 @@ public struct TaskConfigurationView: View {
         _session = State(initialValue: TaskConfigurationSession(task: task()))
     }
 
-    private var sheetTitle: String { session.originalTask.items.isEmpty ? L("新建任务") : L("任务准备") }
+    private var sheetTitle: String { session.originalTask.items.isEmpty ? L("新建任务") : L("编辑任务") }
     private var importingMedia: Bool {
         #if os(iOS)
         photoImportTask != nil || session.isInspecting
@@ -76,7 +76,7 @@ public struct TaskConfigurationView: View {
                     let totalCount = session.existingItems.count + session.candidates.count
                     Picker("", selection: $iosActiveTab) {
                         Text(L("媒体 (\(totalCount))")).tag(0)
-                        Text(L("参数")).tag(1)
+                        Text(L("处理选项")).tag(1)
                     }
                     .pickerStyle(.segmented).padding(.horizontal, 16).padding(.vertical, 8)
                     Divider()
@@ -101,7 +101,7 @@ public struct TaskConfigurationView: View {
             Button(session.originalTask.startedAt == nil ? L("保存草稿") : L("保存参数")) { saveTask = Task { await commitTask() } }
                 .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(saveDisabled)
             #else
-            Button(session.originalTask.startedAt == nil ? L("保存任务") : L("保存参数")) { saveTask = Task { await commitTask() } }
+            Button(L("保存")) { saveTask = Task { await commitTask() } }
                 .bold().disabled(saveDisabled)
             #endif
         }
@@ -196,12 +196,12 @@ public struct TaskConfigurationView: View {
                 if totalCount > 0 { Text("(\(totalCount))").font(.caption).foregroundStyle(.secondary) }
                 Spacer()
                 #if os(iOS)
-                Menu {
-                    Button { showMediaImporter = true } label: { Label(L("从“文件”选择…"), systemImage: "folder") }
-                    Button { showPhotoPicker = true } label: { Label(L("从相册选择视频…"), systemImage: "photo.on.rectangle") }
-                    Button { showURLImporter = true } label: { Label(L("从链接导入…"), systemImage: "link.badge.plus") }
-                } label: { Label(L("添加…"), systemImage: "plus") }
+                if totalCount > 0 {
+                    Menu {
+                        mediaSourceButtons
+                    } label: { Label(L("添加媒体"), systemImage: "plus") }
                     .buttonStyle(.bordered).controlSize(.small).disabled(importingMedia)
+                }
                 #else
                 HStack(spacing: 6) {
                     Button { showURLImporter = true } label: { Label(L("从链接…"), systemImage: "link.badge.plus") }
@@ -490,31 +490,38 @@ public struct TaskConfigurationView: View {
     }
     #endif
 
+    #if os(iOS)
+    @ViewBuilder
+    private var mediaSourceButtons: some View {
+        Button { showMediaImporter = true } label: { Label(L("选择文件"), systemImage: "folder") }
+        Button { showPhotoPicker = true } label: { Label(L("从相册选择视频"), systemImage: "photo.on.rectangle") }
+        Button { showURLImporter = true } label: { Label(L("从链接导入"), systemImage: "link.badge.plus") }
+    }
+    #endif
+
     private var emptyMediaDropZone: some View {
         VStack(spacing: 14) {
             IconBadge(systemName: isDropTargeted ? "arrow.down.circle.fill" : "waveform.badge.plus",
                       tint: isDropTargeted ? .accentColor : .secondary, size: 58, cornerRadius: 16)
+            #if os(iOS)
+            Text(L("添加音频或视频")).font(.headline)
+            VStack(alignment: .leading, spacing: 0) {
+                mediaSourceButtons.frame(minHeight: 44)
+            }
+            #else
             VStack(spacing: 5) {
                 Text(L("拖入音视频文件")).font(.system(size: 14, weight: .semibold)).foregroundStyle(isDropTargeted ? Color.accentColor : Color.primary)
                 Text(L("支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式")).font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
             }
             HStack(spacing: 10) {
-                #if os(iOS)
-                Button { showMediaImporter = true } label: { Label(L("选择文件…"), systemImage: "folder") }
-                    .buttonStyle(.bordered).controlSize(.small)
-                Button { showPhotoPicker = true } label: { Label(L("从相册选择"), systemImage: "photo.on.rectangle") }
-                    .buttonStyle(.borderedProminent).controlSize(.small)
-                Button { showURLImporter = true } label: { Label(L("从链接导入"), systemImage: "link.badge.plus") }
-                    .buttonStyle(.bordered).controlSize(.small)
-                #else
                 Button { showMediaImporter = true } label: { Label(L("选择文件…"), systemImage: "folder") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                 Button { showURLImporter = true } label: { Label(L("从链接导入…"), systemImage: "link.badge.plus") }
                     .buttonStyle(.bordered).controlSize(.small)
-                #endif
             }
-            .disabled(importingMedia)
+            #endif
         }
+        .disabled(importingMedia)
         .padding(.vertical, 36).padding(.horizontal, 20).frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(isDropTargeted ? Color.accentColor.opacity(0.06) : Color.secondary.opacity(0.02)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(

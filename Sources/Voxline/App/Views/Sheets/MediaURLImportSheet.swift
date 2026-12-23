@@ -3,8 +3,6 @@ import VoxlineCore
 import VoxlineMedia
 #if os(macOS)
 import AppKit
-#else
-import UIKit
 #endif
 
 struct MediaURLImportSheet: View {
@@ -32,6 +30,9 @@ struct MediaURLImportSheet: View {
 
     var body: some View {
         ModalSheetScaffold(title: L("从链接导入"), icon: "link.badge.plus", width: 640, minHeight: 460, maxHeight: 620) {
+            #if os(iOS)
+            importForm
+            #else
             VStack(spacing: 0) {
                 if let errorMessage = errorMessage ?? store.errorMessage {
                     InlineBanner(errorMessage, tone: .error, icon: "exclamationmark.circle")
@@ -42,31 +43,22 @@ struct MediaURLImportSheet: View {
                     HStack(spacing: 8) {
                         TextField(L("输入视频、音频或播客链接"), text: $urlText)
                             .textFieldStyle(.roundedBorder)
-                            #if os(iOS)
-                            .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                            #endif
                             .onSubmit { startResolve() }
                             .disabled(isResolving || isDownloading)
                         Button(L("粘贴")) { pasteURL() }
                             .buttonStyle(.bordered).controlSize(.small)
                             .disabled(isResolving || isDownloading)
-                        Button(isResolving ? L("解析中…") : L("解析")) { startResolve() }
+                        resolveButton
                             .buttonStyle(.borderedProminent).controlSize(.small)
-                            .disabled(isResolving || isDownloading || urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
 
                     HStack(spacing: 12) {
-                        Picker(L("解析器"), selection: $selectedResolverID) {
-                            Text(L("自动匹配")).tag(nil as String?)
-                            ForEach(store.resolvers.filter(\.isEnabled)) { resolver in
-                                Text(resolver.manifest.name).tag(Optional(resolver.id))
-                            }
-                        }
-                        .frame(maxWidth: 220)
-                        .disabled(isResolving || isDownloading)
+                        resolverPicker
+                            .frame(maxWidth: 220)
+                            .disabled(isResolving || isDownloading)
 
-                        Toggle(L("优先仅音频"), isOn: $preferAudioOnly)
-                            .toggleStyleCheckboxIfMac()
+                        Toggle(L("优先下载音频"), isOn: $preferAudioOnly)
+                            .toggleStyle(.checkbox)
                             .disabled(isResolving || isDownloading)
 
                         Spacer()
@@ -84,7 +76,11 @@ struct MediaURLImportSheet: View {
 
                 contentArea
             }
+            #endif
         } footerLeading: {
+            #if os(iOS)
+            cancelButton
+            #else
             if isDownloading {
                 HStack(spacing: 8) {
                     if let progress = downloadProgress {
@@ -97,14 +93,14 @@ struct MediaURLImportSheet: View {
             } else if let resolved {
                 Text(L("匹配解析器：\(resolved.resolverName)")).font(.caption).foregroundStyle(.secondary)
             }
+            #endif
         } footerTrailing: {
-            Button(L("取消")) {
-                activeTask?.cancel()
-                dismiss()
-            }
-            Button(L("下载并导入")) { startDownload() }
-                .buttonStyle(.borderedProminent)
-                .disabled(isResolving || isDownloading || selectedItemIDs.isEmpty)
+            #if os(macOS)
+            cancelButton
+            downloadButton.buttonStyle(.borderedProminent)
+            #else
+            if resolved == nil { resolveButton }
+            #endif
         }
         .sheet(isPresented: $showResolverSettings) {
             NavigationStack {
@@ -145,7 +141,11 @@ struct MediaURLImportSheet: View {
             }
         }
         .onChange(of: store.resolvers) {
-            guard !isDownloading, !isResolving, let resolved else { return }
+            guard !isDownloading, !isResolving else { return }
+            if let selectedResolverID, !store.resolvers.contains(where: { $0.id == selectedResolverID && $0.isEnabled }) {
+                self.selectedResolverID = nil
+            }
+            guard let resolved else { return }
             if !store.resolvers.contains(where: { $0.id == resolved.resolverID && $0.isEnabled }) {
                 clearResults()
             }
@@ -153,6 +153,94 @@ struct MediaURLImportSheet: View {
         .onDisappear { activeTask?.cancel() }
     }
 
+    private var resolverPicker: some View {
+        Picker(L("解析器"), selection: $selectedResolverID) {
+            Text(L("自动匹配")).tag(nil as String?)
+            ForEach(store.resolvers.filter(\.isEnabled)) { resolver in
+                Text(resolver.manifest.name).tag(Optional(resolver.id))
+            }
+        }
+    }
+
+    private var resolveButton: some View {
+        Button(L("解析")) { startResolve() }
+            .disabled(isResolving || isDownloading || urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+    }
+
+    private var cancelButton: some View {
+        Button(L("取消"), role: .cancel) {
+            activeTask?.cancel()
+            dismiss()
+        }
+    }
+
+    private var downloadButton: some View {
+        Button(L("下载并导入")) { startDownload() }
+            .disabled(isResolving || isDownloading || selectedItemIDs.isEmpty)
+    }
+
+    #if os(iOS)
+    @FocusState private var editingURL: Bool
+
+    private var importForm: some View {
+        Form {
+            Section {
+                HStack {
+                    TextField(L("输入视频、音频或播客链接"), text: $urlText)
+                        .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .focused($editingURL).submitLabel(.go).onSubmit { startResolve() }
+                    PasteButton(payloadType: String.self) { values in
+                        if let text = values.first { urlText = text.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    }
+                    .labelStyle(.iconOnly)
+                }
+            } header: {
+                Text(L("媒体链接"))
+            } footer: {
+                if resolved == nil {
+                    Text(L("支持音视频直链、播客 RSS 和哔哩哔哩链接。解析后可选择要下载的内容。"))
+                }
+            }
+            .disabled(isResolving || isDownloading)
+            Section {
+                Toggle(L("优先下载音频"), isOn: $preferAudioOnly)
+                DisclosureGroup(L("高级选项")) {
+                    resolverPicker
+                    Button { showResolverSettings = true } label: {
+                        Label(L("管理解析器"), systemImage: "puzzlepiece.extension")
+                    }
+                }
+            }
+            .disabled(isResolving || isDownloading)
+            if let message = errorMessage ?? store.errorMessage {
+                InlineBanner(message, tone: .error, icon: "exclamationmark.circle")
+            }
+            if isResolving {
+                ProgressView(L("正在解析媒体链接…"))
+            } else if let resolved {
+                Section {
+                    resolvedItems(resolved)
+                } header: {
+                    Text(L("匹配解析器：\(resolved.resolverName)"))
+                }
+            }
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .safeAreaInset(edge: .bottom) {
+            if resolved != nil {
+                VStack(spacing: 8) {
+                    if isDownloading {
+                        Text(downloadStatusText ?? L("正在下载媒体…")).font(.subheadline).lineLimit(2)
+                        ProgressView(value: downloadProgress)
+                    } else {
+                        downloadButton.buttonStyle(.borderedProminent).controlSize(.large)
+                    }
+                }
+                .frame(maxWidth: .infinity).padding().background(.bar)
+            }
+        }
+    }
+    #else
     @ViewBuilder
     private var contentArea: some View {
         if isResolving {
@@ -164,26 +252,7 @@ struct MediaURLImportSheet: View {
         } else if let resolved {
             ScrollView {
                 VStack(alignment: .leading, spacing: 10) {
-                    if resolved.items.count > 1 {
-                        HStack {
-                            Text(resolved.title ?? L("解析结果")).font(.subheadline.weight(.semibold))
-                            Spacer()
-                            Button(selectedItemIDs.count == resolved.items.count ? L("取消全选") : L("全选")) {
-                                if selectedItemIDs.count == resolved.items.count {
-                                    selectedItemIDs.removeAll()
-                                } else {
-                                    selectedItemIDs = Set(resolved.items.map(\.id))
-                                }
-                            }
-                            .buttonStyle(.borderless).font(.caption)
-                            .disabled(isDownloading)
-                        }
-                        .padding(.horizontal, 4)
-                    }
-
-                    ForEach(resolved.items) { item in
-                        itemRow(item)
-                    }
+                    resolvedItems(resolved)
                 }
                 .padding(14)
             }
@@ -199,45 +268,72 @@ struct MediaURLImportSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+    #endif
+
+    @ViewBuilder
+    private func resolvedItems(_ resolved: ResolvedMediaCollection) -> some View {
+        if resolved.items.count > 1 {
+            HStack {
+                Text(resolved.title ?? L("解析结果")).font(.subheadline.weight(.semibold))
+                Spacer()
+                Button(selectedItemIDs.count == resolved.items.count ? L("取消全选") : L("全选")) {
+                    if selectedItemIDs.count == resolved.items.count {
+                        selectedItemIDs.removeAll()
+                    } else {
+                        selectedItemIDs = Set(resolved.items.map(\.id))
+                    }
+                }
+                .buttonStyle(.borderless).font(.caption)
+                .disabled(isDownloading)
+            }
+            .padding(.horizontal, 4)
+        }
+
+        ForEach(resolved.items) { item in
+            itemRow(item)
+        }
+    }
 
     private func itemRow(_ item: ResolvedMediaItem) -> some View {
         let isSelected = selectedItemIDs.contains(item.id)
         let activeStreamID = selectedStreamIDs[item.id] ?? item.streams.first?.id
         let activeStream = item.streams.first { $0.id == activeStreamID } ?? item.streams.first
         return VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Button {
-                    if isSelected { selectedItemIDs.remove(item.id) } else { selectedItemIDs.insert(item.id) }
-                } label: {
+            Button {
+                if isSelected { selectedItemIDs.remove(item.id) } else { selectedItemIDs.insert(item.id) }
+            } label: {
+                HStack(spacing: 10) {
                     Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                }
-                .buttonStyle(.plain)
-                .disabled(isDownloading)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(item.title).font(.system(size: 13, weight: .semibold)).lineLimit(2)
-                    if let stream = activeStream {
-                        HStack(spacing: 6) {
-                            Text(stream.kind == .video ? L("视频") : L("音频"))
-                                .font(.system(size: 10, weight: .bold))
-                                .padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.secondary.opacity(0.14), in: .capsule)
-                            Text(stream.format.rawValue.uppercased()).font(.caption2.monospaced())
-                            if let bytes = stream.byteCount, bytes > 0 {
-                                Text("•").foregroundStyle(.tertiary)
-                                Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                        .accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(item.title).font(.subheadline.weight(.semibold)).lineLimit(2)
+                        if let stream = activeStream {
+                            HStack(spacing: 6) {
+                                Text(stream.kind == .video ? L("视频") : L("音频"))
+                                    .font(.caption2.bold())
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Color.secondary.opacity(0.14), in: .capsule)
+                                Text(stream.format.rawValue.uppercased()).font(.caption2.monospaced())
+                                if let bytes = stream.byteCount, bytes > 0 {
+                                    Text("•").foregroundStyle(.tertiary)
+                                    Text(ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                }
                             }
+                            .font(.caption2).foregroundStyle(.secondary)
                         }
-                        .font(.caption2).foregroundStyle(.secondary)
                     }
+                    Spacer()
                 }
-                Spacer()
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .disabled(isDownloading)
 
             if item.streams.count > 1 {
-                Picker(L("流选择"), selection: Binding(
+                Picker(L("媒体格式"), selection: Binding(
                     get: { activeStreamID ?? item.streams[0].id },
                     set: { selectedStreamIDs[item.id] = $0 }
                 )) {
@@ -245,12 +341,11 @@ struct MediaURLImportSheet: View {
                         Text(streamLabel(stream)).tag(stream.id)
                     }
                 }
-                .controlSize(.small)
                 .disabled(isDownloading)
             }
 
             if !item.subtitles.isEmpty {
-                Picker(L("附带字幕"), selection: Binding<UUID?>(
+                Picker(L("字幕"), selection: Binding<UUID?>(
                     get: { selectedSubtitleIDs[item.id] },
                     set: { selectedSubtitleIDs[item.id] = $0 }
                 )) {
@@ -259,12 +354,15 @@ struct MediaURLImportSheet: View {
                         Text(subtitle.label).tag(Optional(subtitle.id))
                     }
                 }
-                .controlSize(.small)
                 .disabled(isDownloading)
             }
         }
+        #if os(macOS)
         .padding(10)
         .background(Color.voxlineControlBackground, in: .rect(cornerRadius: 8))
+        #else
+        .pickerStyle(.menu)
+        #endif
     }
 
     private func streamLabel(_ stream: ResolvedMediaStream) -> String {
@@ -274,16 +372,14 @@ struct MediaURLImportSheet: View {
         return stream.label
     }
 
+    #if os(macOS)
     private func pasteURL() {
-        #if os(macOS)
         let text = NSPasteboard.general.string(forType: .string)
-        #else
-        let text = UIPasteboard.general.string
-        #endif
         if let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty {
             urlText = trimmed
         }
     }
+    #endif
 
     private func clearResults() {
         resolved = nil
@@ -295,6 +391,10 @@ struct MediaURLImportSheet: View {
 
     private func startResolve() {
         let trimmed = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !isResolving, !isDownloading, !trimmed.isEmpty else { return }
+        #if os(iOS)
+        editingURL = false
+        #endif
         guard let url = URL(string: trimmed) else {
             errorMessage = MediaResolverError.invalidURL.localizedDescription
             return
@@ -367,17 +467,5 @@ struct MediaURLImportSheet: View {
                 errorMessage = error.localizedDescription
             }
         }
-    }
-}
-
-private extension Toggle {
-    @MainActor
-    @ViewBuilder
-    func toggleStyleCheckboxIfMac() -> some View {
-        #if os(macOS)
-        self.toggleStyle(.checkbox)
-        #else
-        self
-        #endif
     }
 }

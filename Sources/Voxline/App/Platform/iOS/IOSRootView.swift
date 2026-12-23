@@ -48,7 +48,7 @@ public struct IOSRootView: View {
         TabView(selection: $selectedTab) {
             IOSTaskLibraryView()
                 .tabItem {
-                    Label(String(localized: "任务", bundle: appLocalizationBundle), systemImage: "tray.full")
+                    Label(String(localized: "任务列表", bundle: appLocalizationBundle), systemImage: "tray.full")
                 }
                 .tag(IOSTab.tasks)
 

@@ -98,7 +98,7 @@ public struct MediaRelinkSheet: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
-            Button(L("选择本地文件…")) { showMediaImporter = true }.disabled(isInspecting || isCommitting)
+            Button(L("选择本地文件")) { showMediaImporter = true }.disabled(isInspecting || isCommitting)
             if isInspecting {
                 HStack { ProgressView().controlSize(.small); Text(L("检查媒体…")).font(.caption).foregroundStyle(.secondary) }
             }
@@ -126,7 +126,7 @@ public struct MediaRelinkSheet: View {
                 } else if isInspecting {
                     ProgressView(L("检查媒体…"))
                 }
-                Button(L("重新选择…")) { showMediaImporter = true }.disabled(isInspecting || isCommitting)
+                Button(L("重新选择")) { showMediaImporter = true }.disabled(isInspecting || isCommitting)
             }
             if let errorMessage {
                 Section {

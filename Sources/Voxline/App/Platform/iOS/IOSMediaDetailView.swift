@@ -243,7 +243,7 @@ struct IOSMediaDetailView: View {
                 if item.cues.isEmpty {
                     VStack(spacing: 12) {
                         ContentUnavailableView(L("暂无字幕内容"), systemImage: "character.bubble")
-                        Button(L("导入原文字幕…")) { session.sheet = .original }
+                        Button(L("导入原文字幕")) { session.sheet = .original }
                             .buttonStyle(.borderedProminent).controlSize(.small).disabled(library.queue.taskID == taskID || item.media == nil)
                     }
                     .padding(.vertical, 30)
@@ -304,24 +304,28 @@ struct IOSMediaDetailView: View {
 
     private func mediaActionMenu(_ item: TaskMediaItem) -> some View {
         Menu {
-            Button(L("添加字幕…"), systemImage: "plus") { session.sheet = .insertion(startSeconds: playback.currentTimeSeconds) }.disabled(library.queue.taskID == taskID)
+            Button(L("添加字幕"), systemImage: "plus") { session.sheet = .insertion(startSeconds: playback.currentTimeSeconds) }.disabled(library.queue.taskID == taskID)
             if !item.cues.isEmpty {
-                Button(L("选择字幕…"), systemImage: "checkmark.circle") { withAnimation(.easeInOut(duration: 0.2)) { session.isSelecting = true } }
+                Button(L("选择字幕"), systemImage: "checkmark.circle") { withAnimation(.easeInOut(duration: 0.2)) { session.isSelecting = true } }
                     .disabled(library.queue.taskID == taskID)
             }
             Divider()
             SubtitleImportActions(session: session, item: item, isDisabled: library.queue.taskID == taskID || session.editingSnapshot != nil)
             Divider()
             Menu {
-                Button(L("导出原文字幕 (.srt)"), systemImage: "doc.text") { shareSRT(kind: .source, item: item) }.disabled(item.cues.isEmpty)
-                Button(L("导出译文字幕 (.srt)"), systemImage: "doc.text.fill") { shareSRT(kind: .translation, item: item) }.disabled(item.cues.isEmpty)
-                Button(L("导出双语字幕 (.srt)"), systemImage: "doc.on.doc") { shareSRT(kind: .bilingual, item: item) }.disabled(item.cues.isEmpty)
+                Section(L("导出 SRT 字幕")) {
+                    Button(L("原文"), systemImage: "doc.text") { shareSRT(kind: .source, item: item) }
+                    Button(L("译文"), systemImage: "doc.text.fill") { shareSRT(kind: .translation, item: item) }
+                    Button(L("双语"), systemImage: "doc.on.doc") { shareSRT(kind: .bilingual, item: item) }
+                }
                 if item.kind == .video {
-                    Divider()
-                    Button(L("内封软字幕视频 (.mp4)…"), systemImage: "captions.bubble") { session.sheet = .embedding }.disabled(item.cues.isEmpty)
-                    Button(L("烧录字幕视频 (.mp4)…"), systemImage: "film") { session.sheet = .burnIn }.disabled(item.cues.isEmpty)
+                    Section(L("导出 MP4 视频")) {
+                        Button(L("内封软字幕视频"), systemImage: "captions.bubble") { session.sheet = .embedding }
+                        Button(L("烧录字幕视频"), systemImage: "film") { session.sheet = .burnIn }
+                    }
                 }
             } label: { Label(L("导出与分享"), systemImage: "square.and.arrow.up") }
+            .disabled(item.cues.isEmpty)
             Divider()
             if item.canRetranslate {
                 if session.hasUntranslatedCues {
@@ -331,15 +335,15 @@ struct IOSMediaDetailView: View {
                     .disabled(library.queue.taskID != nil)
                 }
                 if !item.cues.isEmpty {
-                    Button(L("重译全部字幕…"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = item.cues }.disabled(library.queue.taskID != nil)
+                    Button(L("重译全部字幕"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = item.cues }.disabled(library.queue.taskID != nil)
                 }
             }
             Divider()
-            Button(L("重新关联媒体…"), systemImage: "paperclip") { importingMedia = true }
+            Button(L("重新关联媒体"), systemImage: "paperclip") { importingMedia = true }
             if item.kind == .video {
-                Button(L("从相册关联视频…"), systemImage: "photo.on.rectangle") { importingPhotoVideo = true }
+                Button(L("从相册选择视频"), systemImage: "photo.on.rectangle") { importingPhotoVideo = true }
             }
-            Button(L("整体时间偏移…"), systemImage: "clock") { session.sheet = .offset }
+            Button(L("整体时间偏移"), systemImage: "clock") { session.sheet = .offset }
         } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             .menuIndicator(.hidden).accessibilityLabel(L("媒体操作"))
     }

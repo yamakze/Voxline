@@ -130,9 +130,9 @@ struct ProofreadingCueRow: View {
     @ViewBuilder
     private var actionMenuItems: some View {
         Button(L("编辑"), systemImage: "pencil") { session.beginEditing(cue) }.disabled(session.editingSnapshot?.id != nil)
-        Button(L("调整时间…"), systemImage: "timer") { session.sheet = .timing(cue) }.disabled(actionsDisabled)
-        Button(L("拆分字幕…"), systemImage: "scissors") { session.sheet = .splitting(cue) }.disabled(actionsDisabled)
-        if let nextCue = session.nextCue(after: cue) { Button(L("与下一句合并…"), systemImage: "arrow.triangle.merge") { session.sheet = .merging([cue, nextCue]) }.disabled(actionsDisabled) }
+        Button(L("调整时间"), systemImage: "timer") { session.sheet = .timing(cue) }.disabled(actionsDisabled)
+        Button(L("拆分字幕"), systemImage: "scissors") { session.sheet = .splitting(cue) }.disabled(actionsDisabled)
+        if let nextCue = session.nextCue(after: cue) { Button(L("与下一句合并"), systemImage: "arrow.triangle.merge") { session.sheet = .merging([cue, nextCue]) }.disabled(actionsDisabled) }
         if canRetranslate {
             Divider()
             Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { onRetranslate(cue) }.disabled(actionsDisabled)

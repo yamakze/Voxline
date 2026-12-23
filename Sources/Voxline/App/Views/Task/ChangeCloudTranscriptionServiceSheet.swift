@@ -38,7 +38,7 @@ struct ChangeCloudTranscriptionServiceSheet: View {
                     if store.services.isEmpty {
                         VStack(alignment: .leading, spacing: 8) {
                             Text(L("本机尚未配置任何云端转写服务。")).font(.callout).foregroundStyle(.secondary)
-                            Button(L("配置转写服务…")) { showManageServices = true }.buttonStyle(.bordered)
+                            Button(L("设置转写服务")) { showManageServices = true }.buttonStyle(.bordered)
                         }
                     } else {
                         Picker(L("选择新服务"), selection: $selectedServiceID) {
@@ -53,7 +53,7 @@ struct ChangeCloudTranscriptionServiceSheet: View {
                                  : L("更换后将保留已有转写成果与人工校对，后续未转写的音频将使用新配置。"))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
-                        Button(L("管理转写服务…")) { showManageServices = true }.font(.caption)
+                        Button(L("管理转写服务")) { showManageServices = true }.font(.caption)
                     }
                 }
                 if let errorMessage { Section { Text(errorMessage).font(.callout).foregroundStyle(.red) } }

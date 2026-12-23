@@ -55,10 +55,10 @@ public struct MediaResolversSettingsView: View {
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
-                    Button { showFileImporter = true } label: { Label(L("从文件导入脚本…"), systemImage: "doc.badge.plus") }
-                    Button { showURLImporter = true } label: { Label(L("从链接导入脚本…"), systemImage: "link.badge.plus") }
+                    Button { showFileImporter = true } label: { Label(L("从文件导入脚本"), systemImage: "doc.badge.plus") }
+                    Button { showURLImporter = true } label: { Label(L("从链接导入脚本"), systemImage: "link.badge.plus") }
                 } label: {
-                    Label(L("导入脚本…"), systemImage: "plus")
+                    Label(L("导入脚本"), systemImage: "plus")
                 }
             }
         }

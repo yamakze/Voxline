@@ -17,7 +17,7 @@ final class VoxlineIOSUITests: XCTestCase {
         let buttons = tabBar.buttons.allElementsBoundByIndex
         XCTAssertGreaterThanOrEqual(buttons.count, 2, "Expected Tasks and Settings tabs")
 
-        for (index, expectedNavTitles) in [(0, ["任务", "Task"]), (1, ["设置", "Settings"])] {
+        for (index, expectedNavTitles) in [(0, ["任务", "Tasks"]), (1, ["设置", "Settings"])] {
             let button = buttons[index]
             XCTAssertTrue(button.waitForExistence(timeout: 3) && button.isHittable, "Tab \(index) must be hittable")
             button.tap()
@@ -38,5 +38,44 @@ final class VoxlineIOSUITests: XCTestCase {
         XCTAssertTrue(storageBar.waitForExistence(timeout: 5))
         storageBar.buttons.firstMatch.tap()
         XCTAssertTrue(link.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testLinkImportDisclosesResolverOptionsAndReturnsToDraft() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        app.launch()
+        let create = app.buttons["新建任务"]
+        let menu = app.buttons["新建或导入任务"]
+        XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10))
+        if menu.exists { menu.tap() }
+        XCTAssertTrue(create.waitForExistence(timeout: 5))
+        create.tap()
+        let link = app.buttons["从链接导入"]
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.tap()
+        let bar = app.navigationBars["从链接导入"]
+        XCTAssertTrue(bar.waitForExistence(timeout: 5))
+        let resolve = bar.buttons["解析"]
+        XCTAssertTrue(resolve.exists)
+        XCTAssertFalse(resolve.isEnabled)
+        XCTAssertFalse(app.buttons["下载并导入"].exists)
+        XCTAssertFalse(app.buttons["管理解析器"].exists)
+        let closed = XCTAttachment(screenshot: app.screenshot())
+        closed.name = "Link import"
+        closed.lifetime = .keepAlways
+        add(closed)
+        app.buttons["高级选项"].tap()
+        XCTAssertTrue(app.buttons["管理解析器"].waitForExistence(timeout: 3))
+        let opened = XCTAttachment(screenshot: app.screenshot())
+        opened.name = "Resolver options"
+        opened.lifetime = .keepAlways
+        add(opened)
+        let field = app.textFields.firstMatch
+        field.tap()
+        field.typeText("https://example.invalid/video.mp4")
+        XCTAssertTrue(resolve.isEnabled)
+        bar.buttons["取消"].tap()
+        XCTAssertTrue(link.waitForExistence(timeout: 3))
     }
 }

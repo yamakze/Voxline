@@ -19,22 +19,31 @@ public struct MediaStatusBadge: View {
 
 public struct SyncFileStatusBadge: View {
     public let state: TaskSyncCoordinator.FileState
-    public init(state: TaskSyncCoordinator.FileState) { self.state = state }
+    private let compact: Bool
+
+    public init(state: TaskSyncCoordinator.FileState, compact: Bool = false) {
+        self.state = state
+        self.compact = compact
+    }
 
     public var body: some View {
         let (icon, label, color) = presentation
-        HStack(spacing: 4) {
-            Image(systemName: icon)
-            Text(label)
+        if compact && state == .synced {
+            Image(systemName: icon).foregroundStyle(color).accessibilityLabel(label)
+        } else {
+            HStack(spacing: 4) {
+                Image(systemName: icon)
+                Text(label)
+            }
+            .font(.caption2.weight(.medium))
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2.5)
+            .background(color.opacity(0.12), in: .capsule)
+            #if os(macOS)
+            .overlay(Capsule().strokeBorder(color.opacity(0.25), lineWidth: 0.8))
+            #endif
+            .foregroundStyle(color)
         }
-        .font(.caption2.weight(.medium))
-        .padding(.horizontal, 7)
-        .padding(.vertical, 2.5)
-        .background(color.opacity(0.12), in: .capsule)
-        #if os(macOS)
-        .overlay(Capsule().strokeBorder(color.opacity(0.25), lineWidth: 0.8))
-        #endif
-        .foregroundStyle(color)
     }
 
     private var presentation: (String, String, Color) {
@@ -122,7 +131,7 @@ struct TranscriptionRecoveryMenu: View {
                             catch { session.errorMessage = error.localizedDescription }
                         }.disabled(queue.taskID != nil || session.editingSnapshot != nil)
                         if !chunk.isSkipped {
-                            Button(L("跳过此片段…"), systemImage: "forward.end", role: .destructive) { pendingSkip = chunk }
+                            Button(L("跳过此片段"), systemImage: "forward.end", role: .destructive) { pendingSkip = chunk }
                                 .disabled(queue.taskID != nil || session.editingSnapshot != nil)
                         }
                     }

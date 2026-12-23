@@ -119,7 +119,7 @@ public struct SubtitleImportSheet: View {
                 Text(L("选择字幕文件")).font(.headline)
                 Text(L("SRT · VTT")).font(.subheadline).foregroundStyle(.secondary)
             }
-            Button { showFilePicker = true } label: { Label(L("选择文件…"), systemImage: "folder") }
+            Button { showFilePicker = true } label: { Label(L("选择文件"), systemImage: "folder") }
                 .buttonStyle(.borderedProminent).keyboardShortcut("i").accessibilityLabel(L("选择本地字幕文件")).padding(.top, 4)
             Spacer()
         }
@@ -137,7 +137,7 @@ public struct SubtitleImportSheet: View {
             }
             Spacer()
             if !resumingUnmatched {
-                Button(L("更换文件…")) { showFilePicker = true }
+                Button(L("更换文件")) { showFilePicker = true }
                     .buttonStyle(.bordered).controlSize(.small).keyboardShortcut("i").accessibilityLabel(L("选择本地字幕文件"))
             }
         }
@@ -220,7 +220,7 @@ public struct SubtitleImportSheet: View {
                                     }
                                 }
                             }
-                            Button(L("在全部原文字幕中选择…")) { selectingAssignment = .init(id: assignment.id) }
+                            Button(L("选择原文字幕")) { selectingAssignment = .init(id: assignment.id) }
                         } label: {
                             Text(assignment.cueID != nil ? L("更换目标") : L("选择目标")).font(.caption)
                         }

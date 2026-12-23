@@ -30,7 +30,7 @@ struct IOSTaskLibraryView: View {
             Group {
                 if library.storage.entries.isEmpty { emptyStateView } else { taskList }
             }
-            .navigationTitle(L("任务"))
+            .navigationTitle(L("任务列表"))
             .navigationBarTitleDisplayMode(.inline)
             .navigationDestination(for: UUID.self) { IOSTaskDetailView(library: library, taskID: $0) }
             .toolbar {
@@ -38,7 +38,7 @@ struct IOSTaskLibraryView: View {
                     ToolbarItem(placement: .primaryAction) {
                         Menu {
                             Button { newTaskDraft = ProcessingTask() } label: { Label(L("新建任务"), systemImage: "plus") }
-                            Button { importing = true } label: { Label(L("导入任务文件…"), systemImage: "square.and.arrow.down") }
+                            Button { importing = true } label: { Label(L("导入任务文件"), systemImage: "square.and.arrow.down") }
                         } label: {
                             Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(Color.voxlineAccent)
                         }
@@ -94,7 +94,7 @@ struct IOSTaskLibraryView: View {
                     }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     Button { importing = true } label: {
-                        Label(L("导入任务文件…"), systemImage: "square.and.arrow.down")
+                        Label(L("导入任务文件"), systemImage: "square.and.arrow.down")
                             .frame(minHeight: 44)
                     }
                 }
@@ -127,10 +127,10 @@ struct IOSTaskLibraryView: View {
                         }
                         .contextMenu {
                             if fileState == .conflict {
-                                Button(L("解决版本冲突…"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = task.id }
+                                Button(L("解决冲突"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = task.id }
                                 Divider()
                             }
-                            Button(L("分享任务文件 (.voxline)"), systemImage: "square.and.arrow.up") { shareTask(task) }
+                            Button(L("分享任务文件"), systemImage: "square.and.arrow.up") { shareTask(task) }
                             Divider()
                             Button(L("删除任务"), systemImage: "trash", role: .destructive) { deletingEntry = entry }.disabled(library.queue.taskID == task.id)
                         }
@@ -138,7 +138,7 @@ struct IOSTaskLibraryView: View {
                     placeholderEntryRow(entry: entry, fileState: fileState)
                         .contextMenu {
                             if fileState == .conflict {
-                                Button(L("解决版本冲突…"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = entry.taskID }
+                                Button(L("解决冲突"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = entry.taskID }
                                 Divider()
                             }
                             if let url = entry.url {
@@ -163,7 +163,7 @@ struct IOSTaskLibraryView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(entry.title).font(.headline).lineLimit(1)
-                    if let fileState { SyncFileStatusBadge(state: fileState) }
+                    if let fileState { SyncFileStatusBadge(state: fileState, compact: true) }
                 }
                 Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary)
                 if let problem = entry.error { Text(problem).font(.caption2).foregroundStyle(.red) }
@@ -190,7 +190,7 @@ struct IOSTaskLibraryView: View {
                 .font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let fileState { SyncFileStatusBadge(state: fileState) }
+            if let fileState { SyncFileStatusBadge(state: fileState, compact: true) }
             StatusSignal(taskStatus: task.status)
         }
         .contentShape(Rectangle())
@@ -253,7 +253,7 @@ private struct IOSTaskDetailView: View {
                         HStack(spacing: 12) {
                             Label(L("此任务存在云端冲突版本"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                             Spacer()
-                            Button(L("解决冲突…")) { showConflictSheet = true }.buttonStyle(.borderless).disabled(library.queue.taskID == taskID)
+                            Button(L("解决冲突")) { showConflictSheet = true }.buttonStyle(.borderless).disabled(library.queue.taskID == taskID)
                         }
                         .font(.subheadline)
                     }
@@ -289,20 +289,18 @@ private struct IOSTaskDetailView: View {
                         }
                         .disabled(library.queue.isCancelling)
                     } else if task.items.contains(where: \.canResumeProcessing) {
-                        Button(task.startedAt == nil ? L("开始处理任务") : L("继续未完成处理"), systemImage: "play.fill") {
+                        Button(task.startedAt == nil ? L("开始处理任务") : L("继续处理"), systemImage: "play.fill") {
                             do { try library.queue.start(taskID: taskID) } catch { errorMessage = error.localizedDescription }
                         }
                         .disabled(library.queue.taskID != nil)
                     }
                     Menu {
-                        Button(L("分享任务文件 (.voxline)"), systemImage: "square.and.arrow.up") { shareTask(task) }
+                        Button(L("分享任务文件"), systemImage: "square.and.arrow.up") { shareTask(task) }
                         Divider()
-                        if task.startedAt == nil {
-                            Button(L("媒体管理与准备…"), systemImage: "film") { configuringTask = true }.disabled(library.queue.taskID == taskID)
-                        }
-                        Button(L("调整参数…"), systemImage: "slider.horizontal.3") { configuringTask = true }.disabled(library.queue.taskID == taskID)
+                        Button(L("编辑任务"), systemImage: "slider.horizontal.3") { configuringTask = true }
+                            .disabled(library.queue.taskID == taskID)
                         if task.parameters.transcription.cloud != nil {
-                            Button(L("更换转写服务…"), systemImage: "arrow.triangle.2.circlepath") { changingCloudService = true }.disabled(library.queue.taskID == taskID)
+                            Button(L("更换转写服务"), systemImage: "arrow.triangle.2.circlepath") { changingCloudService = true }.disabled(library.queue.taskID == taskID)
                         }
                     } label: { Image(systemName: "ellipsis.circle") }
                         .menuIndicator(.hidden)
