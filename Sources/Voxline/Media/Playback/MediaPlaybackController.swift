@@ -30,12 +30,7 @@ public final class MediaPlaybackController {
     public private(set) var isMediaUnavailable = false
     public private(set) var errorMessage: String?
     public private(set) var currentTimeSeconds: Double = 0
-    public private(set) var progressTimeSeconds: Double = 0
-    public private(set) var elapsedWholeSeconds = 0
     public private(set) var durationSeconds: Double = 0
-    public private(set) var playbackRate: Float = 1
-    public private(set) var volume: Float = 1.0
-    public private(set) var isMuted: Bool = false
     public private(set) var loopedCue: SubtitleCue?
     public var activeSubtitle: SubtitleCue? { activeSubtitles.last }
     public private(set) var activeSubtitles: [SubtitleCue] = []
@@ -45,16 +40,13 @@ public final class MediaPlaybackController {
     @ObservationIgnored private var subtitleTimeline = SubtitleTimeline(cues: [])
     @ObservationIgnored private var subtitleEndTimes: [Int64] = []
     @ObservationIgnored private var activeCueIndices: [Int]?
-    @ObservationIgnored private var previousVolume: Float = 1.0
 
     private let mediaStore: LocalMediaStore
     private let inspector: MediaInspector
     private var generation = UUID()
-    private var seekID = UUID()
-    @ObservationIgnored private var isSeeking = false
-    @ObservationIgnored private var nextProgressUpdate = ContinuousClock.now
-    private var playbackIntentID = UUID()
+    @ObservationIgnored private var seekID: UUID?
     private var timeObserver: Any?
+    private var loopObserver: Any?
     private var itemObservation: NSKeyValueObservation?
     private var playbackObservation: NSKeyValueObservation?
     private var notificationObservers: [NSObjectProtocol] = []
@@ -76,10 +68,6 @@ public final class MediaPlaybackController {
     #if os(macOS)
     isolated deinit { pausedFrameTask?.cancel() }
     #endif
-
-    public var formattedCurrentTime: String {
-        TimecodeFormatter.formatDuration(seconds: Double(elapsedWholeSeconds))
-    }
 
     public var formattedDuration: String {
         TimecodeFormatter.formatDuration(seconds: durationSeconds)
@@ -147,9 +135,12 @@ public final class MediaPlaybackController {
             #endif
             durationSeconds = Double(inspection.durationMilliseconds) / 1000
             let playerItem = AVPlayerItem(asset: composition)
+            #if os(iOS)
+            // AVKit initiates playback directly. Configure the category before handing
+            // it the player and let the system activate the session on first play.
+            try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            #endif
             let newPlayer = AVPlayer(playerItem: playerItem)
-            newPlayer.volume = isMuted ? 0 : volume
-            newPlayer.isMuted = isMuted
             player = newPlayer
             mediaURL = bookmark.url
             mediaAccessStarted = accessStarted
@@ -179,18 +170,31 @@ public final class MediaPlaybackController {
                 Task { @MainActor [weak self] in
                     guard let self, self.generation == loadID else { return }
                     self.isPlaying = player.timeControlStatus != .paused && self.isReady
-                    #if os(macOS)
+                    #if os(iOS)
+                    if self.isPlaying { self.audioSessionActive = true }
+                    #else
                     if player.timeControlStatus != .paused {
                         self.pausedFrameTask?.cancel()
                         self.pausedFrameTask = nil
                         self.pausedVideoFrame = nil
+                    } else if self.isReady, self.seekID == nil, self.pausedVideoFrame == nil {
+                        // A native scrub can finish before the pause notification arrives.
+                        self.syncPlayerPosition()
                     }
                     #endif
                 }
             }
+            notificationObservers.append(NotificationCenter.default.addObserver(
+                forName: .AVPlayerItemTimeJumped, object: playerItem, queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    guard let self, self.generation == loadID, self.seekID == nil else { return }
+                    self.syncPlayerPosition()
+                }
+            })
             timeObserver = newPlayer.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 30), queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
-                    guard let self, self.generation == loadID, !self.isSeeking,
+                    guard let self, self.generation == loadID, self.seekID == nil,
                           let seconds = self.player?.currentTime().seconds, seconds.isFinite else { return }
                     // A queued observer callback can outlive a seek; read the current native clock.
                     self.updatePlaybackTime(max(0, min(seconds, self.durationSeconds)))
@@ -200,13 +204,16 @@ public final class MediaPlaybackController {
                 forName: .AVPlayerItemDidPlayToEndTime, object: playerItem, queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self, self.generation == loadID else { return }
-                    if let cue = self.loopedCue {
+                    guard let self, self.generation == loadID, self.seekID == nil,
+                          let player = self.player, let item = player.currentItem,
+                          player.currentTime() >= item.duration else { return }
+                    if let cue = self.loopedCue, Double(cue.endMilliseconds) / 1000 >= self.durationSeconds {
                         self.seek(to: Double(cue.startMilliseconds) / 1000, resumePlayback: true)
                         return
                     }
+                    self.setLoop(nil)
                     self.isPlaying = false
-                    self.updatePlaybackTime(self.durationSeconds, immediateProgress: true)
+                    self.updatePlaybackTime(self.durationSeconds)
                 }
             })
             notificationObservers.append(NotificationCenter.default.addObserver(
@@ -234,8 +241,7 @@ public final class MediaPlaybackController {
 
     public func releaseMedia() {
         generation = UUID()
-        seekID = UUID()
-        isSeeking = false
+        seekID = nil
         #if os(macOS)
         pausedFrameTask?.cancel()
         pausedFrameTask = nil
@@ -251,6 +257,7 @@ public final class MediaPlaybackController {
         player?.pause()
         if let observer = timeObserver { player?.removeTimeObserver(observer) }
         timeObserver = nil
+        setLoop(nil)
         player = nil
         if mediaAccessStarted { mediaURL?.stopAccessingSecurityScopedResource() }
         mediaURL = nil
@@ -263,18 +270,13 @@ public final class MediaPlaybackController {
         isMediaUnavailable = false
         errorMessage = nil
         currentTimeSeconds = 0
-        progressTimeSeconds = 0
-        elapsedWholeSeconds = 0
-        nextProgressUpdate = .now
         subtitles = []
-        loopedCue = nil
         activeSubtitles = []
         activeCueIndices = nil
         subtitleTimeline = SubtitleTimeline(cues: [])
         subtitleEndTimes = []
         completedSubtitleEndMilliseconds = 0
         durationSeconds = 0
-        playbackRate = 1
         #if os(iOS)
         if audioSessionActive {
             do {
@@ -287,148 +289,84 @@ public final class MediaPlaybackController {
 
     #if os(iOS)
     private var audioSessionActive = false
-
-    private func activatePlaybackAudioSession() {
-        let session = AVAudioSession.sharedInstance()
-        do {
-            try session.setCategory(.playback, mode: .moviePlayback)
-            try session.setActive(true)
-            audioSessionActive = true
-        } catch {
-            Self.logger.error("Failed to configure iOS playback audio session: \(error.localizedDescription)")
-        }
-    }
     #endif
 
     public func togglePlayPause() {
         guard isReady, let player else { return }
-        if player.timeControlStatus != .paused { pause() }
+        if player.timeControlStatus != .paused { player.pause() }
         else if currentTimeSeconds >= durationSeconds { seek(to: 0, resumePlayback: true) }
-        else if isSeeking { seek(to: currentTimeSeconds, resumePlayback: true) }
-        else {
-            #if os(iOS)
-            activatePlaybackAudioSession()
-            #endif
-            player.playImmediately(atRate: playbackRate)
-        }
-    }
-
-    public func pause() {
-        playbackIntentID = UUID()
-        player?.pause()
-        if isSeeking { seek(to: currentTimeSeconds) }
+        else { player.play() }
     }
 
     public func setLoop(_ cue: SubtitleCue?) {
+        if let loopObserver { player?.removeTimeObserver(loopObserver) }
+        loopObserver = nil
         loopedCue = cue
-        player?.currentItem?.forwardPlaybackEndTime = cue.map { CMTime(value: $0.endMilliseconds, timescale: 1000) } ?? .invalid
-        if let cue { seek(to: Double(cue.startMilliseconds) / 1000, resumePlayback: true) }
+        guard let cue, let player else { return }
+        // Observe the cue boundary without shortening the timeline AVKit can scrub.
+        let end = CMTime(value: cue.endMilliseconds, timescale: 1000)
+        loopObserver = player.addBoundaryTimeObserver(forTimes: [NSValue(time: end)], queue: .main) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.loopedCue == cue, self.seekID == nil,
+                      let player = self.player, player.rate > 0 else { return }
+                self.seek(toMilliseconds: cue.startMilliseconds)
+            }
+        }
+        seek(to: Double(cue.startMilliseconds) / 1000, resumePlayback: true)
     }
 
-    public func seek(to seconds: Double, resumePlayback: Bool = false, isScrubbing: Bool = false) {
+    public func seek(to seconds: Double, resumePlayback: Bool = false) {
         guard isReady, let player, seconds.isFinite else { return }
         let clamped = max(0, min(seconds, durationSeconds))
-        if let cue = loopedCue, clamped < Double(cue.startMilliseconds) / 1000 || clamped >= Double(cue.endMilliseconds) / 1000 {
-            setLoop(nil)
-        }
-        let loadID = generation
+        if let cue = loopedCue, !cue.contains(time: clamped) { setLoop(nil) }
         let requestID = UUID()
-        let resumeIntentID = playbackIntentID
         seekID = requestID
-        isSeeking = true
-        // Keep controls and subtitle focus on the requested position until native seeking settles.
-        // Periodic callbacks may still carry the previous position during this interval.
-        updatePlaybackTime(clamped, immediateProgress: true)
+        updatePlaybackTime(clamped)
         #if os(macOS)
         pausedFrameTask?.cancel()
-        pausedFrameTask = nil
         #endif
-        let tolerance = isScrubbing ? CMTime(seconds: 0.25, preferredTimescale: 600) : .zero
         let time = CMTime(seconds: clamped, preferredTimescale: 60_000)
-        let completion: @Sendable (Bool) -> Void = { [weak self] finished in
+        player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor [weak self] in
-                guard let self, self.generation == loadID, self.seekID == requestID else { return }
-                self.isSeeking = false
-                let actual = self.player?.currentTime().seconds
-                if let actual, actual.isFinite {
-                    self.updatePlaybackTime(max(0, min(actual, self.durationSeconds)), immediateProgress: true)
-                }
-                guard finished else { return }
-                if resumePlayback, self.playbackIntentID == resumeIntentID, self.isReady {
-                    #if os(iOS)
-                    self.activatePlaybackAudioSession()
-                    #endif
-                    self.player?.playImmediately(atRate: self.playbackRate)
-                }
+                guard let self, self.seekID == requestID else { return }
+                self.seekID = nil
+                self.syncPlayerPosition()
             }
         }
-        #if os(macOS)
-        if !isScrubbing, !resumePlayback, player.timeControlStatus == .paused, let source = pausedFrameSource {
-            // Stop coarse seeks before preparing the final still. Native exact seeking must not
-            // expose interframe decoding while the paused-frame layer is being prepared.
-            player.currentItem?.cancelPendingSeeks()
-            pausedFrameTask = Task { [weak self] in
-                let frame: PausedVideoFrame?
-                do {
-                    try await Task.sleep(for: .milliseconds(120))
-                    frame = try await source.frame(at: time)
-                } catch is CancellationError { return }
-                catch {
-                    // The native player remains the explicit fallback for optional still decoding.
-                    Self.logger.error("Paused video frame unavailable: \(error.localizedDescription)")
-                    frame = nil
-                }
-                guard !Task.isCancelled, let self, self.generation == loadID, self.seekID == requestID,
-                      player.timeControlStatus == .paused else { return }
-                self.pausedVideoFrame = frame
-                // Give the paused-frame view the new image before native synchronization starts.
-                await Task.yield()
-                guard !Task.isCancelled, self.generation == loadID, self.seekID == requestID else { return }
-                self.pausedFrameTask = nil
-                player.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero, completionHandler: completion)
-            }
-            return
-        }
-        pausedVideoFrame = nil
-        #endif
-        player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance, completionHandler: completion)
+        // AVPlayer keeps the requested rate while seeking. A later native pause must win.
+        if resumePlayback { player.play() }
     }
 
     public func seek(toMilliseconds ms: Int64) { seek(to: Double(ms) / 1000) }
-    public func seekRelative(by delta: Double) { seek(to: currentTimeSeconds + delta) }
 
-    public func setRate(_ rate: Float) {
-        guard rate.isFinite, rate > 0 else { return }
-        playbackRate = rate
-        if let player, player.timeControlStatus != .paused { player.rate = rate }
-    }
-
-    public func setVolume(_ value: Float) {
-        let clamped = max(0.0, min(value, 1.0))
-        volume = clamped
-        if clamped > 0 {
-            previousVolume = clamped
-            if isMuted {
-                isMuted = false
-                player?.isMuted = false
+    /// Both native scrubbing and precise subtitle jumps settle on the player's clock.
+    private func syncPlayerPosition() {
+        guard let player else { return }
+        let time = player.currentTime()
+        guard time.isNumeric else { return }
+        let seconds = max(0, min(time.seconds, durationSeconds))
+        if let cue = loopedCue, !cue.contains(time: seconds),
+           seconds < durationSeconds || Double(cue.endMilliseconds) / 1000 < durationSeconds {
+            setLoop(nil)
+        }
+        updatePlaybackTime(seconds)
+        #if os(macOS)
+        pausedFrameTask?.cancel()
+        pausedVideoFrame = nil
+        guard player.timeControlStatus == .paused, let source = pausedFrameSource else { return }
+        pausedFrameTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+                let frame = try await source.frame(at: time)
+                guard !Task.isCancelled, player.timeControlStatus == .paused, player.currentTime() == time else { return }
+                self?.pausedVideoFrame = frame
+            } catch is CancellationError { return }
+            catch {
+                // AVKit continues displaying its own frame if the interframe correction fails.
+                Self.logger.error("Paused video frame unavailable: \(error.localizedDescription)")
             }
         }
-        player?.volume = clamped
-    }
-
-    public func toggleMute() {
-        if isMuted {
-            isMuted = false
-            if volume == 0 {
-                volume = previousVolume > 0 ? previousVolume : 0.5
-            }
-            player?.volume = volume
-            player?.isMuted = false
-        } else {
-            previousVolume = volume
-            isMuted = true
-            player?.isMuted = true
-        }
+        #endif
     }
 
     public func updateSubtitles(_ cues: [SubtitleCue]) {
@@ -440,16 +378,8 @@ public final class MediaPlaybackController {
         updatePlaybackTime(currentTimeSeconds)
     }
 
-    /// Transport time drives only controls; subtitle consumers observe boundary changes.
-    private func updatePlaybackTime(_ seconds: Double, immediateProgress: Bool = false) {
+    private func updatePlaybackTime(_ seconds: Double) {
         currentTimeSeconds = seconds
-        let now = ContinuousClock.now
-        if immediateProgress || now >= nextProgressUpdate {
-            progressTimeSeconds = seconds
-            nextProgressUpdate = now.advanced(by: .milliseconds(100))
-        }
-        let wholeSeconds = Int(seconds.rounded(.down))
-        if elapsedWholeSeconds != wholeSeconds { elapsedWholeSeconds = wholeSeconds }
         let milliseconds = Int64((seconds * 1000).rounded(.down))
         let indices = subtitleTimeline.interval(atMilliseconds: milliseconds)?.cueIndices ?? []
         if activeCueIndices != indices {
@@ -465,4 +395,10 @@ public final class MediaPlaybackController {
         if completedSubtitleEndMilliseconds != completedEnd { completedSubtitleEndMilliseconds = completedEnd }
     }
 
+}
+
+private extension SubtitleCue {
+    func contains(time seconds: Double) -> Bool {
+        seconds >= Double(startMilliseconds) / 1000 && seconds < Double(endMilliseconds) / 1000
+    }
 }

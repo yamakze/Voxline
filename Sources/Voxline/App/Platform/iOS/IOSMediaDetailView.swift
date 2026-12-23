@@ -12,9 +12,7 @@ struct IOSMediaDetailView: View {
     let mediaID: UUID
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var isFullscreen: Bool { fullscreen && playback.player != nil }
     private var appearance: AppearanceManager { AppearanceManager.shared }
-    @State private var fullscreen = false
     @State private var followsPlayback = true
     @State private var session: ProofreadingSession
     @State private var playback = MediaPlaybackController()
@@ -73,7 +71,6 @@ struct IOSMediaDetailView: View {
                 }
             }
             .toolbar(.hidden, for: .tabBar)
-            .toolbar(isFullscreen ? .hidden : .visible, for: .navigationBar)
             .fileImporter(isPresented: $importingMedia, allowedContentTypes: item.kind.contentTypes) { result in
                 switch result {
                 case .success(let url): association = .init(url: url, item: item)
@@ -140,23 +137,12 @@ struct IOSMediaDetailView: View {
             let layout = landscape ? AnyLayout(HStackLayout(alignment: .top, spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
             layout {
                 VStack(spacing: 0) {
-                    playerSection(item, height: landscape || isFullscreen ? nil : videoHeight)
-                    HStack(spacing: 12) {
-                        SubtitleKindPicker(title: L("字幕预览"), selection: $session.previewKind)
-                            .pickerStyle(.segmented)
-                        PlaybackRateMenu(playback: playback, compact: true)
-                        if item.kind == .video, playback.player != nil {
-                            Button {
-                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { fullscreen.toggle() }
-                            } label: {
-                                Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel(isFullscreen ? L("退出全屏") : L("全屏"))
-                        }
-                    }
-                    .padding(.horizontal, 14).padding(.vertical, 4)
+                    playerSection(item, height: landscape ? nil : videoHeight)
+                    SubtitleKindPicker(title: L("字幕预览"), selection: $session.previewKind)
+                        .pickerStyle(.segmented)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
                 }
-                .frame(width: landscape && !isFullscreen ? geometry.size.width * 0.48 : nil)
+                .frame(width: landscape ? geometry.size.width * 0.48 : nil)
 
                 subtitlesList(item)
                     .safeAreaInset(edge: .bottom) {
@@ -164,47 +150,27 @@ struct IOSMediaDetailView: View {
                             selectionActionBar(item).transition(.move(edge: .bottom).combined(with: .opacity))
                         }
                     }
-                    .frame(width: isFullscreen ? 0 : nil, height: isFullscreen ? 0 : nil)
-                    .clipped().accessibilityHidden(isFullscreen)
             }
         }
     }
 
     @ViewBuilder
     private func playerSection(_ item: TaskMediaItem, height: CGFloat?) -> some View {
-        if let player = playback.player {
-            let position = appearance.playerPosition
-            ZStack(alignment: position == .top ? .top : .bottom) {
-                if item.kind == .video {
-                    InlineVideoSurface(player: player)
-                        .frame(height: height)
-                        .background(.black, ignoresSafeAreaEdges: [])
-                        .contentShape(Rectangle())
-                        .onTapGesture { playback.togglePlayPause() }
-                        .accessibilityHidden(true)
-                } else {
-                    ZStack {
-                        LinearGradient(colors: [.purple.opacity(0.18), .purple.opacity(0.06)], startPoint: .topLeading, endPoint: .bottomTrailing)
-                        VStack(spacing: 8) {
-                            Image(systemName: "waveform").font(.system(size: 32)).foregroundStyle(.purple)
-                            Text(item.title).font(.headline).lineLimit(1)
-                            if let media = item.media {
-                                Text(L("音轨 \(media.audioTrackID) · \(String(format: "%.1fs", Double(media.durationMilliseconds) / 1000.0))"))
-                                    .font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding()
-                    }
-                    .frame(height: min(150, height ?? 150))
-                }
+        if let player = playback.player, !playback.isMediaUnavailable {
+            VideoPlayer(player: player) {
                 if !playback.activeSubtitles.isEmpty {
                     PlayerSubtitleOverlayView(cues: playback.activeSubtitles, previewKind: session.previewKind)
-                        .allowsHitTesting(false)
                         .padding(.horizontal, 16)
-                        .padding(position == .top ? .top : .bottom, item.kind == .video ? 16 : 8)
+                        .padding(appearance.playerPosition == .top ? .top : .bottom, 40)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity,
+                               alignment: appearance.playerPosition == .top ? .top : .bottom)
                 }
             }
-            ProofreadingPlayerControls(playback: playback, style: .card)
+            .frame(height: height)
+            if item.kind == .audio, let media = item.media {
+                Text(L("音轨 \(media.audioTrackID) · \(playback.formattedDuration)"))
+                    .font(.caption).foregroundStyle(.secondary).padding(.top, 6)
+            }
         } else if playback.isLoading {
             ProgressView(L("读取本地媒体…")).frame(maxWidth: .infinity, minHeight: 140)
         } else {
@@ -382,20 +348,6 @@ private struct IOSSubtitleEditor: View {
                 }
             }
         }
-    }
-}
-
-private struct InlineVideoSurface: UIViewRepresentable {
-    let player: AVPlayer
-
-    final class Surface: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
-    }
-
-    func makeUIView(context: Context) -> Surface { Surface() }
-
-    func updateUIView(_ view: Surface, context: Context) {
-        (view.layer as? AVPlayerLayer)?.player = player
     }
 }
 #endif

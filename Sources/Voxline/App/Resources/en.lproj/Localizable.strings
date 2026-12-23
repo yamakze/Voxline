@@ -12,7 +12,6 @@
 "%lld 条" = "%1$lld subtitles";
 "%lld 条字幕 · UTF-8 编码" = "%1$lld subtitles · UTF-8 encoding";
 "%lld 条字幕" = "%1$lld subtitles";
-"1.0x (正常)" = "1.0x (normal)";
 "API 地址" = "API URL";
 "API 密钥（选填）" = "API key (optional)";
 "API 根地址" = "API Base URL";
@@ -201,8 +200,6 @@
 "指定语言" = "Specific Language";
 "接口地址" = "API Base URL";
 "提取音频" = "Extract audio";
-"播放" = "Play";
-"播放进度" = "Playback Position";
 "播放音轨" = "Audio Track";
 "任务同步失败" = "Couldn’t Sync Tasks";
 "收起" = "Minimize";
@@ -218,7 +215,6 @@
 "时长 %.3f 秒 · 大小 %.1f MB" = "Duration: %.3f seconds · Size: %.1f MB";
 "时长" = "Duration";
 "显示明文密钥" = "Show API Key";
-"暂停" = "Pause";
 "暂无任务" = "No Tasks";
 "暂无字幕内容" = "No Subtitle Content";
 "暂无逐句字幕" = "No Subtitles";
@@ -248,7 +244,6 @@
 "未选择" = "Not selected";
 "WhisperKit 本机转写" = "WhisperKit (On Device)";
 "本地" = "Local";
-"本地原生音频 · 逐句同步" = "Local audio · Synchronized with subtitles";
 "本地处理" = "On-Device Processing";
 "本地成果迁移" = "Move Local Results";
 "本地转写" = "On-Device Transcription";
@@ -352,7 +347,6 @@
 "读取系统语言…" = "Loading system languages…";
 "调整参数" = "Adjust Parameters";
 "质量" = "Quality";
-"轨 %d" = "Track %1$d";
 "转写方式" = "Transcription Method";
 "转写服务" = "Transcription Service";
 "转写模型" = "Transcription Model";
@@ -444,8 +438,6 @@
 "重译" = "Retranslate";
 "字幕文件" = "Subtitle File";
 "取消选择" = "Deselect";
-"快退 5 秒" = "Skip Back 5 Seconds";
-"快进 5 秒" = "Skip Forward 5 Seconds";
 "暂无媒体" = "No Media";
 "当前字幕" = "Current Subtitle";
 "未启用 iCloud 同步" = "iCloud Sync Disabled";
@@ -565,12 +557,6 @@
 "打开任务文件…" = "Open Task File…";
 "服务" = "Services";
 
-"音量" = "Volume";
-"静音" = "Mute";
-"取消静音" = "Unmute";
-"全屏" = "Full Screen";
-"退出全屏" = "Exit Full Screen";
-"全屏 (⌃⌘F)" = "Full Screen (⌃⌘F)";
 "上移" = "Move Up";
 "下移" = "Move Down";
 "选择预览字幕" = "Choose Preview Cue";
@@ -784,7 +770,6 @@
 "新建或导入任务" = "Create or Import a Task";
 "创建第一份字幕" = "Create your first subtitles";
 "添加音频、视频或媒体链接，生成字幕后即可校对、翻译和导出。" = "Add audio, a video, or a media link to generate subtitles. Then review, translate, and export them.";
-"播放速度" = "Playback Speed";
 "没有匹配的媒体，请尝试其他文件名或任务名。" = "No matching media. Try another file or task name.";
 "解析器详情" = "Resolver Details";
 "匹配域名：%@" = "Matching domains: %@";

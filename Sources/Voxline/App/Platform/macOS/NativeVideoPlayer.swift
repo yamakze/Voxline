@@ -9,7 +9,10 @@ struct NativeVideoPlayer: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PausedFramePlayerView {
         let view = PausedFramePlayerView()
-        view.controlsStyle = .none
+        view.controlsStyle = .inline
+        // Keep the transcript and SwiftUI subtitles in the same full-screen window.
+        view.showsFullScreenToggleButton = false
+        view.showsSharingServiceButton = false
         // Proofreading seeks while paused; Live Text retains a separately analysed frame.
         view.allowsVideoFrameAnalysis = false
         view.player = player

@@ -133,39 +133,29 @@ public struct MediaDetailProofreadingView: View {
     }
 
     private var quickTimePlayerPane: some View {
-        VStack(spacing: 0) {
-            ZStack(alignment: appearance.playerPosition == .top ? .top : .bottom) {
-                if let player = playbackController.player, playbackController.isReady {
-                    if item.kind == .video {
-                        NativeVideoPlayer(player: player, pausedFrame: playbackController.pausedVideoFrame?.image)
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                            .background(Color.black, ignoresSafeAreaEdges: [])
-                    } else {
-                        ZStack {
-                            Color(nsColor: .windowBackgroundColor)
-                            VStack(spacing: 14) {
-                                ZStack {
-                                    Circle().fill(LinearGradient(colors: [.purple.opacity(0.8), .blue.opacity(0.8)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                                        .frame(width: 140, height: 140).shadow(color: .purple.opacity(0.3), radius: 20, y: 10)
-                                    Image(systemName: "waveform").font(.system(size: 60, weight: .light)).foregroundStyle(.white)
-                                }
-                                Text(item.title).font(.title3.bold())
-                                Text(L("本地原生音频 · 逐句同步")).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack(alignment: appearance.playerPosition == .top ? .top : .bottom) {
+            if let player = playbackController.player, playbackController.isReady {
+                NativeVideoPlayer(player: player, pausedFrame: playbackController.pausedVideoFrame?.image)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color.black, ignoresSafeAreaEdges: [])
+                if item.kind == .audio {
+                    VStack(spacing: 12) {
+                        Image(systemName: "waveform").font(.system(size: 54)).foregroundStyle(.secondary)
+                        Text(item.title).font(.title3.bold()).lineLimit(2)
+                        if let media = item.media { Text(L("音轨 \(media.audioTrackID)")).font(.caption) }
                     }
-                } else {
-                    mediaUnavailablePlaceholder
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .allowsHitTesting(false)
                 }
-
-                if playbackController.isReady, !playbackController.activeSubtitles.isEmpty {
+                if !playbackController.activeSubtitles.isEmpty {
                     activeSubtitleOverlay
                 }
+            } else {
+                mediaUnavailablePlaceholder
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            ProofreadingPlayerControls(playback: playbackController, style: .docked, audioTrackID: item.media?.audioTrackID)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var mediaUnavailablePlaceholder: some View {
@@ -203,14 +193,14 @@ public struct MediaDetailProofreadingView: View {
 
     private var activeSubtitleOverlay: some View {
         PlayerSubtitleOverlayView(cues: playbackController.activeSubtitles, previewKind: session.previewKind)
-            .padding(appearance.playerPosition == .top ? .top : .bottom, 20)
+            .padding(appearance.playerPosition == .top ? .top : .bottom, appearance.playerPosition == .top ? 20 : 56)
             .padding(.horizontal, 24)
             .transition(reduceMotion ? .identity : .opacity)
     }
 
     private var cueCommands: CueCommands {
         let player = playbackController
-        let active = player.activeSubtitle
+        let active = player.isReady ? player.activeSubtitle : nil
         let currentID = player.isReady ? active?.id : offlineCueID
         let current = player.isReady && session.filter == .all && session.searchQuery.isEmpty
             ? active : currentID.flatMap { id in session.visibleCues.first { $0.id == id } }
@@ -225,7 +215,7 @@ public struct MediaDetailProofreadingView: View {
             },
             edit: current.map { cue in { session.beginEditing(cue) } },
             replay: active.map { cue in { player.seek(to: Double(cue.startMilliseconds) / 1000, resumePlayback: true) } },
-            loop: active.map { cue in { player.setLoop(player.loopedCue == nil ? cue : nil) } }
+            loop: player.isReady ? (player.loopedCue ?? active).map { cue in { player.setLoop(player.loopedCue == nil ? cue : nil) } } : nil
         )
     }
 
@@ -271,6 +261,13 @@ public struct MediaDetailProofreadingView: View {
                 }
                 .buttonStyle(.plain).help(session.readingMode ? L("双语校对布局") : L("沉浸跟读布局"))
                 .disabled(session.editingSnapshot != nil)
+                let loop = cueCommands.loop
+                Button { loop?() } label: {
+                    Image(systemName: "repeat.1")
+                        .foregroundStyle(playbackController.loopedCue == nil ? Color.secondary : Color.accentColor)
+                }
+                .buttonStyle(.plain).help(L("切换单句循环"))
+                .disabled(loop == nil)
                 Spacer()
                 HStack(spacing: 6) {
                     Image(systemName: "magnifyingglass").font(.caption).foregroundStyle(.secondary)

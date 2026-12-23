@@ -39,14 +39,18 @@ struct MediaPlaybackControllerTests {
                              status: .completed, cues: [first, last])
     }
 
-    @Test func realVideoUsesSelectedTrackAndSynchronizesNativeControlsSeekingEndAndRelease() async throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: directory) }
+    private func videoFixture(in directory: URL) async throws -> (MediaPlaybackController, TaskMediaItem) {
         let store = LocalMediaStore(directory: directory)
         let inspector = MediaInspector()
         let item = try await fixture(at: videoURL, inspector: inspector)
         try await store.save(mediaID: item.id, identity: #require(item.media), url: videoURL)
-        let controller = MediaPlaybackController(mediaStore: store, inspector: inspector)
+        return (MediaPlaybackController(mediaStore: store, inspector: inspector), item)
+    }
+
+    @Test func realVideoUsesSelectedTrackAndSynchronizesNativeControlsSeekingEndAndRelease() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (controller, item) = try await videoFixture(in: directory)
         defer { controller.releaseMedia() }
         await controller.loadMedia(for: item)
         try await waitFor { controller.isReady || controller.errorMessage != nil }
@@ -69,50 +73,45 @@ struct MediaPlaybackControllerTests {
         try await waitFor { controller.isPlaying && controller.currentTimeSeconds > 0.2 }
         try await waitFor { controller.currentTimeSeconds < 0.15 && controller.isPlaying }
         #expect(controller.activeSubtitle == item.cues[0])
-        controller.pause()
-        controller.seek(to: 0.4, isScrubbing: true)
-        #expect(controller.loopedCue == nil)
-        #expect(player.currentItem?.forwardPlaybackEndTime.isValid == false)
-        try await waitFor { abs(controller.currentTimeSeconds - 0.4) < 0.1 }
-        #expect(controller.pausedVideoFrame == nil)
+        player.pause()
+        await player.seek(to: CMTime(value: 600, timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero)
+        try await waitFor { controller.loopedCue == nil }
+        try await waitFor { abs(controller.currentTimeSeconds - 0.6) < 0.01 && controller.pausedVideoFrame != nil }
+        let nativeStill = try #require(controller.pausedVideoFrame).image
         controller.seek(toMilliseconds: 400)
         try await waitFor { abs(controller.currentTimeSeconds - 0.4) < 0.01 }
-        try await waitFor { controller.pausedVideoFrame != nil }
+        try await waitFor { controller.pausedVideoFrame.map { $0.image !== nativeStill } == true }
         #expect(controller.activeSubtitle?.id == item.cues[1].id)
         #expect(controller.completedSubtitleEndMilliseconds == 400)
         controller.seek(to: .nan)
-        controller.setRate(.infinity)
-        #expect(controller.playbackRate == 1)
         #expect(controller.errorMessage == nil)
-        // Native VideoPlayer controls also operate directly on this same AVPlayer.
-        player.playImmediately(atRate: 0.5)
-        try await waitFor { controller.isPlaying }
+        // Native controls also operate directly on this same AVPlayer.
+        player.defaultRate = 0.5
+        player.play()
+        // Check actual progress at half speed, not just AVPlayer's requested rate.
+        try await waitFor { controller.isPlaying && player.rate == 0.5 && controller.currentTimeSeconds > 0.4 }
         #expect(controller.pausedVideoFrame == nil)
         player.pause()
         try await waitFor { !controller.isPlaying && player.timeControlStatus == .paused }
-        controller.setRate(2)
+        player.defaultRate = 2
         #expect(!controller.isPlaying && player.timeControlStatus == .paused)
-        #expect(controller.playbackRate == 2)
         controller.togglePlayPause()
-        // Playback may first complete an exact seek before applying the requested rate.
         try await waitFor { player.rate == 2 && controller.isPlaying }
         // Wait for the end notification, rather than a periodic sample just before the end.
         try await waitFor { controller.currentTimeSeconds == controller.durationSeconds && !controller.isPlaying }
         #expect(controller.activeSubtitle == nil && controller.completedSubtitleEndMilliseconds == 1000)
         controller.togglePlayPause()
-        #expect(controller.playbackRate == 2)
-        controller.pause() // A pending replay seek must not restart playback after this pause.
+        player.pause() // A pending replay seek must not restart playback after this pause.
         try await waitFor {
             controller.pausedVideoFrame?.time == .zero && player.timeControlStatus == .paused
         }
         #expect(!controller.isPlaying)
         controller.togglePlayPause()
-        try await waitFor { controller.isPlaying && controller.currentTimeSeconds < 0.9 }
-        controller.pause()
+        try await waitFor { controller.isPlaying && player.rate == 2 && controller.currentTimeSeconds < 0.9 }
+        player.pause()
         try await waitFor { !controller.isPlaying }
         controller.seek(to: 0.2)
         try await waitFor { abs(controller.currentTimeSeconds - 0.2) < 0.01 }
-        #expect(controller.formattedCurrentTime == "00:00")
         let shifted = try SubtitleTimeOffset.shifted([item.cues[1]], by: -100, withinDuration: 1000)
         controller.seek(to: 0.35)
         try await waitFor { abs(controller.currentTimeSeconds - 0.35) < 0.01 }
@@ -152,6 +151,24 @@ struct MediaPlaybackControllerTests {
         #expect(controller.activeSubtitle == nil && controller.completedSubtitleEndMilliseconds == 0)
     }
 
+    @Test func nativeSeekToEndExitsAnEarlierLoopWithoutResuming() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (controller, item) = try await videoFixture(in: directory)
+        defer { controller.releaseMedia() }
+        await controller.loadMedia(for: item)
+        try await waitFor { controller.isReady }
+        let player = try #require(controller.player)
+        controller.setLoop(item.cues[0])
+        try await waitFor { controller.isPlaying && controller.currentTimeSeconds > 0.05 }
+        player.pause()
+        let end = try #require(player.currentItem).duration
+        await player.seek(to: end, toleranceBefore: .zero, toleranceAfter: .zero)
+        try await waitFor { controller.loopedCue == nil && !controller.isPlaying }
+        #expect(player.currentTime() == end)
+        #expect(controller.currentTimeSeconds == controller.durationSeconds)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_PLAYBACK_VIDEO"] != nil))
     func interframeVideoRendersPausedSeeksAndDiscardsSupersededFrames() async throws {
         let path = try #require(ProcessInfo.processInfo.environment["VOXLINE_PLAYBACK_VIDEO"])
@@ -185,31 +202,29 @@ struct MediaPlaybackControllerTests {
         controller.seek(to: 3.32)
         try await waitFor { abs((controller.pausedVideoFrame?.time.seconds ?? -1) - 3.32) < 0.1 }
         #expect(abs(controller.currentTimeSeconds - 3.32) < 0.01)
+        let nativePlayer = try #require(controller.player)
+        await nativePlayer.seek(to: CMTime(seconds: 51.2, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        try await waitFor { abs((controller.pausedVideoFrame?.time.seconds ?? -1) - 51.2) < 0.1 }
         // A continuous drag replaces in-flight native seeks; its final exact target must win.
         for target in stride(from: 20.0, through: 60.0, by: 2) {
-            controller.seek(to: target, isScrubbing: true)
-            #expect(controller.currentTimeSeconds == target)
-            #expect(controller.progressTimeSeconds == target)
+            nativePlayer.seek(to: CMTime(seconds: target, preferredTimescale: 600), completionHandler: { _ in })
         }
         controller.seek(to: 43.6)
         #expect(controller.currentTimeSeconds == 43.6)
-        #expect(controller.progressTimeSeconds == 43.6)
         try await waitFor { abs((controller.pausedVideoFrame?.time.seconds ?? -1) - 43.6) < 0.1 }
-        let nativePlayer = try #require(controller.player)
         try await waitFor { abs(nativePlayer.currentTime().seconds - 43.6) < 0.01 }
         let settledFrameTime = try #require(controller.pausedVideoFrame).time
         try await Task.sleep(for: .milliseconds(300))
         #expect(nativePlayer.timeControlStatus == .paused)
         #expect(controller.pausedVideoFrame?.time == settledFrameTime)
         #expect(abs(nativePlayer.currentTime().seconds - 43.6) < 0.01)
-        #expect(controller.formattedCurrentTime == "00:43")
         // Starting playback while a paused frame is still being prepared supersedes that work.
         controller.seek(to: 67.24)
         controller.togglePlayPause()
         try await waitFor { controller.isPlaying && nativePlayer.timeControlStatus == .playing }
         #expect(controller.currentTimeSeconds >= 67.2)
         #expect(controller.pausedVideoFrame == nil)
-        controller.pause()
+        nativePlayer.pause()
         controller.releaseMedia()
         #expect(controller.pausedVideoFrame == nil && controller.player == nil)
     }
