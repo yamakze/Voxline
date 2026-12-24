@@ -123,7 +123,7 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
                 }
             }
             #if os(macOS)
-            .modifier(WorkspaceListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+            .modifier(WorkspaceListSurface()).workspacePageInsets()
             #else
             .padding(24)
             #endif

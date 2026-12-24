@@ -39,7 +39,8 @@ public struct TaskDetailView: View {
                 HStack(spacing: 12) {
                     Text(L("\(task.items.count) 媒体"))
                     if case .running = task.status { Text(L("\(task.completedCount) 完成")) }
-                    if task.failedCount > 0 { Text(L("\(task.failedCount) 失败")).foregroundStyle(.red) }
+                    let failedCount = task.failedCount
+                    if failedCount > 0 { Text(L("\(failedCount) 失败")).foregroundStyle(.red) }
                     if let state = fileState { SyncFileStatusBadge(state: state, compact: true) }
                     Spacer()
                 }
@@ -49,18 +50,18 @@ public struct TaskDetailView: View {
                     ContentUnavailableView(L("暂无媒体"), systemImage: "film.stack").frame(maxWidth: .infinity).padding(.vertical, 36)
                 } else {
                     LazyVStack(spacing: 0) {
-                        ForEach(Array(task.items.enumerated()), id: \.element.id) { index, item in
+                        ForEach(task.items) { item in
                             TaskMediaRow(queue: queue, taskID: task.id, item: item, parameters: task.parameters,
                                          compact: compactRows, onOpen: { onOpen(item) }, onError: { errorMessage = $0 })
                             .background(keyboardSelection == item.id ? Color.voxlineActiveCueBackground : .clear, in: .rect(cornerRadius: 8))
                             .id(item.id)
-                            if index < task.items.count - 1 { Divider().opacity(0.55).padding(.leading, 46).padding(.trailing, 14) }
+                            if item.id != task.items.last?.id { Divider().opacity(0.55).padding(.leading, 46).padding(.trailing, 14) }
                         }
                     }
                     .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { compactRows = $0 }
                 }
             }
-            .modifier(WorkspaceListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+            .modifier(WorkspaceListSurface()).workspacePageInsets()
         }
         .modifier(TaskListNavigation(rows: task.items, selection: $keyboardSelection, open: onOpen))
         .sheet(isPresented: $showConflictSheet) {
@@ -87,12 +88,10 @@ struct TaskMediaRow: View {
     private let buttonSize: CGFloat = 28
     private let missingMedia = L("未关联文件")
     private let cancelLabel = L("取消处理")
-    private var canRetry: Bool { item.status.isRetryable }
     #else
     private let buttonSize: CGFloat = 44
     private let missingMedia = L("未关联媒体")
     private let cancelLabel = L("取消此媒体")
-    private var canRetry: Bool { item.status.isRetryable && item.canResumeProcessing }
     #endif
 
     @ViewBuilder private var mediaInfo: some View {
@@ -202,7 +201,7 @@ struct TaskMediaRow: View {
     }
 
     @ViewBuilder private func processingActions(menu: Bool) -> some View {
-        if canRetry {
+        if item.status.isRetryable && item.canResumeProcessing {
             action(item.status.isTranslationPaused ? L("继续翻译") : L("重试"), icon: "arrow.clockwise", menu: menu) {
                 do { try queue.start(taskID: taskID, mediaID: item.id) } catch { onError(error.localizedDescription) }
             }.disabled(queue.taskID != nil)

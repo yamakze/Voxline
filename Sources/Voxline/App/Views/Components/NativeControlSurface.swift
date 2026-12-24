@@ -6,6 +6,12 @@ import UIKit
 #endif
 
 #if os(macOS)
+extension View {
+    func workspacePageInsets() -> some View {
+        padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+    }
+}
+
 struct WorkspaceListSurface: ViewModifier {
     var previewOpacity: Double?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency

@@ -45,7 +45,7 @@ public struct MediaResolversSettingsView: View {
             #if os(iOS)
             .padding(.horizontal, 16).padding(.vertical, 12)
             #else
-            .modifier(WorkspaceListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+            .modifier(WorkspaceListSurface()).workspacePageInsets()
             #endif
         }
         #if os(iOS)

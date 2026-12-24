@@ -3,6 +3,27 @@ import VoxlineCore
 import VoxlineWorkflow
 import VoxlineMedia
 
+struct TaskSummary: View {
+    let task: ProcessingTask
+    let status: ProcessingTaskStatus
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(L("\(task.items.count) 媒体"))
+            if case .running = status {
+                Text("·")
+                Text(L("\(task.completedCount) 完成"))
+            } else if let started = task.startedAt {
+                Text("·")
+                Text(started.formatted(.dateTime.month(.abbreviated).day()))
+                    #if os(macOS)
+                    .help(started.formatted(date: .complete, time: .shortened))
+                    #endif
+            }
+        }
+    }
+}
+
 public struct MediaStatusBadge: View {
     public let status: TaskMediaStatus
     public init(status: TaskMediaStatus) { self.status = status }

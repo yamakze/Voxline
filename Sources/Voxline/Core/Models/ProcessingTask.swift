@@ -115,12 +115,12 @@ public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
         if items.contains(where: { $0.status == .pending }) { return startedAt == nil ? .draft : .queued }
         if items.allSatisfy({ $0.status == .completed }) { return .completed }
         let failed = items.contains { if case .failed = $0.status { true } else { false } }
-        if failed { return completedCount > 0 ? .partiallyFailed : .failed }
+        if failed { return items.contains(where: { $0.status == .completed }) ? .partiallyFailed : .failed }
         return .cancelled
     }
 
-    public var completedCount: Int { items.filter { $0.status == .completed }.count }
-    public var failedCount: Int { items.filter { if case .failed = $0.status { true } else { false } }.count }
+    public var completedCount: Int { items.count(where: { $0.status == .completed }) }
+    public var failedCount: Int { items.count(where: { if case .failed = $0.status { true } else { false } }) }
 
     public func validate() throws {
         guard !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

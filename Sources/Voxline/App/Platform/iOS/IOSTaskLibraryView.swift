@@ -195,19 +195,16 @@ struct IOSTaskLibraryView: View {
     }
 
     private func taskRow(_ task: ProcessingTask, fileState: TaskSyncCoordinator.FileState?) -> some View {
-        HStack(spacing: 12) {
+        let status = task.status
+        return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 5) {
                 Text(task.title).font(.body.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 8) {
-                    Text(L("\(task.items.count) 媒体"))
-                    if case .running = task.status { Text("·"); Text(L("\(task.completedCount) 完成")) }
-                    else if let started = task.startedAt { Text("·"); Text(started.formatted(.dateTime.month(.abbreviated).day())) }
-                }
-                .font(.caption).foregroundStyle(.secondary)
+                TaskSummary(task: task, status: status)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if let fileState { SyncFileStatusBadge(state: fileState, compact: true) }
-            StatusSignal(taskStatus: task.status)
+            StatusSignal(taskStatus: status)
         }
         .contentShape(Rectangle())
     }

@@ -8,23 +8,12 @@ public struct AppearanceSettingsView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var manager = AppearanceManager.shared
-    #if os(macOS)
-    @State private var choosingWallpaper = false
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @State private var draftWindowOpacity: Double
-    @State private var isEditingWindowOpacity = false
-    #else
+    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
-    @State private var draftPlayerOpacity: Double
-    @State private var isEditingPlayerOpacity = false
+    @State private var draftPlayerOpacity: Double?
 
-    public init() {
-        #if os(macOS)
-        _draftWindowOpacity = State(initialValue: AppearanceManager.shared.windowOpacity)
-        #endif
-        _draftPlayerOpacity = State(initialValue: AppearanceManager.shared.playerBackgroundOpacity)
-    }
+    public init() {}
 
     private var previewColorScheme: ColorScheme { manager.mode.colorScheme ?? systemColorScheme }
 
@@ -59,7 +48,6 @@ public struct AppearanceSettingsView: View {
                 sectionHeader(L("主题")) {
                     Button(L("恢复默认")) {
                         manager.resetTheme()
-                        draftWindowOpacity = manager.windowOpacity
                     }
                     .disabled(manager.wallpaperBusy)
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
@@ -69,7 +57,7 @@ public struct AppearanceSettingsView: View {
                     Divider()
                     accentColorRow
                     Divider()
-                    windowBackgroundControls
+                    WindowBackgroundControls(manager: manager, previewColorScheme: previewColorScheme)
                 }
                 .padding(16).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
 
@@ -85,7 +73,6 @@ public struct AppearanceSettingsView: View {
                 sectionHeader(L("播放器字幕")) {
                     Button(L("恢复默认")) {
                         manager.resetPlayerSubtitles()
-                        draftPlayerOpacity = manager.playerBackgroundOpacity
                     }
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
                 }
@@ -100,23 +87,12 @@ public struct AppearanceSettingsView: View {
                     Spacer()
                     Button(L("恢复全部外观默认")) {
                         manager.resetAll()
-                        draftWindowOpacity = manager.windowOpacity
-                        draftPlayerOpacity = manager.playerBackgroundOpacity
                     }
                     .buttonStyle(.bordered).disabled(manager.wallpaperBusy)
                 }
             }
             .frame(maxWidth: 680).padding(24).frame(maxWidth: .infinity)
         }
-        .onChange(of: manager.tintOption) { draftWindowOpacity = manager.windowOpacity }
-        .fileImporter(isPresented: $choosingWallpaper, allowedContentTypes: [.image]) { result in
-            switch result {
-            case .success(let url): Task { await manager.loadWallpaper(importing: url) }
-            case .failure(let error): manager.wallpaperError = error.localizedDescription
-            }
-        }
-        .onDisappear { commitPendingSliders() }
-        .onAppear { syncDrafts() }
     }
 
     private func sectionHeader(_ title: String, @ViewBuilder trailing: () -> some View = { EmptyView() }) -> some View {
@@ -151,7 +127,6 @@ public struct AppearanceSettingsView: View {
                 playerControls
                 Button(L("恢复播放器默认")) {
                     manager.resetPlayerSubtitles()
-                    draftPlayerOpacity = manager.playerBackgroundOpacity
                 }
                 .font(.subheadline).foregroundStyle(.secondary)
             } header: { Text(L("播放器字幕")) }
@@ -159,15 +134,12 @@ public struct AppearanceSettingsView: View {
             Section {
                 Button(L("恢复全部外观默认"), role: .destructive) {
                     manager.resetAll()
-                    draftPlayerOpacity = manager.playerBackgroundOpacity
                 }
             } footer: {
                 Text(L("仅重置本设备外观偏好，不影响任务、模型与导出设置。"))
             }
         }
         .navigationTitle(L("外观"))
-        .onDisappear { commitPendingSliders() }
-        .onAppear { syncDrafts() }
     }
     #endif
 
@@ -222,24 +194,14 @@ public struct AppearanceSettingsView: View {
             Text(L("卡片")).tag(PlayerSubtitleStyle.card)
             Text(L("渐变")).tag(PlayerSubtitleStyle.gradient)
         }
-        playerOpacityRow
+        OpacitySlider(label: L("背景不透明度"), value: $manager.playerBackgroundOpacity,
+                      draft: $draftPlayerOpacity, range: AppearanceManager.playerOpacityRange, step: 0.05)
         Picker(L("字幕位置"), selection: $manager.playerPosition) {
             Text(L("底部")).tag(PlayerSubtitlePosition.bottom)
             Text(L("顶部")).tag(PlayerSubtitlePosition.top)
         }
         .pickerStyle(.segmented)
         Toggle(L("双语顺序沿用校对偏好"), isOn: $manager.playerFollowsBilingualOrder)
-    }
-
-    private func optionPicker<Value: Hashable, Options: View>(_ title: String, selection: Binding<Value>,
-                                                              @ViewBuilder options: () -> Options) -> some View {
-        #if os(macOS)
-        LabeledContent(title) {
-            Picker(title, selection: selection, content: options).labelsHidden().pickerStyle(.segmented)
-        }
-        #else
-        Picker(title, selection: selection, content: options)
-        #endif
     }
 
     private var accentColorRow: some View {
@@ -334,23 +296,6 @@ public struct AppearanceSettingsView: View {
         }
     }
 
-    private var playerOpacityRow: some View {
-        HStack(spacing: 12) {
-            Text(L("背景不透明度"))
-            Slider(value: Binding(get: { draftPlayerOpacity }, set: { value in
-                draftPlayerOpacity = value
-                if !isEditingPlayerOpacity { manager.playerBackgroundOpacity = value }
-            }), in: AppearanceManager.playerOpacityRange, step: 0.05, onEditingChanged: { editing in
-                isEditingPlayerOpacity = editing
-                if !editing { manager.playerBackgroundOpacity = draftPlayerOpacity }
-            })
-            .accessibilityLabel(L("背景不透明度"))
-            Text(draftPlayerOpacity.formatted(.percent.precision(.fractionLength(0))))
-                .monospacedDigit().foregroundStyle(.secondary)
-                .frame(width: 40, alignment: .trailing)
-        }
-    }
-
     // MARK: - Live Previews
 
     private func subtitlePreview(player: Bool) -> some View {
@@ -362,7 +307,7 @@ public struct AppearanceSettingsView: View {
                     ZStack(alignment: manager.playerPosition == .top ? .top : .bottom) {
                         LinearGradient(colors: [Color(red: 0.94, green: 0.84, blue: 0.68), Color(red: 0.38, green: 0.54, blue: 0.64), Color(red: 0.06, green: 0.08, blue: 0.12)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
-                        PlayerSubtitleOverlayView(cues: [cues[1]], previewKind: .bilingual, backgroundOpacity: draftPlayerOpacity,
+                        PlayerSubtitleOverlayView(cues: [cues[1]], previewKind: .bilingual, backgroundOpacity: draftPlayerOpacity ?? manager.playerBackgroundOpacity,
                                                   horizontalInset: 12, edgeInset: 10)
                     }
                     .frame(minHeight: 124)
@@ -420,27 +365,49 @@ public struct AppearanceSettingsView: View {
     private func presetLabel(_ preset: ProofreadingPreset?) -> String {
         preset.map(presetTitle) ?? L("自定义")
     }
+}
 
-    private func syncDrafts() {
-        #if os(macOS)
-        draftWindowOpacity = manager.windowOpacity
-        #endif
-        draftPlayerOpacity = manager.playerBackgroundOpacity
+private struct OpacitySlider: View {
+    let label: String
+    @Binding var value: Double
+    @Binding var draft: Double?
+    let range: ClosedRange<Double>
+    let step: Double
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label)
+            Slider(value: Binding(get: { draft ?? value }, set: { newValue in
+                if draft != nil { draft = newValue }
+                else { value = newValue }
+            }), in: range, step: step, onEditingChanged: { editing in
+                if editing { draft = value }
+                else { commit() }
+            })
+            .accessibilityLabel(label)
+            Text((draft ?? value).formatted(.percent.precision(.fractionLength(0...1))))
+                .monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 40, alignment: .trailing)
+        }
+        .onDisappear(perform: commit)
     }
 
-    private func commitPendingSliders() {
-        #if os(macOS)
-        if isEditingWindowOpacity { manager.windowOpacity = draftWindowOpacity }
-        isEditingWindowOpacity = false
-        #endif
-        if isEditingPlayerOpacity { manager.playerBackgroundOpacity = draftPlayerOpacity }
-        isEditingPlayerOpacity = false
+    private func commit() {
+        guard let draft else { return }
+        value = draft
+        self.draft = nil
     }
+}
 
-    // MARK: - macOS Ambient Preview
+#if os(macOS)
+private struct WindowBackgroundControls: View {
+    @Bindable var manager: AppearanceManager
+    let previewColorScheme: ColorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var choosingWallpaper = false
+    @State private var draft: Double?
 
-    #if os(macOS)
-    private var windowBackgroundControls: some View {
+    var body: some View {
+        let draftWindowOpacity = draft ?? manager.windowOpacity
         let custom = manager.tintOption == .customImage
         let label = custom ? L("图片不透明度") : L("主题色浓度")
         return VStack(alignment: .leading, spacing: 12) {
@@ -490,20 +457,8 @@ public struct AppearanceSettingsView: View {
                 Text(L("图片仅保存在本机。恢复默认会保留图片。")).font(.caption).foregroundStyle(.secondary)
             }
             if manager.tintOption != .none {
-                HStack {
-                    Text(label)
-                    Slider(value: Binding(get: { draftWindowOpacity }, set: { value in
-                        draftWindowOpacity = value
-                        if !isEditingWindowOpacity { manager.windowOpacity = value }
-                    }), in: custom ? AppearanceManager.wallpaperRange : 0...0.08,
-                       step: custom ? 0.01 : 0.005, onEditingChanged: { editing in
-                        isEditingWindowOpacity = editing
-                        if !editing { manager.windowOpacity = draftWindowOpacity }
-                    })
-                    .accessibilityLabel(label)
-                    Text(draftWindowOpacity.formatted(.percent.precision(.fractionLength(0...1))))
-                        .monospacedDigit().frame(width: 48, alignment: .trailing)
-                }
+                OpacitySlider(label: label, value: $manager.windowOpacity, draft: $draft,
+                              range: custom ? AppearanceManager.wallpaperRange : 0...0.08, step: custom ? 0.01 : 0.005)
                 if reduceTransparency {
                     Text(L("已开启“降低透明度”，窗口使用纯色背景。")).font(.caption).foregroundStyle(.secondary)
                 }
@@ -513,6 +468,24 @@ public struct AppearanceSettingsView: View {
             }
         }
         .disabled(manager.wallpaperBusy)
+        .fileImporter(isPresented: $choosingWallpaper, allowedContentTypes: [.image]) { result in
+            switch result {
+            case .success(let url): Task { await manager.loadWallpaper(importing: url) }
+            case .failure(let error): manager.wallpaperError = error.localizedDescription
+            }
+        }
     }
+}
+#endif
+
+@MainActor
+private func optionPicker<Value: Hashable, Options: View>(_ title: String, selection: Binding<Value>,
+                                                          @ViewBuilder options: () -> Options) -> some View {
+    #if os(macOS)
+    LabeledContent(title) {
+        Picker(title, selection: selection, content: options).labelsHidden().pickerStyle(.segmented)
+    }
+    #else
+    Picker(title, selection: selection, content: options)
     #endif
 }

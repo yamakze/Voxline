@@ -93,7 +93,7 @@ public struct TaskLibraryView: View {
                     .modifier(WorkspaceListSurface())
                 }
             }
-            .padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+            .workspacePageInsets()
         }
         .modifier(TaskListNavigation(rows: isEditing ? [] : library.entries, selection: $keyboardSelection, open: open))
         .toolbar {
@@ -183,6 +183,7 @@ private struct TaskLibraryRow: View {
     }
 
     var body: some View {
+        let status = entry.task?.status
         HStack(alignment: .center, spacing: 14) {
             if isEditing {
                 Button(action: onDelete) { Image(systemName: "minus.circle.fill").font(.title3).foregroundStyle(.red) }
@@ -194,16 +195,9 @@ private struct TaskLibraryRow: View {
             }
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.title).font(.system(size: 14, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
-                if let task = entry.task {
-                    HStack(spacing: 8) {
-                        Text(L("\(task.items.count) 媒体"))
-                        if case .running = task.status { Text("·"); Text(L("\(task.completedCount) 完成")) }
-                        else if let started = task.startedAt {
-                            Text("·")
-                            Text(started.formatted(.dateTime.month(.abbreviated).day())).help(started.formatted(date: .complete, time: .shortened))
-                        }
-                    }
-                    .font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.74)).lineLimit(1)
+                if let task = entry.task, let status {
+                    TaskSummary(task: task, status: status)
+                        .font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.74)).lineLimit(1)
                 } else {
                     Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -221,7 +215,7 @@ private struct TaskLibraryRow: View {
                     Button { onDownload(url) } label: { Label(L("下载"), systemImage: "arrow.down.circle") }
                         .buttonStyle(.bordered).controlSize(.small)
                 }
-                if let task = entry.task { StatusSignal(taskStatus: task.status, plain: true) }
+                if let status { StatusSignal(taskStatus: status, plain: true) }
                 if isEditing {
                     HStack(spacing: 4) {
                         moveButton(icon: "chevron.up", help: L("上移"), disabled: isFirst) { onMove(-1) }
@@ -237,7 +231,7 @@ private struct TaskLibraryRow: View {
         .contentShape(Rectangle())
         .onTapGesture { activateRow() }
         .accessibilityElement(children: isEditing ? .contain : .ignore)
-        .accessibilityLabel(entry.title).accessibilityValue(accessibilityValue)
+        .accessibilityLabel(entry.title).accessibilityValue(accessibilityValue(status: status))
         .accessibilityAddTraits(!isEditing ? .isButton : [])
         .accessibilityAction { activateRow() }
         .contextMenu {
@@ -260,12 +254,13 @@ private struct TaskLibraryRow: View {
         .buttonStyle(.plain).help(help).disabled(disabled)
     }
 
-    private var accessibilityValue: String {
+    private func accessibilityValue(status: ProcessingTaskStatus?) -> String {
         var parts: [String] = []
         if hasConflict { parts.append(L("版本冲突")) }
-        if let task = entry.task {
-            parts.append(contentsOf: [task.status.label, L("\(task.items.count) 媒体"), L("\(task.completedCount) 完成")])
-            if task.failedCount > 0 { parts.append(L("\(task.failedCount) 失败")) }
+        if let task = entry.task, let status {
+            parts.append(contentsOf: [status.label, L("\(task.items.count) 媒体"), L("\(task.completedCount) 完成")])
+            let failedCount = task.failedCount
+            if failedCount > 0 { parts.append(L("\(failedCount) 失败")) }
         } else { parts.append(L("云端占位")) }
         if let problem = entry.error, !problem.isEmpty { parts.append(problem) }
         return parts.joined(separator: " · ")
