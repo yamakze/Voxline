@@ -86,13 +86,13 @@ public struct StatusSignal: View {
         self.helpText = help
     }
 
-    public init(taskStatus: ProcessingTaskStatus, plain: Bool = false) {
+    public init(taskStatus: ProcessingTaskStatus) {
         self.init(kind: .init(taskStatus: taskStatus), accessibilityLabel: taskStatus.label)
-        self.plain = plain
+        self.plain = true
     }
-    public init(mediaStatus: TaskMediaStatus, plain: Bool = false) {
+    public init(mediaStatus: TaskMediaStatus) {
         self.init(kind: .init(mediaStatus: mediaStatus), accessibilityLabel: mediaStatus.label)
-        self.plain = plain
+        self.plain = true
     }
     public init(modelStatus: ModelStatus) { self.init(kind: .init(modelStatus: modelStatus), accessibilityLabel: modelStatus.label) }
 

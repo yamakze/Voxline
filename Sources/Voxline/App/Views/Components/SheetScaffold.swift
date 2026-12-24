@@ -192,3 +192,12 @@ extension View {
         }
     }
 }
+
+@MainActor
+func settingsSheet<Content: View>(title: String, onDone: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
+    NavigationStack {
+        content()
+            .navigationTitle(title)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("完成"), action: onDone) } }
+    }
+}

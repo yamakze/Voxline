@@ -41,6 +41,31 @@ final class VoxlineIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testResolverDetailsAndConfigurationLeaveSwitchUnchanged() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        app.tabBars.buttons["设置"].tap()
+        app.buttons["媒体解析器"].tap()
+
+        let toggle = app.switches["Direct URL"].firstMatch
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+        let original = toggle.value as? String
+        XCTAssertNotNil(original)
+        let details = app.buttons["解析器详情"].firstMatch
+        details.tap()
+        XCTAssertTrue(app.staticTexts["匹配域名：所有域名"].waitForExistence(timeout: 3))
+        XCTAssertEqual(toggle.value as? String, original)
+        details.tap()
+        app.buttons["配置"].firstMatch.tap()
+        let sheet = app.navigationBars["配置：Bilibili"]
+        XCTAssertTrue(sheet.waitForExistence(timeout: 3))
+        sheet.buttons["取消"].tap()
+        XCTAssertTrue(toggle.waitForExistence(timeout: 3))
+        XCTAssertEqual(toggle.value as? String, original)
+    }
+
+    @MainActor
     func testInvalidScriptURLShowsErrorInImportSheet() {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]

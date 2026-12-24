@@ -67,7 +67,11 @@ struct ChangeCloudTranscriptionServiceSheet: View {
                         .buttonStyle(.borderedProminent).disabled(isSaving || isTaskRunning || selectedServiceID == nil)
                 }
             }
-            .sheet(isPresented: $showManageServices) { CloudTranscriptionServicesSettingsView(referencedSettings: currentTranscription) }
+            .sheet(isPresented: $showManageServices) {
+                settingsSheet(title: L("云端转写服务"), onDone: { showManageServices = false }) {
+                    CloudTranscriptionServicesSettingsView(referencedSettings: currentTranscription)
+                }
+            }
         }
     }
 

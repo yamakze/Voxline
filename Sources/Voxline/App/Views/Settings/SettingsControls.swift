@@ -22,13 +22,28 @@ struct IconBadge: View {
     }
 }
 
+struct ServiceList<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        #if os(macOS)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) { content }
+                .modifier(WorkspaceListSurface()).workspacePageInsets()
+        }
+        #else
+        List { content }.listStyle(.insetGrouped)
+        #endif
+    }
+}
+
 struct ServiceRows<Item: Identifiable, Row: View>: View {
     let items: [Item]
     @ViewBuilder let row: (Item) -> Row
 
     var body: some View {
         #if os(macOS)
-        VStack(spacing: 0) {
+        LazyVStack(spacing: 0) {
             ForEach(items) { item in
                 row(item).padding(.horizontal, 14).padding(.vertical, 12)
                 if item.id != items.last?.id {
@@ -37,8 +52,8 @@ struct ServiceRows<Item: Identifiable, Row: View>: View {
             }
         }
         #else
-        VStack(spacing: 12) {
-            ForEach(items) { item in row(item).padding(14).nativeControlSurface() }
+        Section {
+            ForEach(items) { item in row(item).padding(.vertical, 6) }
         }
         #endif
     }
@@ -78,58 +93,59 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
 
     var body: some View {
         let busy = store.isLoading || store.isSaving
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if let referencedService, !store.services.contains(where: { $0.id == referencedService.id }) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "info.circle").foregroundStyle(.blue)
-                        Text(referencedBannerText).font(.subheadline)
-                        Spacer()
-                        Button(L("配置此服务")) { editing = referencedService }.buttonStyle(.bordered).controlSize(.small)
-                    }
-                    .padding(12).background(Color.blue.opacity(0.08), in: .rect(cornerRadius: 8))
+        ServiceList {
+            if let referencedService, !store.services.contains(where: { $0.id == referencedService.id }) {
+                HStack(spacing: 10) {
+                    Image(systemName: "info.circle").foregroundStyle(.blue)
+                    Text(referencedBannerText).font(.subheadline)
+                    Spacer()
+                    Button(L("配置此服务")) { editing = referencedService }.buttonStyle(.bordered).controlSize(.small)
                 }
-                if store.isLoading {
-                    ProgressView(L("正在读取服务…")).frame(maxWidth: .infinity).padding(.vertical, 20)
-                }
-                if let error = store.errorMessage {
-                    HStack {
-                        Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                        Spacer()
-                        Button(L("重试")) { Task { await store.load() } }.disabled(busy)
-                    }
-                }
-                if store.services.isEmpty {
-                    ContentUnavailableView {
-                        Label(emptyTitle, systemImage: emptyIcon)
-                    } description: {
-                        Text(emptyDescription)
-                    } actions: {
-                        Button { adding = true } label: { Label(addButtonTitle, systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
-                            .buttonStyle(.borderedProminent).disabled(busy)
-                    }
-                    .padding(.vertical, 60).frame(maxWidth: .infinity)
-                } else {
-                    HStack {
-                        Text(L("已配置服务")).font(.headline).foregroundStyle(.secondary)
-                        Spacer()
-                        Button { adding = true } label: { Label(L("添加服务"), systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
-                            .buttonStyle(.borderedProminent).controlSize(.small).disabled(busy)
-                    }
-                    #if os(macOS)
-                    .padding(.horizontal, 14).padding(.top, 10)
-                    #endif
-                    ServiceRows(items: store.services, row: serviceRow)
+                .padding(12).background(Color.blue.opacity(0.08), in: .rect(cornerRadius: 8))
+            }
+            if store.isLoading {
+                ProgressView(L("正在读取服务…")).frame(maxWidth: .infinity).padding(.vertical, 20)
+            }
+            if let error = store.errorMessage {
+                HStack {
+                    Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
+                    Spacer()
+                    Button(L("重试")) { Task { await store.load() } }.disabled(busy)
                 }
             }
-            #if os(macOS)
-            .modifier(WorkspaceListSurface()).workspacePageInsets()
-            #else
-            .padding(24)
-            #endif
+            if store.services.isEmpty {
+                ContentUnavailableView {
+                    Label(emptyTitle, systemImage: emptyIcon)
+                } description: {
+                    Text(emptyDescription)
+                } actions: {
+                    Button { adding = true } label: { Label(addButtonTitle, systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
+                        .buttonStyle(.borderedProminent).disabled(busy)
+                }
+                .padding(.vertical, 60).frame(maxWidth: .infinity)
+            } else {
+                #if os(macOS)
+                HStack {
+                    Text(L("已配置服务")).font(.headline).foregroundStyle(.secondary)
+                    Spacer()
+                    Button { adding = true } label: { Label(L("添加服务"), systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
+                        .buttonStyle(.borderedProminent).controlSize(.small).disabled(busy)
+                }
+                .padding(.horizontal, 14).padding(.top, 10)
+                #endif
+                ServiceRows(items: store.services, row: serviceRow)
+            }
         }
         #if os(iOS)
         .navigationTitle(title)
+        .toolbar {
+            if !store.services.isEmpty {
+                ToolbarItem(placement: .primaryAction) {
+                    Button(L("添加服务"), systemImage: "plus") { adding = true }
+                        .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(busy)
+                }
+            }
+        }
         #else
         .toolbar { ToolbarItem(placement: .navigation) { Text(macTitle).font(.headline) } }
         #endif
@@ -150,30 +166,40 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
 
     private func serviceRow(_ service: Service) -> some View {
         let hasCredential = store.credentialPresence[service.id] == true
-        return HStack(alignment: .center, spacing: 14) {
-            #if os(macOS)
-            Image(systemName: icon).font(.system(size: 16)).foregroundStyle(tint).frame(width: 20)
-            #else
-            IconBadge(systemName: icon, tint: tint)
-            #endif
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
+        #if os(macOS)
+        let layout = AnyLayout(HStackLayout(spacing: 14))
+        #else
+        let layout = AnyLayout(VStackLayout(alignment: .leading, spacing: 10))
+        #endif
+        return layout {
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.system(size: 16)).foregroundStyle(tint).frame(width: 20)
+                VStack(alignment: .leading, spacing: 4) {
+                    #if os(iOS)
                     Text(service.name).font(.headline)
-                    if let protocolLabel {
-                        Text(protocolLabel(service)).font(.caption2)
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.blue.opacity(0.12), in: .capsule)
+                    #endif
+                    HStack(spacing: 8) {
+                        #if os(macOS)
+                        Text(service.name).font(.headline)
+                        #endif
+                        if let protocolLabel {
+                            Text(protocolLabel(service)).font(.caption2)
+                                .padding(.horizontal, 6).padding(.vertical, 2).background(Color.blue.opacity(0.12), in: .capsule)
+                        }
+                        Text(service.modelID).font(.caption2.monospaced())
+                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.12), in: .capsule)
                     }
-                    Text(service.modelID).font(.caption2.monospaced())
-                        .padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.12), in: .capsule)
-                }
-                Text(service.baseURL.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                HStack(spacing: 6) {
-                    Image(systemName: hasCredential ? "key.fill" : "key.slash")
-                        .font(.caption2).foregroundStyle(hasCredential ? .green : .secondary)
-                    Text(hasCredential ? L("已存入钥匙串") : L("无密钥")).font(.caption2).foregroundStyle(.secondary)
+                    Text(service.baseURL.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Image(systemName: hasCredential ? "key.fill" : "key.slash")
+                            .font(.caption2).foregroundStyle(hasCredential ? .green : .secondary)
+                        Text(hasCredential ? L("已存入钥匙串") : L("无密钥")).font(.caption2).foregroundStyle(.secondary)
+                    }
                 }
             }
+            #if os(macOS)
             Spacer()
+            #endif
             HStack(spacing: 8) {
                 if let onBindService {
                     let bound = referencedService?.id == service.id

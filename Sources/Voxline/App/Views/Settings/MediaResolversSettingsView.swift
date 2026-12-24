@@ -24,29 +24,22 @@ public struct MediaResolversSettingsView: View {
     public init() {}
 
     public var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if let banner = statusBanner {
-                    InlineBanner(banner, tone: .info, icon: "checkmark.circle")
-                }
-                if let error = errorMessage ?? store.errorMessage {
-                    InlineBanner(error, tone: .error, icon: "exclamationmark.triangle")
-                }
-                #if os(macOS)
-                HStack {
-                    Text(L("媒体解析器")).font(.headline).foregroundStyle(.secondary)
-                    Spacer()
-                    importButtons
-                }
-                .padding(.horizontal, 14).padding(.top, 10)
-                #endif
-                ServiceRows(items: store.resolvers, row: resolverRow)
+        ServiceList {
+            if let banner = statusBanner {
+                InlineBanner(banner, tone: .info, icon: "checkmark.circle")
             }
-            #if os(iOS)
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            #else
-            .modifier(WorkspaceListSurface()).workspacePageInsets()
+            if let error = errorMessage ?? store.errorMessage {
+                InlineBanner(error, tone: .error, icon: "exclamationmark.triangle")
+            }
+            #if os(macOS)
+            HStack {
+                Text(L("媒体解析器")).font(.headline).foregroundStyle(.secondary)
+                Spacer()
+                importButtons
+            }
+            .padding(.horizontal, 14).padding(.top, 10)
             #endif
+            ServiceRows(items: store.resolvers, row: resolverRow)
         }
         #if os(iOS)
         .navigationTitle(L("媒体解析器")).navigationBarTitleDisplayMode(.inline)
@@ -143,17 +136,9 @@ public struct MediaResolversSettingsView: View {
     private func resolverRow(_ resolver: InstalledMediaResolver) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                #if os(macOS)
                 Image(systemName: resolver.origin == .direct ? "globe" : "puzzlepiece.extension")
                     .font(.system(size: 16)).frame(width: 20)
                     .foregroundStyle(resolver.isEnabled ? Color.voxlineAccent : .secondary)
-                #else
-                IconBadge(
-                    systemName: resolver.origin == .direct ? "globe" : "puzzlepiece.extension",
-                    tint: resolver.isEnabled ? (resolver.origin == .direct ? .blue : .indigo) : .secondary,
-                    size: 36, cornerRadius: 8
-                )
-                #endif
                 VStack(alignment: .leading, spacing: 4) {
                     Text(resolver.manifest.name).font(.headline)
                     HStack(spacing: 6) {

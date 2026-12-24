@@ -179,7 +179,7 @@ struct IOSTaskLibraryView: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(entry.title).font(.headline).lineLimit(1)
-                    if let fileState { SyncFileStatusBadge(state: fileState, compact: true) }
+                    if let fileState { SyncFileStatusBadge(state: fileState) }
                 }
                 Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary)
                 if let problem = entry.error { Text(problem).font(.caption2).foregroundStyle(.red) }
@@ -203,7 +203,7 @@ struct IOSTaskLibraryView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let fileState { SyncFileStatusBadge(state: fileState, compact: true) }
+            if let fileState { SyncFileStatusBadge(state: fileState) }
             StatusSignal(taskStatus: status)
         }
         .contentShape(Rectangle())

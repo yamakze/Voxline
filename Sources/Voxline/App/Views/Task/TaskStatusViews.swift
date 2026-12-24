@@ -30,7 +30,7 @@ public struct MediaStatusBadge: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            StatusSignal(mediaStatus: status)
+            StatusSignal(kind: .init(mediaStatus: status), accessibilityLabel: status.label)
             if case .running(let stage) = status {
                 Text(stage.label).font(.caption).foregroundStyle(.secondary)
             }
@@ -40,16 +40,11 @@ public struct MediaStatusBadge: View {
 
 public struct SyncFileStatusBadge: View {
     public let state: TaskSyncCoordinator.FileState
-    private let compact: Bool
-
-    public init(state: TaskSyncCoordinator.FileState, compact: Bool = false) {
-        self.state = state
-        self.compact = compact
-    }
+    public init(state: TaskSyncCoordinator.FileState) { self.state = state }
 
     public var body: some View {
         let (icon, label, color) = presentation
-        if compact && state == .synced {
+        if state == .synced {
             Image(systemName: icon).foregroundStyle(color).accessibilityLabel(label).help(label)
         } else {
             HStack(spacing: 4) {

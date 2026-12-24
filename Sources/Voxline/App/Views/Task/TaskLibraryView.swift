@@ -215,7 +215,7 @@ private struct TaskLibraryRow: View {
                     Button { onDownload(url) } label: { Label(L("下载"), systemImage: "arrow.down.circle") }
                         .buttonStyle(.bordered).controlSize(.small)
                 }
-                if let status { StatusSignal(taskStatus: status, plain: true) }
+                if let status { StatusSignal(taskStatus: status) }
                 if isEditing {
                     HStack(spacing: 4) {
                         moveButton(icon: "chevron.up", help: L("上移"), disabled: isFirst) { onMove(-1) }

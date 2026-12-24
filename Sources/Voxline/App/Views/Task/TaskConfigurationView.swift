@@ -179,14 +179,6 @@ public struct TaskConfigurationView: View {
         session.cancelImport(); saveTask?.cancel(); dismiss()
     }
 
-    private func settingsSheet<Content: View>(title: String, onDone: @escaping () -> Void, @ViewBuilder content: () -> Content) -> some View {
-        NavigationStack {
-            content()
-                .navigationTitle(title)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("完成"), action: onDone) } }
-        }
-    }
-
     // MARK: - Media Import Pane
     private var mediaImportPane: some View {
         let totalCount = session.existingItems.count + session.candidates.count

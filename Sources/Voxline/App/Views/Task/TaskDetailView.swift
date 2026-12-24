@@ -41,7 +41,7 @@ public struct TaskDetailView: View {
                     if case .running = task.status { Text(L("\(task.completedCount) 完成")) }
                     let failedCount = task.failedCount
                     if failedCount > 0 { Text(L("\(failedCount) 失败")).foregroundStyle(.red) }
-                    if let state = fileState { SyncFileStatusBadge(state: state, compact: true) }
+                    if let state = fileState { SyncFileStatusBadge(state: state) }
                     Spacer()
                 }
                 .font(.subheadline).foregroundStyle(Color.primary.opacity(0.74)).padding(.horizontal, 14).padding(.top, 8)
@@ -112,9 +112,12 @@ struct TaskMediaRow: View {
             HStack(spacing: 8) {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
-                        #if os(macOS)
                         Image(systemName: item.kind == .video ? "film" : "waveform")
-                            .font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 20)
+                            .foregroundStyle(.secondary).frame(width: 20)
+                            #if os(macOS)
+                            .font(.system(size: 15))
+                            #endif
+                        #if os(macOS)
                         let layout = compact
                             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
                             : AnyLayout(HStackLayout(spacing: 18))
@@ -124,16 +127,14 @@ struct TaskMediaRow: View {
                                 .frame(maxWidth: .infinity, alignment: .leading)
                             mediaInfo.fixedSize()
                         }
-                        StatusSignal(mediaStatus: item.status, plain: true)
                         #else
-                        IconBadge(systemName: item.kind == .video ? "film" : "waveform", tint: .secondary, size: 28, cornerRadius: 7)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(item.title).font(.body.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
                             mediaInfo
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        StatusSignal(mediaStatus: item.status)
                         #endif
+                        StatusSignal(mediaStatus: item.status)
                     }
                     .frame(minHeight: buttonSize).contentShape(Rectangle())
                 }
@@ -164,7 +165,7 @@ struct TaskMediaRow: View {
                     #if os(macOS)
                     .padding(.leading, 46).padding(.trailing, 14).padding(.bottom, 12)
                     #else
-                    .padding(.leading, 40).padding(.top, 8)
+                    .padding(.leading, 32).padding(.top, 8)
                     #endif
             }
             MediaFailureDisclosure(item: item)
