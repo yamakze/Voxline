@@ -460,17 +460,6 @@ public struct MainWindowAmbientBackground: View {
     }
 }
 
-public struct VoxlineMicroTintBackgroundModifier: ViewModifier {
-    public init() {}
-    public func body(content: Content) -> some View {
-        content.background { MainWindowAmbientBackground().ignoresSafeArea() }
-    }
-}
-
-public extension View {
-    func voxlineMicroTintBackground() -> some View { modifier(VoxlineMicroTintBackgroundModifier()) }
-}
-
 @MainActor
 public final class VoxlineIconManager {
     public static let shared = VoxlineIconManager()

@@ -47,7 +47,6 @@ struct VoxlineApp: App {
             AppSettingsView()
                 .preferredColorScheme(appearanceManager.mode.colorScheme)
                 .tint(appearanceManager.tintOverride)
-                .voxlineMicroTintBackground()
                 .frame(minWidth: 720, minHeight: 520)
         }
         #elseif os(iOS)

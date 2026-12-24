@@ -38,17 +38,14 @@ public struct MediaResolversSettingsView: View {
                     Spacer()
                     importButtons
                 }
+                .padding(.horizontal, 14).padding(.top, 10)
                 #endif
-                VStack(spacing: 12) {
-                    ForEach(store.resolvers) { resolver in
-                        resolverRow(resolver)
-                    }
-                }
+                ServiceRows(items: store.resolvers, row: resolverRow)
             }
             #if os(iOS)
             .padding(.horizontal, 16).padding(.vertical, 12)
             #else
-            .frame(maxWidth: 960).padding(24).frame(maxWidth: .infinity)
+            .modifier(WorkspaceListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
             #endif
         }
         #if os(iOS)
@@ -146,11 +143,17 @@ public struct MediaResolversSettingsView: View {
     private func resolverRow(_ resolver: InstalledMediaResolver) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
+                #if os(macOS)
+                Image(systemName: resolver.origin == .direct ? "globe" : "puzzlepiece.extension")
+                    .font(.system(size: 16)).frame(width: 20)
+                    .foregroundStyle(resolver.isEnabled ? Color.voxlineAccent : .secondary)
+                #else
                 IconBadge(
                     systemName: resolver.origin == .direct ? "globe" : "puzzlepiece.extension",
                     tint: resolver.isEnabled ? (resolver.origin == .direct ? .blue : .indigo) : .secondary,
                     size: 36, cornerRadius: 8
                 )
+                #endif
                 VStack(alignment: .leading, spacing: 4) {
                     Text(resolver.manifest.name).font(.headline)
                     HStack(spacing: 6) {
@@ -170,6 +173,9 @@ public struct MediaResolversSettingsView: View {
             }
             if let summary = resolver.manifest.summary {
                 Text(summary).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    #if os(macOS)
+                    .padding(.leading, 30)
+                    #endif
             }
             #if os(iOS)
             if !resolver.manifest.settings.isEmpty {
@@ -180,11 +186,9 @@ public struct MediaResolversSettingsView: View {
             }
             .font(.subheadline)
             #else
-            resolverDetails(resolver)
+            resolverDetails(resolver).padding(.leading, 30)
             #endif
         }
-        .padding(14)
-        .nativeControlSurface()
     }
 
     private func resolverDetails(_ resolver: InstalledMediaResolver) -> some View {

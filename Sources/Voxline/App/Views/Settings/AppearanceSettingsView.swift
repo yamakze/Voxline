@@ -64,10 +64,6 @@ public struct AppearanceSettingsView: View {
                     .disabled(manager.wallpaperBusy)
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
                 }
-                previewMockWindow
-                    .frame(height: 156).clipShape(.rect(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1))
-                    .shadow(color: .black.opacity(previewColorScheme == .dark ? 0.35 : 0.08), radius: 10, y: 4)
                 VStack(alignment: .leading, spacing: 14) {
                     modePicker.labelsHidden()
                     Divider()
@@ -444,78 +440,31 @@ public struct AppearanceSettingsView: View {
     // MARK: - macOS Ambient Preview
 
     #if os(macOS)
-    private var previewMockWindow: some View {
-        let isDark = previewColorScheme == .dark
-        let sidebarBg = isDark ? Color(red: 0.16, green: 0.17, blue: 0.19) : Color(red: 0.92, green: 0.92, blue: 0.93)
-        return HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 6) {
-                    Circle().fill(Color(red: 1.0, green: 0.38, blue: 0.35)).frame(width: 8, height: 8)
-                    Circle().fill(Color(red: 1.0, green: 0.76, blue: 0.20)).frame(width: 8, height: 8)
-                    Circle().fill(Color(red: 0.20, green: 0.78, blue: 0.35)).frame(width: 8, height: 8)
-                    Spacer()
-                }
-                .padding(.horizontal, 10).padding(.top, 9).padding(.bottom, 8)
-                VStack(alignment: .leading, spacing: 6) {
-                    sidebarItem(icon: "tray.full.fill", title: L("全部任务"), active: true, isDark: isDark)
-                    sidebarItem(icon: "character.book.closed", title: L("翻译服务"), active: false, isDark: isDark)
-                    sidebarItem(icon: "waveform", title: L("云端转写"), active: false, isDark: isDark)
-                    Spacer()
-                }
-                .padding(.horizontal, 8).padding(.bottom, 8)
-            }
-            .frame(width: 140).background(sidebarBg)
-            Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                HStack {
-                    RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.20)).frame(width: 60, height: 8)
-                    Spacer()
-                    RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.15)).frame(width: 24, height: 8)
-                }
-                .padding(.horizontal, 12).padding(.top, 9).padding(.bottom, 7)
-                Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.20)).frame(width: 80, height: 10)
-                        Spacer()
-                        RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.15)).frame(width: 32, height: 10)
-                    }
-                    HStack(spacing: 10) {
-                        IconBadge(systemName: "waveform", tint: .secondary, size: 28, cornerRadius: 6)
-                        VStack(alignment: .leading, spacing: 4) {
-                            RoundedRectangle(cornerRadius: 3).fill((isDark ? Color.white : Color.black).opacity(0.70)).frame(width: 120, height: 8)
-                            RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.35)).frame(width: 70, height: 6)
-                        }
-                        Spacer()
-                        Circle().fill(.green).frame(width: 6, height: 6)
-                    }
-                    .padding(10).nativeControlSurface(cornerRadius: 8)
-                    RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.25)).frame(width: 160, height: 6).padding(.horizontal, 4)
-                    Spacer()
-                }
-                .padding(12)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { MainWindowAmbientBackground(opacity: draftWindowOpacity) }
-        }
-        .environment(\.colorScheme, previewColorScheme)
-    }
-
-    private func sidebarItem(icon: String, title: String, active: Bool, isDark: Bool) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: icon).font(.system(size: 10))
-            Text(title).font(.system(size: 11, weight: active ? .medium : .regular))
-            Spacer()
-        }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background { if active { RoundedRectangle(cornerRadius: 6, style: .continuous).fill(manager.accentColor.opacity(isDark ? 0.25 : 0.15)) } }
-        .foregroundStyle(active ? manager.accentColor : Color.secondary)
-    }
-
     private var windowBackgroundControls: some View {
         let custom = manager.tintOption == .customImage
         let label = custom ? L("图片不透明度") : L("主题色浓度")
         return VStack(alignment: .leading, spacing: 12) {
+            VStack(spacing: 0) {
+                ForEach([true, false], id: \.self) { video in
+                    HStack(spacing: 12) {
+                        Image(systemName: video ? "film" : "waveform").foregroundStyle(.secondary).frame(width: 20)
+                        Text(verbatim: video ? "Harbour.mov" : "Interview.wav").font(.system(size: 14, weight: .medium))
+                        Spacer()
+                        Text(verbatim: video ? "25:35" : "08:12")
+                            .font(.system(size: 12).monospacedDigit()).foregroundStyle(Color.primary.opacity(0.74))
+                        Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).foregroundStyle(.green)
+                    }
+                    .padding(.horizontal, 14).frame(height: 44)
+                    if video { Divider().opacity(0.55).padding(.leading, 46).padding(.trailing, 14) }
+                }
+            }
+            .modifier(WorkspaceListSurface(previewOpacity: draftWindowOpacity))
+            .padding(22)
+            .background { MainWindowAmbientBackground(opacity: draftWindowOpacity) }
+            .clipShape(.rect(cornerRadius: 10))
+            .environment(\.colorScheme, previewColorScheme)
+            .accessibilityHidden(true)
+
             optionPicker(L("窗口背景"), selection: Binding(get: { manager.tintOption }, set: { option in
                 if option == .customImage && !manager.hasWallpaperFile {
                     choosingWallpaper = true

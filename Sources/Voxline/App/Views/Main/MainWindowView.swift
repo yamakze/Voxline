@@ -33,7 +33,7 @@ public struct MainWindowView: View {
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
-                .voxlineMicroTintBackground()
+                .background { MainWindowAmbientBackground().ignoresSafeArea() }
                 .toolbarBackground(selectedMediaID == nil ? .hidden : .visible, for: .windowToolbar)
         }
         .background(AppleTranslationSessionHost())

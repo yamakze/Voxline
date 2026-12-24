@@ -39,30 +39,6 @@ struct TaskLibraryDialogs: ViewModifier {
 }
 
 #if os(macOS)
-struct TaskListSurface: ViewModifier {
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var scheme
-
-    func body(content: Content) -> some View {
-        let hasImage = AppearanceManager.shared.wallpaper != nil && AppearanceManager.shared.wallpaperOpacity > 0
-        let base = scheme == .dark ? Color.black : .white
-        content
-            .padding(4)
-            .background {
-                let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
-                if reduceTransparency {
-                    shape.fill(Color.voxlineControlBackground)
-                } else if hasImage {
-                    // Keep the picture in focus underneath the text.
-                    shape.fill(base.opacity(scheme == .dark ? 0.18 : 0.24))
-                } else {
-                    shape.fill(Color.voxlineControlBackground.opacity(0.72))
-                }
-            }
-            .frame(maxWidth: 880)
-    }
-}
-
 public struct TaskLibraryView: View {
     @State private var library = TaskLibrary.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
@@ -114,7 +90,7 @@ public struct TaskLibraryView: View {
                             if entry.id != library.entries.last?.id { Divider().opacity(0.55).padding(.horizontal, 14) }
                         }
                     }
-                    .modifier(TaskListSurface())
+                    .modifier(WorkspaceListSurface())
                 }
             }
             .padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)

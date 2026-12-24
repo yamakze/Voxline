@@ -5,6 +5,33 @@ import AppKit
 import UIKit
 #endif
 
+#if os(macOS)
+struct WorkspaceListSurface: ViewModifier {
+    var previewOpacity: Double?
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let hasImage = AppearanceManager.shared.wallpaper != nil && (previewOpacity ?? AppearanceManager.shared.wallpaperOpacity) > 0
+        let base = scheme == .dark ? Color.black : .white
+        content
+            .padding(4)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+                if reduceTransparency {
+                    shape.fill(Color.voxlineControlBackground)
+                } else if hasImage {
+                    // Keep the picture in focus underneath the text.
+                    shape.fill(base.opacity(scheme == .dark ? 0.18 : 0.24))
+                } else {
+                    shape.fill(Color.voxlineControlBackground.opacity(0.72))
+                }
+            }
+            .frame(maxWidth: 880)
+    }
+}
+#endif
+
 public struct NativeControlSurface: ViewModifier {
     var cornerRadius: CGFloat
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency

@@ -60,7 +60,7 @@ public struct TaskDetailView: View {
                     .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { compactRows = $0 }
                 }
             }
-            .modifier(TaskListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+            .modifier(WorkspaceListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
         }
         .modifier(TaskListNavigation(rows: task.items, selection: $keyboardSelection, open: onOpen))
         .sheet(isPresented: $showConflictSheet) {

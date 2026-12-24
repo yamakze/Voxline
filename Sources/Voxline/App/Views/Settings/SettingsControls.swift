@@ -22,6 +22,28 @@ struct IconBadge: View {
     }
 }
 
+struct ServiceRows<Item: Identifiable, Row: View>: View {
+    let items: [Item]
+    @ViewBuilder let row: (Item) -> Row
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            ForEach(items) { item in
+                row(item).padding(.horizontal, 14).padding(.vertical, 12)
+                if item.id != items.last?.id {
+                    Divider().opacity(0.55).padding(.horizontal, 14)
+                }
+            }
+        }
+        #else
+        VStack(spacing: 12) {
+            ForEach(items) { item in row(item).padding(14).nativeControlSurface() }
+        }
+        #endif
+    }
+}
+
 // MARK: - Shared Service Settings Scaffold
 protocol ServiceDisplay: Identifiable, Codable, Sendable where ID == UUID {
     var name: String { get }
@@ -94,11 +116,14 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
                         Button { adding = true } label: { Label(L("添加服务"), systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
                             .buttonStyle(.borderedProminent).controlSize(.small).disabled(busy)
                     }
-                    VStack(spacing: 12) { ForEach(store.services) { card($0) } }
+                    #if os(macOS)
+                    .padding(.horizontal, 14).padding(.top, 10)
+                    #endif
+                    ServiceRows(items: store.services, row: serviceRow)
                 }
             }
             #if os(macOS)
-            .frame(maxWidth: 960).padding(24).frame(maxWidth: .infinity)
+            .modifier(WorkspaceListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
             #else
             .padding(24)
             #endif
@@ -123,10 +148,14 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
         .errorAlert(errorTitle, message: $errorMessage)
     }
 
-    private func card(_ service: Service) -> some View {
+    private func serviceRow(_ service: Service) -> some View {
         let hasCredential = store.credentialPresence[service.id] == true
         return HStack(alignment: .center, spacing: 14) {
+            #if os(macOS)
+            Image(systemName: icon).font(.system(size: 16)).foregroundStyle(tint).frame(width: 20)
+            #else
             IconBadge(systemName: icon, tint: tint)
+            #endif
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text(service.name).font(.headline)
@@ -158,8 +187,6 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
                     .buttonStyle(.borderless).foregroundStyle(.red).controlSize(.small)
             }
         }
-        .padding(14)
-        .nativeControlSurface()
     }
 }
 
