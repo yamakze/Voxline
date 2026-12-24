@@ -9,6 +9,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
 
     func makeNSView(context: Context) -> PausedFramePlayerView {
         let view = PausedFramePlayerView()
+        // Rely on native AVKit transport controls instead of custom scrubbers or speed bars; proofreading-only tools stay outside the player.
         view.controlsStyle = .inline
         // Keep the transcript and SwiftUI subtitles in the same full-screen window.
         view.showsFullScreenToggleButton = false

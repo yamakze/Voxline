@@ -157,6 +157,7 @@ struct IOSMediaDetailView: View {
     @ViewBuilder
     private func playerSection(_ item: TaskMediaItem, height: CGFloat?) -> some View {
         if let player = playback.player, !playback.isMediaUnavailable {
+            // Rely on native AVKit transport controls without duplicate scrubbers; proofreading-only tools stay outside the player.
             VideoPlayer(player: player) {
                 if !playback.activeSubtitles.isEmpty {
                     PlayerSubtitleOverlayView(cues: playback.activeSubtitles, previewKind: session.previewKind,

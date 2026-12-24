@@ -54,6 +54,7 @@ struct ServiceList<Item: Identifiable, Row: View, Status: View, Header: View>: V
                     VStack(alignment: .leading, spacing: 18) {
                         header.padding(.horizontal, 14).padding(.top, 10)
                         LazyVStack(spacing: 0) {
+                            // Service rows are not whole-row click targets; only their inner controls act, so omit row-wide hover chrome.
                             ForEach(items) { item in
                                 row(item).padding(.horizontal, 14).padding(.vertical, 12)
                                 if item.id != items.last?.id {

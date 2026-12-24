@@ -43,6 +43,7 @@ struct VoxlineApp: App {
             }
         }
 
+        // Keep Settings on the neutral system surface; tint and wallpaper belong only to the workspace and appearance preview to avoid nested backgrounds.
         Settings {
             AppSettingsView()
                 .preferredColorScheme(appearanceManager.mode.colorScheme)

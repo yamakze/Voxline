@@ -110,6 +110,7 @@ struct TaskMediaRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
+                // Use an explicit button instead of a whole-row NavigationLink so retry, cancel, details, and error disclosures stay independently interactive.
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
                         Image(systemName: item.kind == .video ? "film" : "waveform")

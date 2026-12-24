@@ -44,6 +44,7 @@ public struct SyncFileStatusBadge: View {
 
     public var body: some View {
         let (icon, label, color) = presentation
+        // Keep healthy synced rows icon-only instead of repeating status text; help and accessibility preserve the label.
         if state == .synced {
             Image(systemName: icon).foregroundStyle(color).accessibilityLabel(label).help(label)
         } else {

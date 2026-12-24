@@ -86,6 +86,7 @@ public struct StatusSignal: View {
         self.helpText = help
     }
 
+    // Task and media rows stay icon-only without status text capsules or circular backdrops; VoiceOver keeps the full label.
     public init(taskStatus: ProcessingTaskStatus) {
         self.init(kind: .init(taskStatus: taskStatus), accessibilityLabel: taskStatus.label)
         self.plain = true
