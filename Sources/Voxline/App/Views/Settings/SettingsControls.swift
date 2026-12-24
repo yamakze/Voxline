@@ -14,6 +14,7 @@ struct IconBadge: View {
                 .fill(LinearGradient(colors: [tint.opacity(0.20), tint.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing))
                 .overlay(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous).strokeBorder(tint.opacity(0.24), lineWidth: 0.8))
             Image(systemName: systemName)
+                .symbolRenderingMode(.hierarchical)
                 .font(.system(size: size * 0.44, weight: .medium))
                 .foregroundStyle(tint)
         }
@@ -96,7 +97,11 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
                     VStack(spacing: 12) { ForEach(store.services) { card($0) } }
                 }
             }
+            #if os(macOS)
+            .frame(maxWidth: 960).padding(24).frame(maxWidth: .infinity)
+            #else
             .padding(24)
+            #endif
         }
         #if os(iOS)
         .navigationTitle(title)

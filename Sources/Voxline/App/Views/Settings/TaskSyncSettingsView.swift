@@ -105,7 +105,7 @@ public struct TaskSyncSettingsView: View {
                     .padding(14).background(Color.red.opacity(0.08), in: .rect(cornerRadius: 12))
                 }
             }
-            .padding(24)
+            .frame(maxWidth: 680).padding(24).frame(maxWidth: .infinity)
         }
     }
 

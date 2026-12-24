@@ -46,11 +46,7 @@ struct ModalSheetScaffold<HeaderExtra: View, Content: View, FooterLeading: View,
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 if let icon {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous).fill(Color.voxlineAccent.opacity(0.12))
-                        Image(systemName: icon).font(.system(size: 13, weight: .semibold)).foregroundStyle(Color.voxlineAccent)
-                    }
-                    .frame(width: 24, height: 24)
+                    IconBadge(systemName: icon, tint: .voxlineAccent, size: 26, cornerRadius: 7)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.system(size: 14, weight: .semibold))
@@ -61,7 +57,7 @@ struct ModalSheetScaffold<HeaderExtra: View, Content: View, FooterLeading: View,
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background { Color(nsColor: .windowBackgroundColor).opacity(0.7).background(.regularMaterial) }
+            .background(.regularMaterial)
             .overlay(alignment: .bottom) { Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1) }
 
             content()
@@ -73,7 +69,7 @@ struct ModalSheetScaffold<HeaderExtra: View, Content: View, FooterLeading: View,
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 12)
-            .background { Color(nsColor: .windowBackgroundColor).opacity(0.7).background(.regularMaterial) }
+            .background(.regularMaterial)
             .overlay(alignment: .top) { Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1) }
         }
         .frame(width: width)
@@ -122,6 +118,7 @@ struct InlineBanner: View {
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Image(systemName: icon ?? tone.defaultIcon)
+                .symbolRenderingMode(.hierarchical)
                 .foregroundStyle(tone.color)
                 .font(.subheadline)
             Text(message)

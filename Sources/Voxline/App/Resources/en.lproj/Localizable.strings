@@ -574,7 +574,6 @@
 "无" = "None";
 "媒体详情" = "Media Details";
 "处理阶段" = "Processing Stages";
-"预览" = "Preview";
 "字号" = "Font Size";
 "共 %lld 条字幕" = "%1$lld subtitles";
 "进入校对" = "Open Proofreading";
@@ -691,7 +690,6 @@
 "孤立本地副本" = "Unreferenced local copy";
 "孤立转写缓存" = "Unreferenced transcription cache";
 "孤立音频提取缓存" = "Unreferenced audio extraction cache";
-"实时预览" = "Live Preview";
 "宽松" = "Comfortable";
 "将保留任务、字幕和校对记录。再次播放或导出视频时，可能需要重新关联媒体。" = "Tasks, subtitles, and edits will be kept. Playing or exporting video later may require relinking the media.";
 "属于上方类别中经确认无任务引用的文件子集，总占用中只计一次。" = "A confirmed unreferenced subset of the categories above, counted once in total usage.";

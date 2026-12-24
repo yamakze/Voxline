@@ -51,16 +51,6 @@ public struct AppearanceSettingsView: View {
     private var macOSBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                sectionHeader(L("预览"))
-                previewMockWindow
-                    .frame(height: 156).clipShape(.rect(cornerRadius: 12))
-                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1))
-                    .shadow(color: .black.opacity(previewColorScheme == .dark ? 0.35 : 0.08), radius: 10, y: 4)
-
-                liveSubtitlePreviews
-                    .environment(\.colorScheme, previewColorScheme)
-                    .tint(manager.tintOverride)
-
                 sectionHeader(L("主题")) {
                     Button(L("恢复默认")) {
                         manager.resetTheme()
@@ -68,6 +58,10 @@ public struct AppearanceSettingsView: View {
                     }
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
                 }
+                previewMockWindow
+                    .frame(height: 156).clipShape(.rect(cornerRadius: 12))
+                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color(nsColor: .separatorColor).opacity(0.6), lineWidth: 1))
+                    .shadow(color: .black.opacity(previewColorScheme == .dark ? 0.35 : 0.08), radius: 10, y: 4)
                 VStack(alignment: .leading, spacing: 14) {
                     modePicker.labelsHidden()
                     Divider()
@@ -133,7 +127,7 @@ public struct AppearanceSettingsView: View {
                     .buttonStyle(.bordered)
                 }
             }
-            .padding(24)
+            .frame(maxWidth: 680).padding(24).frame(maxWidth: .infinity)
         }
         .onDisappear { commitPendingSliders() }
         .onAppear { syncDrafts() }
@@ -153,13 +147,6 @@ public struct AppearanceSettingsView: View {
     #if os(iOS)
     private var iOSBody: some View {
         Form {
-            Section(L("实时预览")) {
-                liveSubtitlePreviews
-                    .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
-                    .environment(\.colorScheme, previewColorScheme)
-                    .tint(manager.tintOverride)
-            }
-
             Section {
                 modePicker
                 accentColorRow
@@ -210,6 +197,7 @@ public struct AppearanceSettingsView: View {
     }
 
     @ViewBuilder private var proofreadingControls: some View {
+        subtitlePreview(player: false)
         presetRow
         fontStepperRow(title: L("原文字号"), value: $manager.sourceFontSize, range: AppearanceManager.sourceFontRange)
         fontStepperRow(title: L("译文字号"), value: $manager.translationFontSize, range: AppearanceManager.translationFontRange)
@@ -231,6 +219,7 @@ public struct AppearanceSettingsView: View {
     }
 
     @ViewBuilder private var playerControls: some View {
+        subtitlePreview(player: true)
         fontStepperRow(title: L("播放器字号"), value: $manager.playerFontSize, range: AppearanceManager.playerFontRange)
         playerOpacityRow
         Picker(L("字幕位置"), selection: $manager.playerPosition) {
@@ -363,42 +352,53 @@ public struct AppearanceSettingsView: View {
 
     // MARK: - Live Previews
 
-    @ViewBuilder private var liveSubtitlePreviews: some View {
-        switch Self.samples {
-        case .failure(let error): Text(error.localizedDescription).foregroundStyle(.red)
-        case .success(let cues): subtitlePreviews(cues)
-        }
-    }
-
-    private func subtitlePreviews(_ cues: [SubtitleCue]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: manager.cueDensity.rowSpacing(readingMode: false)) {
-                ForEach(Array(cues.enumerated()), id: \.element.id) { index, cue in
-                    previewCueRow(cue: cue, isPast: index == 0, isActive: index == 1)
+    private func subtitlePreview(player: Bool) -> some View {
+        Group {
+            switch Self.samples {
+            case .failure(let error): Text(error.localizedDescription).foregroundStyle(.red)
+            case .success(let cues):
+                if player {
+                    ZStack(alignment: manager.playerPosition == .top ? .top : .bottom) {
+                        LinearGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.24), Color(red: 0.06, green: 0.08, blue: 0.12)],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                        PlayerSubtitleOverlayView(cues: [cues[1]], previewKind: .bilingual, backgroundOpacity: draftPlayerOpacity)
+                            .padding(.horizontal, 12)
+                            .padding(manager.playerPosition == .top ? .top : .bottom, 10)
+                    }
+                    .frame(minHeight: 124)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1))
+                } else {
+                    VStack(alignment: .leading, spacing: manager.cueDensity.rowSpacing(readingMode: false)) {
+                        ForEach(Array(cues.enumerated()), id: \.element.id) { index, cue in
+                            previewCueRow(cue: cue, isPast: index == 0, isActive: index == 1)
+                        }
+                    }
+                    .padding(10)
+                    .background(Color.voxlineWindowBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1))
                 }
             }
-            .padding(10)
-            .background(Color.voxlineWindowBackground, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1))
-
-            ZStack(alignment: manager.playerPosition == .top ? .top : .bottom) {
-                LinearGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.24), Color(red: 0.06, green: 0.08, blue: 0.12)],
-                               startPoint: .topLeading, endPoint: .bottomTrailing)
-                PlayerSubtitleOverlayView(cues: [cues[1]], previewKind: .bilingual, backgroundOpacity: draftPlayerOpacity)
-                .padding(.horizontal, 12)
-                .padding(manager.playerPosition == .top ? .top : .bottom, 10)
-            }
-            .frame(minHeight: 124)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Color.secondary.opacity(0.22), lineWidth: 1))
         }
+        .environment(\.colorScheme, previewColorScheme)
+        .tint(manager.tintOverride)
+        #if os(iOS)
+        .listRowInsets(EdgeInsets(top: 10, leading: 12, bottom: 10, trailing: 12))
+        #endif
     }
 
     private func previewCueRow(cue: SubtitleCue, isPast: Bool, isActive: Bool) -> some View {
         let density = manager.cueDensity
-        return HStack(alignment: .top, spacing: 10) {
+        #if os(macOS)
+        let layout = AnyLayout(HStackLayout(alignment: .top, spacing: 10))
+        #else
+        let layout = AnyLayout(VStackLayout(alignment: .leading, spacing: density.blockSpacing))
+        #endif
+        return layout {
             CueTimestamp(milliseconds: cue.startMilliseconds, isActive: isActive)
+                #if os(macOS)
                 .frame(width: 86, alignment: .leading).padding(.top, 2)
+                #endif
             VStack(alignment: .leading, spacing: density.blockSpacing) {
                 CueLines(cue: cue, isActive: isActive)
             }

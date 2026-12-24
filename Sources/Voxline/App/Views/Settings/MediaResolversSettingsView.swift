@@ -48,7 +48,7 @@ public struct MediaResolversSettingsView: View {
             #if os(iOS)
             .padding(.horizontal, 16).padding(.vertical, 12)
             #else
-            .padding(24)
+            .frame(maxWidth: 960).padding(24).frame(maxWidth: .infinity)
             #endif
         }
         #if os(iOS)

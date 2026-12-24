@@ -53,7 +53,7 @@ public struct TaskDetailView: View {
                                          onOpen: { onOpen(item) }, onError: { errorMessage = $0 })
                             .background(keyboardSelection == item.id ? Color.voxlineActiveCueBackground : .clear)
                             .id(item.id)
-                            if index < task.items.count - 1 { Divider().padding(.leading, 44).padding(.trailing, 12) }
+                            if index < task.items.count - 1 { Divider().padding(.leading, 52).padding(.trailing, 12) }
                         }
                     }
                     .padding(4).nativeControlSurface(cornerRadius: 14)
@@ -96,7 +96,7 @@ struct TaskMediaRow: View {
             HStack(spacing: 8) {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
-                        Image(systemName: item.kind == .video ? "film" : "waveform").foregroundStyle(.secondary).frame(width: 20)
+                        IconBadge(systemName: item.kind == .video ? "film" : "waveform", tint: .secondary, size: 28, cornerRadius: 7)
                         VStack(alignment: .leading, spacing: 4) {
                             #if os(macOS)
                             Text(item.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(item.title)
@@ -140,9 +140,9 @@ struct TaskMediaRow: View {
             if queue.taskID == taskID, queue.mediaID == item.id {
                 TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: queue)
                     #if os(macOS)
-                    .padding(.leading, 44).padding(.trailing, 12).padding(.bottom, 12)
+                    .padding(.leading, 52).padding(.trailing, 12).padding(.bottom, 12)
                     #else
-                    .padding(.leading, 32).padding(.top, 8)
+                    .padding(.leading, 40).padding(.top, 8)
                     #endif
             }
             MediaFailureDisclosure(item: item)

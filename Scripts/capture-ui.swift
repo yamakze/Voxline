@@ -413,9 +413,11 @@ func captureSimulator(_ options: CaptureOptions) throws {
                 try await click(name, role: kAXButtonRole)
             }
         }
+        try await click("媒体解析器", role: kAXRowRole)
+        try await capture("23-media-resolvers")
         try key(43, command: true) // Cmd+,
         _ = try await wait("模型管理", role: kAXRadioButtonRole)
-        for (name, page) in [("模型管理", "24-settings-models"), ("iCloud 同步", "25-settings-sync"), ("更新", "26-settings-updates"), ("外观", "27-settings-appearance")] {
+        for (name, page) in [("模型管理", "24-settings-models"), ("存储", "24-settings-storage"), ("iCloud 同步", "25-settings-sync"), ("更新", "26-settings-updates"), ("外观", "27-settings-appearance")] {
             try await click(name, role: kAXRadioButtonRole)
             let scrollbar = name == "外观"
                 ? nodes(try focusedWindow()).first { text($0, kAXRoleAttribute) == kAXScrollBarRole } : nil
@@ -426,6 +428,10 @@ func captureSimulator(_ options: CaptureOptions) throws {
             }
             try await capture(page)
             if let scrollbar {
+                guard AXUIElementSetAttributeValue(scrollbar, kAXValueAttribute as CFString, NSNumber(value: 0.5)) == .success else {
+                    throw CaptureFailure("Cannot scroll to proofreading appearance")
+                }
+                try await capture("27-settings-proofreading")
                 guard AXUIElementSetAttributeValue(scrollbar, kAXValueAttribute as CFString, NSNumber(value: 1)) == .success else {
                     throw CaptureFailure("Cannot scroll appearance settings to the parameters")
                 }
@@ -446,7 +452,7 @@ func captureSimulator(_ options: CaptureOptions) throws {
         let title: String
         if let requested = options.task { title = requested }
         else {
-            let exclusions = ["新建任务", "打开文件…", "编辑", "完成", "下载", "全部任务", "翻译服务", "云端转写"]
+            let exclusions = ["新建任务", "打开文件…", "编辑", "完成", "下载", "全部任务", "翻译服务", "云端转写", "媒体解析器"]
             guard let entry = nodes(try focusedWindow()).first(where: { element in
                 text(element, kAXRoleAttribute) == kAXButtonRole && !(text(element, kAXTitleAttribute) + text(element, kAXDescriptionAttribute)).isEmpty &&
                 !exclusions.contains(where: { matches(element, $0) })

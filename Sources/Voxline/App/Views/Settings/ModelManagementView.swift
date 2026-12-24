@@ -62,7 +62,11 @@ public struct ModelManagementView: View {
                     }
                 }
             }
+            #if os(macOS)
+            .frame(maxWidth: 800).padding(24).frame(maxWidth: .infinity)
+            #else
             .padding(24)
+            #endif
         }
         #if os(iOS)
         .navigationTitle(L("模型管理"))
