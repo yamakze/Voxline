@@ -105,7 +105,7 @@ public struct TaskSyncSettingsView: View {
                     .padding(14).background(Color.red.opacity(0.08), in: .rect(cornerRadius: 12))
                 }
             }
-            .frame(maxWidth: 680).padding(24).frame(maxWidth: .infinity)
+            .frame(maxWidth: SettingsWidth.form).padding(24).frame(maxWidth: .infinity)
         }
     }
 
@@ -134,7 +134,7 @@ public struct TaskSyncSettingsView: View {
                         .buttonStyle(.bordered).controlSize(.small)
                         .disabled(settings.isChanging || settings.isCopyingOriginalMedia || isProcessing)
                 }
-                .padding(14).nativeControlSurface()
+                .padding(14).settingsGroup()
             }
         }
     }
@@ -171,7 +171,7 @@ public struct TaskSyncSettingsView: View {
                 .padding(.top, 2)
             }
         }
-        .padding(14).nativeControlSurface()
+        .padding(14).settingsGroup()
     }
 
     private var liveMonitorCard: some View {
@@ -192,7 +192,7 @@ public struct TaskSyncSettingsView: View {
                 InlineBanner(L("检测到 \(counts.conflicts) 个版本冲突文档，可在任务列表中点击“解决冲突”进行合并。"), tone: .error)
             }
         }
-        .padding(14).nativeControlSurface()
+        .padding(14).settingsGroup()
     }
 
     private func metricItem(icon: String, color: Color, label: String, value: Int) -> some View {

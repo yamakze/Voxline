@@ -13,6 +13,7 @@ extension View {
 }
 
 struct WorkspaceListSurface: ViewModifier {
+    static let maxWidth: CGFloat = 880
     var previewOpacity: Double?
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
@@ -33,7 +34,7 @@ struct WorkspaceListSurface: ViewModifier {
                     shape.fill(Color.voxlineControlBackground.opacity(0.72))
                 }
             }
-            .frame(maxWidth: 880)
+            .frame(maxWidth: Self.maxWidth)
     }
 }
 #endif

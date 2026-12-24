@@ -22,39 +22,64 @@ struct IconBadge: View {
     }
 }
 
-struct ServiceList<Content: View>: View {
-    @ViewBuilder let content: Content
-
-    var body: some View {
+extension View {
+    func settingsGroup(iOSCornerRadius: CGFloat = 12) -> some View {
         #if os(macOS)
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) { content }
-                .modifier(WorkspaceListSurface()).workspacePageInsets()
-        }
+        background(Color.voxlineControlBackground, in: .rect(cornerRadius: 12))
         #else
-        List { content }.listStyle(.insetGrouped)
+        nativeControlSurface(cornerRadius: iOSCornerRadius)
         #endif
     }
 }
 
-struct ServiceRows<Item: Identifiable, Row: View>: View {
+#if os(macOS)
+enum SettingsWidth {
+    static let form: CGFloat = 680
+    static let management: CGFloat = 800
+}
+#endif
+
+struct ServiceList<Item: Identifiable, Row: View, Status: View, Header: View>: View {
     let items: [Item]
     @ViewBuilder let row: (Item) -> Row
+    @ViewBuilder let status: Status
+    @ViewBuilder let header: Header
 
     var body: some View {
         #if os(macOS)
-        LazyVStack(spacing: 0) {
-            ForEach(items) { item in
-                row(item).padding(.horizontal, 14).padding(.vertical, 12)
-                if item.id != items.last?.id {
-                    Divider().opacity(0.55).padding(.horizontal, 14)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                status
+                if !items.isEmpty {
+                    VStack(alignment: .leading, spacing: 18) {
+                        header.padding(.horizontal, 14).padding(.top, 10)
+                        LazyVStack(spacing: 0) {
+                            ForEach(items) { item in
+                                row(item).padding(.horizontal, 14).padding(.vertical, 12)
+                                if item.id != items.last?.id {
+                                    Divider().opacity(0.55).padding(.horizontal, 14)
+                                }
+                            }
+                        }
+                    }
+                    .modifier(WorkspaceListSurface())
+                } else {
+                    header
                 }
             }
+            .frame(maxWidth: WorkspaceListSurface.maxWidth).workspacePageInsets()
         }
         #else
-        Section {
-            ForEach(items) { item in row(item).padding(.vertical, 6) }
+        List {
+            status
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
+            Section {
+                ForEach(items) { item in row(item).padding(.vertical, 6) }
+            }
         }
+        .listStyle(.insetGrouped)
         #endif
     }
 }
@@ -93,7 +118,7 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
 
     var body: some View {
         let busy = store.isLoading || store.isSaving
-        ServiceList {
+        ServiceList(items: store.services, row: serviceRow) {
             if let referencedService, !store.services.contains(where: { $0.id == referencedService.id }) {
                 HStack(spacing: 10) {
                     Image(systemName: "info.circle").foregroundStyle(.blue)
@@ -113,28 +138,32 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
                     Button(L("重试")) { Task { await store.load() } }.disabled(busy)
                 }
             }
-            if store.services.isEmpty {
-                ContentUnavailableView {
-                    Label(emptyTitle, systemImage: emptyIcon)
-                } description: {
-                    Text(emptyDescription)
-                } actions: {
-                    Button { adding = true } label: { Label(addButtonTitle, systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
-                        .buttonStyle(.borderedProminent).disabled(busy)
+            if store.services.isEmpty && !store.isLoading && store.errorMessage == nil {
+                VStack(spacing: 12) {
+                    ContentUnavailableView {
+                        Label(emptyTitle, systemImage: emptyIcon)
+                    } description: {
+                        Text(emptyDescription)
+                    }
+                    Button { adding = true } label: {
+                        Label(addButtonTitle, systemImage: "plus").labelStyle(.titleAndIcon)
+                    }
+                    .keyboardShortcut("n", modifiers: [.command, .shift])
+                    .buttonStyle(.borderedProminent).disabled(busy)
                 }
                 .padding(.vertical, 60).frame(maxWidth: .infinity)
-            } else {
-                #if os(macOS)
+            }
+        } header: {
+            #if os(macOS)
+            if !store.services.isEmpty {
                 HStack {
                     Text(L("已配置服务")).font(.headline).foregroundStyle(.secondary)
                     Spacer()
                     Button { adding = true } label: { Label(L("添加服务"), systemImage: "plus") }.keyboardShortcut("n", modifiers: [.command, .shift])
                         .buttonStyle(.borderedProminent).controlSize(.small).disabled(busy)
                 }
-                .padding(.horizontal, 14).padding(.top, 10)
-                #endif
-                ServiceRows(items: store.services, row: serviceRow)
             }
+            #endif
         }
         #if os(iOS)
         .navigationTitle(title)

@@ -24,22 +24,21 @@ public struct MediaResolversSettingsView: View {
     public init() {}
 
     public var body: some View {
-        ServiceList {
+        ServiceList(items: store.resolvers, row: resolverRow) {
             if let banner = statusBanner {
                 InlineBanner(banner, tone: .info, icon: "checkmark.circle")
             }
             if let error = errorMessage ?? store.errorMessage {
                 InlineBanner(error, tone: .error, icon: "exclamationmark.triangle")
             }
+        } header: {
             #if os(macOS)
             HStack {
                 Text(L("媒体解析器")).font(.headline).foregroundStyle(.secondary)
                 Spacer()
                 importButtons
             }
-            .padding(.horizontal, 14).padding(.top, 10)
             #endif
-            ServiceRows(items: store.resolvers, row: resolverRow)
         }
         #if os(iOS)
         .navigationTitle(L("媒体解析器")).navigationBarTitleDisplayMode(.inline)

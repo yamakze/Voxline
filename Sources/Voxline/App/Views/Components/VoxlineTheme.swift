@@ -212,6 +212,7 @@ public final class AppearanceManager {
         }
     }
     static let defaultWallpaperOpacity = 0.35
+    static let tintRange = 0.0...0.08
     static let wallpaperRange = 0.0...0.45
     var wallpaperOpacity: Double {
         didSet {
@@ -267,7 +268,13 @@ public final class AppearanceManager {
         }
     }
 
-    public var tintOpacity: Double { didSet { defaults.set(tintOpacity, forKey: Keys.tintOpacity) } }
+    public var tintOpacity: Double {
+        didSet {
+            let bounded = Self.clamp(tintOpacity, to: Self.tintRange)
+            if tintOpacity != bounded { tintOpacity = bounded; return }
+            defaults.set(tintOpacity, forKey: Keys.tintOpacity)
+        }
+    }
     #endif
 
     var subtitleFont: SubtitleFontDesign { didSet { defaults.set(subtitleFont.rawValue, forKey: Keys.subtitleFont) } }
@@ -352,7 +359,7 @@ public final class AppearanceManager {
         tintOption = defaults.string(forKey: Keys.tintOption).flatMap(TintOption.init(rawValue:)) ?? .appIcon
         wallpaperOpacity = Self.clamp(defaults.object(forKey: Keys.wallpaperOpacity) as? Double ?? Self.defaultWallpaperOpacity, to: Self.wallpaperRange)
         wallpaperSoftened = defaults.bool(forKey: Keys.wallpaperSoftened)
-        tintOpacity = (defaults.object(forKey: Keys.tintOpacity) as? Double) ?? 0.05
+        tintOpacity = Self.clamp(defaults.object(forKey: Keys.tintOpacity) as? Double ?? 0.05, to: Self.tintRange)
         #endif
         sourceFontSize = Self.clamp((defaults.object(forKey: Keys.sourceFontSize) as? Double) ?? 16, to: Self.sourceFontRange)
         translationFontSize = Self.clamp((defaults.object(forKey: Keys.translationFontSize) as? Double) ?? 14, to: Self.translationFontRange)

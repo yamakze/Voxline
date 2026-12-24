@@ -99,7 +99,7 @@ public struct StorageManagementView: View {
             #if os(iOS)
             .padding(.horizontal, 16).padding(.vertical, 12)
             #else
-            .frame(maxWidth: 960).padding(24).frame(maxWidth: .infinity)
+            .frame(maxWidth: SettingsWidth.management).padding(24).frame(maxWidth: .infinity)
             #endif
         }
         #if os(iOS)
@@ -202,7 +202,7 @@ public struct StorageManagementView: View {
             }
         }
         .padding(16)
-        .nativeControlSurface(cornerRadius: 12)
+        .settingsGroup()
     }
 
     private func warningsCard(_ warnings: [String]) -> some View {
@@ -434,6 +434,9 @@ public struct StorageManagementView: View {
                     .font(.title3).foregroundStyle(selected ? Color.voxlineAccent : .secondary)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(.subheadline.weight(.medium)).lineLimit(1)
+                        #if os(macOS)
+                        .truncationMode(.middle).help(title)
+                        #endif
                     if let detail { Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1) }
                     if !references.isEmpty {
                         let names = Set(references.map(\.taskTitle)).sorted().joined(separator: "、")
@@ -447,7 +450,13 @@ public struct StorageManagementView: View {
                 Spacer()
                 Text(formatBytes(bytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
             }
-            .padding(12).nativeControlSurface(cornerRadius: 10).contentShape(Rectangle())
+            .padding(12)
+            #if os(macOS)
+            .background(Color.secondary.opacity(0.06), in: .rect(cornerRadius: 10))
+            #else
+            .nativeControlSurface(cornerRadius: 10)
+            #endif
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain).disabled(protection != nil)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -479,7 +488,7 @@ public struct StorageManagementView: View {
                 .buttonStyle(.plain)
                 .accessibilityHint(L("管理模型"))
                 #else
-                models.padding(12).nativeControlSurface(cornerRadius: 10)
+                models.padding(12).settingsGroup()
                 #endif
 
                 HStack {
@@ -488,7 +497,7 @@ public struct StorageManagementView: View {
                     Text(formatBytes(inventory.taskDocumentsBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
                     Text(L("只读")).font(.caption2).foregroundStyle(.secondary).fixedSize()
                 }
-                .padding(12).nativeControlSurface(cornerRadius: 10)
+                .padding(12).settingsGroup(iOSCornerRadius: 10)
             }
         }
     }
@@ -611,7 +620,7 @@ public struct StorageManagementView: View {
     private func emptyRow(_ text: String) -> some View {
         Text(text).font(.subheadline).foregroundStyle(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14).nativeControlSurface(cornerRadius: 10)
+            .padding(14).settingsGroup(iOSCornerRadius: 10)
     }
 
     private func protectionLabel(_ reason: StorageProtectionReason) -> String {
@@ -657,7 +666,7 @@ private struct StorageGroup<Content: View>: View {
             .font(.subheadline)
         }
         .padding(12)
-        .nativeControlSurface(cornerRadius: 12)
+        .settingsGroup()
     }
 }
 

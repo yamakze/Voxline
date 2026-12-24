@@ -41,6 +41,23 @@ final class VoxlineIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testEmptyTranslationServiceListOpensEditor() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]
+        app.launch()
+        app.tabBars.buttons["设置"].tap()
+        app.buttons["翻译服务"].tap()
+        let addService = app.buttons["添加翻译服务"]
+        XCTAssertTrue(addService.waitForExistence(timeout: 5))
+        let empty = XCTAttachment(screenshot: app.screenshot())
+        empty.name = "Empty translation services"
+        empty.lifetime = .keepAlways
+        add(empty)
+        addService.tap()
+        XCTAssertTrue(app.navigationBars["添加翻译服务"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
     func testResolverDetailsAndConfigurationLeaveSwitchUnchanged() {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)"]

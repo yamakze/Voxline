@@ -59,7 +59,7 @@ public struct AppearanceSettingsView: View {
                     Divider()
                     WindowBackgroundControls(manager: manager, previewColorScheme: previewColorScheme)
                 }
-                .padding(16).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
+                .padding(16).settingsGroup()
 
                 sectionHeader(L("校对字幕")) {
                     Button(L("恢复默认")) { manager.resetProofreading() }
@@ -68,7 +68,7 @@ public struct AppearanceSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     proofreadingControls
                 }
-                .padding(16).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
+                .padding(16).settingsGroup()
 
                 sectionHeader(L("播放器字幕")) {
                     Button(L("恢复默认")) {
@@ -79,7 +79,7 @@ public struct AppearanceSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     playerControls
                 }
-                .padding(16).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
+                .padding(16).settingsGroup()
 
                 HStack {
                     Text(L("仅重置本设备外观偏好，不影响任务、模型与导出设置。"))
@@ -91,7 +91,7 @@ public struct AppearanceSettingsView: View {
                     .buttonStyle(.bordered).disabled(manager.wallpaperBusy)
                 }
             }
-            .frame(maxWidth: 680).padding(24).frame(maxWidth: .infinity)
+            .frame(maxWidth: SettingsWidth.form).padding(24).frame(maxWidth: .infinity)
         }
     }
 
@@ -458,7 +458,7 @@ private struct WindowBackgroundControls: View {
             }
             if manager.tintOption != .none {
                 OpacitySlider(label: label, value: $manager.windowOpacity, draft: $draft,
-                              range: custom ? AppearanceManager.wallpaperRange : 0...0.08, step: custom ? 0.01 : 0.005)
+                              range: custom ? AppearanceManager.wallpaperRange : AppearanceManager.tintRange, step: custom ? 0.01 : 0.005)
                 if reduceTransparency {
                     Text(L("已开启“降低透明度”，窗口使用纯色背景。")).font(.caption).foregroundStyle(.secondary)
                 }

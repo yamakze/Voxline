@@ -53,7 +53,13 @@ struct AppearanceManagerTests {
         manager.playerPosition = .top
         #if os(macOS)
         manager.tintOption = .appIcon
-        manager.tintOpacity = 0
+        defaults.set(0.45, forKey: "voxline.appearance.tintOpacity")
+        #expect(AppearanceManager(defaults: defaults).tintOpacity == 0.08)
+        manager.windowOpacity = 0.45
+        #expect(manager.tintOpacity == 0.08)
+        #expect(defaults.double(forKey: "voxline.appearance.tintOpacity") == 0.08)
+        #expect(manager.wallpaperOpacity == 0.35)
+        manager.tintOpacity = -0.2
         #endif
 
         let reloaded = AppearanceManager(defaults: defaults)

@@ -41,7 +41,7 @@ public struct ModelManagementView: View {
                     }
                     if let error = modelManager.storageError { Text(error).foregroundStyle(.red).font(.caption) }
                 }
-                .padding(16).nativeControlSurface(cornerRadius: 12)
+                .padding(16).settingsGroup()
 
                 VStack(alignment: .leading, spacing: 12) {
                     Text(L("可用模型")).font(.headline).foregroundStyle(.secondary)
@@ -63,7 +63,7 @@ public struct ModelManagementView: View {
                 }
             }
             #if os(macOS)
-            .frame(maxWidth: 800).padding(24).frame(maxWidth: .infinity)
+            .frame(maxWidth: SettingsWidth.management).padding(24).frame(maxWidth: .infinity)
             #else
             .padding(24)
             #endif
@@ -177,7 +177,7 @@ private struct ModelCardRow: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .nativeControlSurface(cornerRadius: 12)
+        .settingsGroup()
         .hoverSurface(cornerRadius: 12)
         .contextMenu { contextMenuItems }
         #if os(macOS)
