@@ -160,7 +160,7 @@ public enum ProofreadingPreset: String, CaseIterable, Identifiable, Sendable {
 
 #if os(macOS)
 public enum TintOption: String, CaseIterable, Identifiable, Sendable {
-    case appIcon = "appIcon", none = "none"
+    case appIcon, none, accent, customImage
     public var id: String { rawValue }
 }
 #endif
@@ -177,6 +177,10 @@ public final class AppearanceManager {
 
     private enum Keys {
         static let mode = "voxline.appearance.mode"
+        #if os(macOS)
+        static let wallpaperOpacity = "voxline.appearance.wallpaperOpacity"
+        static let wallpaperSoftened = "voxline.appearance.wallpaperSoftened"
+        #endif
         static let tintOption = "voxline.appearance.tintOption"
         static let tintOpacity = "voxline.appearance.tintOpacity"
         static let accentColor = "voxline.appearance.accentColor"
@@ -200,7 +204,68 @@ public final class AppearanceManager {
     public var mode: AppearanceMode { didSet { defaults.set(mode.rawValue, forKey: Keys.mode) } }
     public var accentColorOption: AccentColorOption { didSet { defaults.set(accentColorOption.rawValue, forKey: Keys.accentColor) } }
     #if os(macOS)
-    public var tintOption: TintOption { didSet { defaults.set(tintOption.rawValue, forKey: Keys.tintOption) } }
+    public var tintOption: TintOption {
+        didSet {
+            defaults.set(tintOption.rawValue, forKey: Keys.tintOption)
+            if tintOption != .customImage { wallpaper = nil }
+            wallpaperError = nil
+        }
+    }
+    static let wallpaperRange = 0.0...0.45
+    var wallpaperOpacity: Double {
+        didSet {
+            let bounded = Self.clamp(wallpaperOpacity, to: Self.wallpaperRange)
+            if wallpaperOpacity != bounded { wallpaperOpacity = bounded; return }
+            defaults.set(wallpaperOpacity, forKey: Keys.wallpaperOpacity)
+        }
+    }
+    private(set) var wallpaperSoftened: Bool {
+        didSet { defaults.set(wallpaperSoftened, forKey: Keys.wallpaperSoftened) }
+    }
+    private(set) var wallpaper: CGImage?
+    private(set) var wallpaperBusy = false
+    var wallpaperError: String?
+    private var wallpaperURL = URL.applicationSupportDirectory.appending(path: "Voxline/Appearance/wallpaper.jpg")
+    var hasWallpaperFile: Bool { FileManager.default.fileExists(atPath: wallpaperURL.path) }
+
+    convenience init(defaults: UserDefaults, wallpaperURL: URL) {
+        self.init(defaults: defaults)
+        self.wallpaperURL = wallpaperURL
+    }
+
+    func loadWallpaper(importing source: URL? = nil, soften: Bool? = nil) async {
+        guard !wallpaperBusy else { return }
+        wallpaperBusy = true
+        defer { wallpaperBusy = false }
+        let softened = soften ?? wallpaperSoftened
+        do {
+            let image = try await WindowWallpaper.render(file: wallpaperURL, importing: source, soften: softened)
+            if source != nil { tintOption = .customImage }
+            wallpaperSoftened = softened
+            wallpaper = image
+            wallpaperError = nil
+        } catch {
+            wallpaperError = L("无法载入背景图片，请重新选择。") + " " + error.localizedDescription
+        }
+    }
+
+    func removeWallpaper() {
+        do {
+            if hasWallpaperFile { try FileManager.default.removeItem(at: wallpaperURL) }
+            tintOption = .none
+            wallpaperSoftened = false
+        } catch {
+            wallpaperError = error.localizedDescription
+        }
+    }
+    var windowOpacity: Double {
+        get { tintOption == .customImage ? wallpaperOpacity : tintOpacity }
+        set {
+            if tintOption == .customImage { wallpaperOpacity = newValue }
+            else { tintOpacity = newValue }
+        }
+    }
+
     public var tintOpacity: Double { didSet { defaults.set(tintOpacity, forKey: Keys.tintOpacity) } }
     #endif
 
@@ -283,7 +348,9 @@ public final class AppearanceManager {
         mode = AppearanceMode(rawValue: defaults.integer(forKey: Keys.mode)) ?? .system
         accentColorOption = defaults.string(forKey: Keys.accentColor).flatMap(AccentColorOption.init(rawValue:)) ?? .system
         #if os(macOS)
-        tintOption = defaults.string(forKey: Keys.tintOption) == TintOption.none.rawValue ? .none : .appIcon
+        tintOption = defaults.string(forKey: Keys.tintOption).flatMap(TintOption.init(rawValue:)) ?? .appIcon
+        wallpaperOpacity = Self.clamp(defaults.object(forKey: Keys.wallpaperOpacity) as? Double ?? 0.15, to: Self.wallpaperRange)
+        wallpaperSoftened = defaults.bool(forKey: Keys.wallpaperSoftened)
         tintOpacity = (defaults.object(forKey: Keys.tintOpacity) as? Double) ?? 0.05
         #endif
         sourceFontSize = Self.clamp((defaults.object(forKey: Keys.sourceFontSize) as? Double) ?? 16, to: Self.sourceFontRange)
@@ -319,6 +386,8 @@ public final class AppearanceManager {
         #if os(macOS)
         tintOption = .appIcon
         tintOpacity = 0.05
+        wallpaperOpacity = 0.15
+        wallpaperSoftened = false
         #endif
     }
 
@@ -346,9 +415,9 @@ public final class AppearanceManager {
 
     #if os(macOS)
     public func resolvedTintColor(opacity: Double? = nil) -> Color? {
-        guard tintOption == .appIcon else { return nil }
+        guard tintOption == .appIcon || tintOption == .accent else { return nil }
         let concentration = opacity ?? tintOpacity
-        return concentration > 0 ? Color.voxlineGlacierAzure.opacity(concentration) : nil
+        return concentration > 0 ? (tintOption == .accent ? accentColor : Color.voxlineGlacierAzure).opacity(concentration) : nil
     }
     #endif
 
@@ -368,9 +437,21 @@ public struct MainWindowAmbientBackground: View {
     public var body: some View {
         ZStack {
             Color(nsColor: .windowBackgroundColor)
-            if !reduceTransparency, let tint = manager.resolvedTintColor(opacity: opacity) {
+            if !reduceTransparency, manager.tintOption == .customImage, let image = manager.wallpaper {
+                GeometryReader { geometry in
+                    Image(decorative: image, scale: 1)
+                        .resizable().scaledToFill()
+                        .frame(width: geometry.size.width, height: geometry.size.height)
+                        .clipped().opacity(opacity ?? manager.wallpaperOpacity)
+                }
+            } else if !reduceTransparency, let tint = manager.resolvedTintColor(opacity: opacity) {
                 LinearGradient(colors: [tint, tint.opacity(0.35)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 RadialGradient(colors: [tint.opacity(0.75), .clear], center: .topTrailing, startRadius: 0, endRadius: 680)
+            }
+        }
+        .task(id: manager.tintOption) {
+            if manager.tintOption == .customImage, manager.wallpaper == nil, manager.wallpaperError == nil {
+                await manager.loadWallpaper()
             }
         }
         .allowsHitTesting(false)

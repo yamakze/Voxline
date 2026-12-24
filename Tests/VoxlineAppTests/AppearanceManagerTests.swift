@@ -1,4 +1,9 @@
 import Foundation
+#if os(macOS)
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
+#endif
 import Testing
 @testable import VoxlineApp
 import VoxlineCore
@@ -143,6 +148,70 @@ struct AppearanceManagerTests {
         #expect(manager.accentColorOption == .system)
         #expect(defaults.bool(forKey: "voxline.sync.unrelated") == true)
     }
+
+    #if os(macOS)
+    @Test func wallpaperImportReplacementReloadAndRemoval() async throws {
+        let (defaults, suite) = makeDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appending(path: "Appearance/wallpaper.jpg")
+        let source = folder.appending(path: "source.png")
+        let context = try #require(CGContext(data: nil, width: 3200, height: 800, bitsPerComponent: 8,
+            bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: 1600, height: 800))
+        let input = try #require(context.makeImage())
+        let encoder = try #require(CGImageDestinationCreateWithURL(source as CFURL, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(encoder, input, nil)
+        try #require(CGImageDestinationFinalize(encoder))
+
+        let manager = AppearanceManager(defaults: defaults, wallpaperURL: file)
+        manager.tintOption = .accent
+        #expect(manager.resolvedTintColor() != nil)
+        #expect(AppearanceManager(defaults: defaults).tintOption == .accent)
+        await manager.loadWallpaper(importing: source)
+        #expect(manager.wallpaperError == nil)
+        #expect(manager.tintOption == .customImage)
+        #expect(manager.wallpaper?.width == 2560)
+        #expect(manager.wallpaper?.height == 640)
+        let saved = try Data(contentsOf: file)
+        try Data("invalid".utf8).write(to: source)
+        await manager.loadWallpaper(importing: source)
+        #expect(manager.wallpaperError != nil)
+        #expect(manager.wallpaper?.width == 2560)
+        #expect(try Data(contentsOf: file) == saved)
+        await manager.loadWallpaper(soften: true)
+        #expect(manager.wallpaperError == nil)
+        #expect(try Data(contentsOf: file) == saved)
+        manager.windowOpacity = 0.9
+        #expect(manager.windowOpacity == 0.45)
+        #expect(manager.tintOpacity == 0.05)
+
+        let restored = AppearanceManager(defaults: defaults, wallpaperURL: file)
+        #expect(restored.tintOption == .customImage)
+        #expect(restored.wallpaperSoftened)
+        #expect(restored.windowOpacity == 0.45)
+        await restored.loadWallpaper()
+        #expect(restored.wallpaper?.width == 2560)
+        restored.resetAll()
+        #expect(restored.wallpaper == nil)
+        #expect(restored.hasWallpaperFile)
+        #expect(restored.tintOption == .appIcon)
+        #expect(restored.wallpaperOpacity == 0.15)
+        #expect(!restored.wallpaperSoftened)
+        restored.tintOption = .customImage
+        restored.removeWallpaper()
+        #expect(!restored.hasWallpaperFile)
+        #expect(restored.tintOption == .none)
+        #expect(FileManager.default.fileExists(atPath: source.path))
+        restored.tintOption = .customImage
+        await restored.loadWallpaper()
+        #expect(restored.wallpaperError != nil)
+        #expect(restored.wallpaper == nil)
+        try FileManager.default.removeItem(at: folder)
+    }
+    #endif
 
     @Test func preferenceChangesDoNotAlterProofreadingSessionDraftsOrSRTExport() throws {
         let (defaults, suite) = makeDefaults()

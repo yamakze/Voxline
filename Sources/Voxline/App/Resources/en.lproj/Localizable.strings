@@ -568,9 +568,7 @@
 "跟随系统" = "System";
 "浅色" = "Light";
 "深色" = "Dark";
-"微染主题色" = "Theme Accent";
 "主题色浓度" = "Tint Intensity";
-"默认" = "Default";
 "无" = "None";
 "媒体详情" = "Media Details";
 "处理阶段" = "Processing Stages";
@@ -813,3 +811,14 @@
 "字幕背景" = "Subtitle Background";
 "卡片" = "Card";
 "渐变" = "Gradient";
+"图片不透明度" = "Image Opacity";
+"窗口背景" = "Window Background";
+"冰川天青" = "Glacier Blue";
+"跟随强调色" = "Accent Color";
+"自定义图片" = "Custom Image";
+"更换图片…" = "Change Image…";
+"移除图片" = "Remove Image";
+"柔化背景" = "Soften Background";
+"图片仅保存在本机。恢复默认会保留图片。" = "The image is stored on this Mac and kept when you restore defaults.";
+"已开启“降低透明度”，窗口使用纯色背景。" = "Reduce Transparency is on. The window uses a solid background.";
+"无法载入背景图片，请重新选择。" = "Couldn’t load the background image. Choose another image.";

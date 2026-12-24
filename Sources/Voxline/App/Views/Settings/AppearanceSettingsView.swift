@@ -1,13 +1,18 @@
 import SwiftUI
 import VoxlineCore
+#if os(macOS)
+import UniformTypeIdentifiers
+#endif
 
 public struct AppearanceSettingsView: View {
     @Environment(\.colorScheme) private var systemColorScheme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var manager = AppearanceManager.shared
     #if os(macOS)
-    @State private var draftTintOpacity: Double
-    @State private var isEditingTintOpacity = false
+    @State private var choosingWallpaper = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @State private var draftWindowOpacity: Double
+    @State private var isEditingWindowOpacity = false
     #else
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
@@ -16,7 +21,7 @@ public struct AppearanceSettingsView: View {
 
     public init() {
         #if os(macOS)
-        _draftTintOpacity = State(initialValue: AppearanceManager.shared.tintOpacity)
+        _draftWindowOpacity = State(initialValue: AppearanceManager.shared.windowOpacity)
         #endif
         _draftPlayerOpacity = State(initialValue: AppearanceManager.shared.playerBackgroundOpacity)
     }
@@ -54,8 +59,9 @@ public struct AppearanceSettingsView: View {
                 sectionHeader(L("主题")) {
                     Button(L("恢复默认")) {
                         manager.resetTheme()
-                        draftTintOpacity = manager.tintOpacity
+                        draftWindowOpacity = manager.windowOpacity
                     }
+                    .disabled(manager.wallpaperBusy)
                     .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
                 }
                 previewMockWindow
@@ -67,30 +73,7 @@ public struct AppearanceSettingsView: View {
                     Divider()
                     accentColorRow
                     Divider()
-                    HStack {
-                        Text(L("微染主题色"))
-                        Spacer()
-                        HStack(spacing: 16) {
-                            tintSwatch(option: .appIcon, label: L("默认"))
-                            tintSwatch(option: .none, label: L("无"))
-                        }
-                    }
-                    Divider()
-                    HStack {
-                        Text(L("主题色浓度")).foregroundStyle(manager.tintOption == .none ? .secondary : .primary)
-                        Slider(value: Binding(get: { draftTintOpacity }, set: { value in
-                            draftTintOpacity = value
-                            if !isEditingTintOpacity { manager.tintOpacity = value }
-                        }), in: 0...0.08, step: 0.005, onEditingChanged: { editing in
-                            isEditingTintOpacity = editing
-                            if !editing { manager.tintOpacity = draftTintOpacity }
-                        })
-                        .accessibilityLabel(L("主题色浓度")).disabled(manager.tintOption == .none)
-                        Text((manager.tintOption == .none ? 0 : draftTintOpacity).formatted(.percent.precision(.fractionLength(0...1))))
-                            .monospacedDigit().foregroundStyle(manager.tintOption == .none ? .tertiary : .primary)
-                            .frame(width: 40, alignment: .trailing)
-                    }
-                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: manager.tintOption)
+                    windowBackgroundControls
                 }
                 .padding(16).background(Color(nsColor: .controlBackgroundColor), in: .rect(cornerRadius: 12))
 
@@ -121,13 +104,20 @@ public struct AppearanceSettingsView: View {
                     Spacer()
                     Button(L("恢复全部外观默认")) {
                         manager.resetAll()
-                        draftTintOpacity = manager.tintOpacity
+                        draftWindowOpacity = manager.windowOpacity
                         draftPlayerOpacity = manager.playerBackgroundOpacity
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.bordered).disabled(manager.wallpaperBusy)
                 }
             }
             .frame(maxWidth: 680).padding(24).frame(maxWidth: .infinity)
+        }
+        .onChange(of: manager.tintOption) { draftWindowOpacity = manager.windowOpacity }
+        .fileImporter(isPresented: $choosingWallpaper, allowedContentTypes: [.image]) { result in
+            switch result {
+            case .success(let url): Task { await manager.loadWallpaper(importing: url) }
+            case .failure(let error): manager.wallpaperError = error.localizedDescription
+            }
         }
         .onDisappear { commitPendingSliders() }
         .onAppear { syncDrafts() }
@@ -437,15 +427,15 @@ public struct AppearanceSettingsView: View {
 
     private func syncDrafts() {
         #if os(macOS)
-        draftTintOpacity = manager.tintOpacity
+        draftWindowOpacity = manager.windowOpacity
         #endif
         draftPlayerOpacity = manager.playerBackgroundOpacity
     }
 
     private func commitPendingSliders() {
         #if os(macOS)
-        if isEditingTintOpacity { manager.tintOpacity = draftTintOpacity }
-        isEditingTintOpacity = false
+        if isEditingWindowOpacity { manager.windowOpacity = draftWindowOpacity }
+        isEditingWindowOpacity = false
         #endif
         if isEditingPlayerOpacity { manager.playerBackgroundOpacity = draftPlayerOpacity }
         isEditingPlayerOpacity = false
@@ -491,7 +481,7 @@ public struct AppearanceSettingsView: View {
                         RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.15)).frame(width: 32, height: 10)
                     }
                     HStack(spacing: 10) {
-                        IconBadge(systemName: "waveform", tint: manager.tintOption == .appIcon ? .voxlineGlacierAzure : .secondary, size: 28, cornerRadius: 6)
+                        IconBadge(systemName: "waveform", tint: .secondary, size: 28, cornerRadius: 6)
                         VStack(alignment: .leading, spacing: 4) {
                             RoundedRectangle(cornerRadius: 3).fill((isDark ? Color.white : Color.black).opacity(0.70)).frame(width: 120, height: 8)
                             RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.35)).frame(width: 70, height: 6)
@@ -506,7 +496,7 @@ public struct AppearanceSettingsView: View {
                 .padding(12)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background { MainWindowAmbientBackground(opacity: draftTintOpacity) }
+            .background { MainWindowAmbientBackground(opacity: draftWindowOpacity) }
         }
         .environment(\.colorScheme, previewColorScheme)
     }
@@ -522,31 +512,58 @@ public struct AppearanceSettingsView: View {
         .foregroundStyle(active ? manager.accentColor : Color.secondary)
     }
 
-    private func tintSwatch(option: TintOption, label: String) -> some View {
-        let isSelected = manager.tintOption == option
-        return Button { withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { manager.tintOption = option } } label: {
-            HStack(spacing: 6) {
-                ZStack {
-                    if option == .appIcon {
-                        Circle().fill(LinearGradient(colors: [Color(red: 0.22, green: 0.74, blue: 0.97), Color(red: 0.055, green: 0.647, blue: 0.914)], startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .frame(width: 18, height: 18)
-                    } else {
-                        Circle().strokeBorder(Color.secondary.opacity(0.40), lineWidth: 1.5)
-                            .background(Circle().fill(Color.secondary.opacity(0.12))).frame(width: 18, height: 18)
-                            .overlay { Rectangle().fill(Color.secondary.opacity(0.55)).frame(width: 1.5, height: 10).rotationEffect(.degrees(45)) }
-                    }
+    private var windowBackgroundControls: some View {
+        let custom = manager.tintOption == .customImage
+        let label = custom ? L("图片不透明度") : L("主题色浓度")
+        return VStack(alignment: .leading, spacing: 12) {
+            optionPicker(L("窗口背景"), selection: Binding(get: { manager.tintOption }, set: { option in
+                if option == .customImage && !manager.hasWallpaperFile {
+                    choosingWallpaper = true
+                } else {
+                    manager.tintOption = option
                 }
-                .overlay {
-                    if isSelected {
-                        Circle().strokeBorder(option == .appIcon ? Color.voxlineGlacierAzure : Color.primary.opacity(0.50), lineWidth: 2).frame(width: 24, height: 24)
-                    }
-                }
-                .frame(width: 26, height: 26)
-                Text(label).font(.subheadline).foregroundStyle(isSelected ? .primary : .secondary)
+            })) {
+                Text(L("无")).tag(TintOption.none)
+                Text(L("冰川天青")).tag(TintOption.appIcon)
+                Text(L("跟随强调色")).tag(TintOption.accent)
+                Text(L("自定义图片")).tag(TintOption.customImage)
             }
-            .contentShape(Rectangle())
+            if custom {
+                HStack {
+                    Button(L("更换图片…")) { choosingWallpaper = true }
+                    Button(L("移除图片"), role: .destructive) { manager.removeWallpaper() }
+                    if manager.wallpaperBusy { ProgressView().controlSize(.small) }
+                    Spacer()
+                    Toggle(L("柔化背景"), isOn: Binding(get: { manager.wallpaperSoftened }, set: { value in
+                        Task { await manager.loadWallpaper(soften: value) }
+                    })).disabled(manager.wallpaper == nil)
+                }
+                Text(L("图片仅保存在本机。恢复默认会保留图片。")).font(.caption).foregroundStyle(.secondary)
+            }
+            if manager.tintOption != .none {
+                HStack {
+                    Text(label)
+                    Slider(value: Binding(get: { draftWindowOpacity }, set: { value in
+                        draftWindowOpacity = value
+                        if !isEditingWindowOpacity { manager.windowOpacity = value }
+                    }), in: custom ? AppearanceManager.wallpaperRange : 0...0.08,
+                       step: custom ? 0.01 : 0.005, onEditingChanged: { editing in
+                        isEditingWindowOpacity = editing
+                        if !editing { manager.windowOpacity = draftWindowOpacity }
+                    })
+                    .accessibilityLabel(label)
+                    Text(draftWindowOpacity.formatted(.percent.precision(.fractionLength(0...1))))
+                        .monospacedDigit().frame(width: 48, alignment: .trailing)
+                }
+                if reduceTransparency {
+                    Text(L("已开启“降低透明度”，窗口使用纯色背景。")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let error = manager.wallpaperError {
+                InlineBanner(error, tone: .error)
+            }
         }
-        .buttonStyle(.plain).accessibilityAddTraits(isSelected ? .isSelected : [])
+        .disabled(manager.wallpaperBusy)
     }
     #endif
 }
