@@ -211,6 +211,7 @@ public final class AppearanceManager {
             wallpaperError = nil
         }
     }
+    static let defaultWallpaperOpacity = 0.35
     static let wallpaperRange = 0.0...0.45
     var wallpaperOpacity: Double {
         didSet {
@@ -349,7 +350,7 @@ public final class AppearanceManager {
         accentColorOption = defaults.string(forKey: Keys.accentColor).flatMap(AccentColorOption.init(rawValue:)) ?? .system
         #if os(macOS)
         tintOption = defaults.string(forKey: Keys.tintOption).flatMap(TintOption.init(rawValue:)) ?? .appIcon
-        wallpaperOpacity = Self.clamp(defaults.object(forKey: Keys.wallpaperOpacity) as? Double ?? 0.15, to: Self.wallpaperRange)
+        wallpaperOpacity = Self.clamp(defaults.object(forKey: Keys.wallpaperOpacity) as? Double ?? Self.defaultWallpaperOpacity, to: Self.wallpaperRange)
         wallpaperSoftened = defaults.bool(forKey: Keys.wallpaperSoftened)
         tintOpacity = (defaults.object(forKey: Keys.tintOpacity) as? Double) ?? 0.05
         #endif
@@ -386,7 +387,7 @@ public final class AppearanceManager {
         #if os(macOS)
         tintOption = .appIcon
         tintOpacity = 0.05
-        wallpaperOpacity = 0.15
+        wallpaperOpacity = Self.defaultWallpaperOpacity
         wallpaperSoftened = false
         #endif
     }

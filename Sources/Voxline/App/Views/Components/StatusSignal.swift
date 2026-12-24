@@ -78,6 +78,7 @@ public struct StatusSignal: View {
     public let kind: StatusSignalKind
     public let accessibilityLabelText: String?
     public let helpText: String?
+    private var plain = false
 
     public init(kind: StatusSignalKind, accessibilityLabel: String? = nil, help: String? = nil) {
         self.kind = kind
@@ -85,14 +86,22 @@ public struct StatusSignal: View {
         self.helpText = help
     }
 
-    public init(taskStatus: ProcessingTaskStatus) { self.init(kind: .init(taskStatus: taskStatus), accessibilityLabel: taskStatus.label) }
-    public init(mediaStatus: TaskMediaStatus) { self.init(kind: .init(mediaStatus: mediaStatus), accessibilityLabel: mediaStatus.label) }
+    public init(taskStatus: ProcessingTaskStatus, plain: Bool = false) {
+        self.init(kind: .init(taskStatus: taskStatus), accessibilityLabel: taskStatus.label)
+        self.plain = plain
+    }
+    public init(mediaStatus: TaskMediaStatus, plain: Bool = false) {
+        self.init(kind: .init(mediaStatus: mediaStatus), accessibilityLabel: mediaStatus.label)
+        self.plain = plain
+    }
     public init(modelStatus: ModelStatus) { self.init(kind: .init(modelStatus: modelStatus), accessibilityLabel: modelStatus.label) }
 
     public var body: some View {
         ZStack {
-            Circle().fill(kind.tintColor.opacity(0.12))
-            Circle().strokeBorder(kind.tintColor.opacity(0.24), lineWidth: 0.8)
+            if !plain {
+                Circle().fill(kind.tintColor.opacity(0.12))
+                Circle().strokeBorder(kind.tintColor.opacity(0.24), lineWidth: 0.8)
+            }
             iconView.foregroundStyle(kind.tintColor).tint(kind.tintColor)
         }
         .frame(width: 20, height: 20)
@@ -103,15 +112,16 @@ public struct StatusSignal: View {
 
     @ViewBuilder
     private var iconView: some View {
+        let size: CGFloat = plain ? 12 : 8.5
         switch kind {
-        case .ready: Image(systemName: "checkmark").font(.system(size: 8.5, weight: .bold))
-        case .waiting: Image(systemName: "clock").font(.system(size: 8.5, weight: .semibold))
-        case .notDownloaded: Image(systemName: "arrow.down").font(.system(size: 8.5, weight: .semibold))
+        case .ready: Image(systemName: "checkmark").font(.system(size: size, weight: .bold))
+        case .waiting: Image(systemName: "clock").font(.system(size: size, weight: .semibold))
+        case .notDownloaded: Image(systemName: "arrow.down").font(.system(size: size, weight: .semibold))
         case .running: ProgressView().controlSize(.mini)
-        case .paused: Image(systemName: "pause.fill").font(.system(size: 7.5, weight: .bold))
-        case .needsTranslation: Image(systemName: "character.bubble").font(.system(size: 8.5, weight: .semibold))
-        case .cancelled: Image(systemName: "nosign").font(.system(size: 8.5, weight: .bold))
-        case .failed: Image(systemName: "xmark").font(.system(size: 8.5, weight: .bold))
+        case .paused: Image(systemName: "pause.fill").font(.system(size: size - 1, weight: .bold))
+        case .needsTranslation: Image(systemName: "character.bubble").font(.system(size: size, weight: .semibold))
+        case .cancelled: Image(systemName: "nosign").font(.system(size: size, weight: .bold))
+        case .failed: Image(systemName: "xmark").font(.system(size: size, weight: .bold))
         }
     }
 }

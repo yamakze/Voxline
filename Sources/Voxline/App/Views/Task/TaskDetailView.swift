@@ -8,6 +8,7 @@ public struct TaskDetailView: View {
     let onOpen: (TaskMediaItem) -> Void
 
     @State private var keyboardSelection: UUID?
+    @State private var compactRows = false
     @State private var queue = TaskProcessingQueue.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
     @State private var showConflictSheet = false
@@ -24,7 +25,7 @@ public struct TaskDetailView: View {
 
     public var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
                 if fileState == .conflict {
                     HStack(spacing: 12) {
                         Label(L("此任务存在云端冲突版本"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -39,10 +40,10 @@ public struct TaskDetailView: View {
                     Text(L("\(task.items.count) 媒体"))
                     if case .running = task.status { Text(L("\(task.completedCount) 完成")) }
                     if task.failedCount > 0 { Text(L("\(task.failedCount) 失败")).foregroundStyle(.red) }
+                    if let state = fileState { SyncFileStatusBadge(state: state, compact: true) }
                     Spacer()
-                    if let state = fileState { SyncFileStatusBadge(state: state) }
                 }
-                .font(.subheadline).foregroundStyle(.secondary).padding(.horizontal, 4)
+                .font(.subheadline).foregroundStyle(Color.primary.opacity(0.74)).padding(.horizontal, 14).padding(.top, 8)
 
                 if task.items.isEmpty {
                     ContentUnavailableView(L("暂无媒体"), systemImage: "film.stack").frame(maxWidth: .infinity).padding(.vertical, 36)
@@ -50,16 +51,16 @@ public struct TaskDetailView: View {
                     LazyVStack(spacing: 0) {
                         ForEach(Array(task.items.enumerated()), id: \.element.id) { index, item in
                             TaskMediaRow(queue: queue, taskID: task.id, item: item, parameters: task.parameters,
-                                         onOpen: { onOpen(item) }, onError: { errorMessage = $0 })
-                            .background(keyboardSelection == item.id ? Color.voxlineActiveCueBackground : .clear)
+                                         compact: compactRows, onOpen: { onOpen(item) }, onError: { errorMessage = $0 })
+                            .background(keyboardSelection == item.id ? Color.voxlineActiveCueBackground : .clear, in: .rect(cornerRadius: 8))
                             .id(item.id)
-                            if index < task.items.count - 1 { Divider().padding(.leading, 52).padding(.trailing, 12) }
+                            if index < task.items.count - 1 { Divider().opacity(0.55).padding(.leading, 46).padding(.trailing, 14) }
                         }
                     }
-                    .padding(4).nativeControlSurface(cornerRadius: 14)
+                    .onGeometryChange(for: Bool.self) { $0.size.width < 520 } action: { compactRows = $0 }
                 }
             }
-            .frame(maxWidth: 960).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
+            .modifier(TaskListSurface()).padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
         }
         .modifier(TaskListNavigation(rows: task.items, selection: $keyboardSelection, open: onOpen))
         .sheet(isPresented: $showConflictSheet) {
@@ -75,6 +76,9 @@ struct TaskMediaRow: View {
     let taskID: UUID
     let item: TaskMediaItem
     let parameters: TaskParameters
+    #if os(macOS)
+    let compact: Bool
+    #endif
     let onOpen: () -> Void
     let onError: (String) -> Void
     @State private var showingDetails = false
@@ -91,27 +95,46 @@ struct TaskMediaRow: View {
     private var canRetry: Bool { item.status.isRetryable && item.canResumeProcessing }
     #endif
 
+    @ViewBuilder private var mediaInfo: some View {
+        if let media = item.media {
+            Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
+                #if os(macOS)
+                .font(.system(size: 12).monospacedDigit()).foregroundStyle(Color.primary.opacity(0.74))
+                #else
+                .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                #endif
+        } else {
+            Text(missingMedia).font(.caption).foregroundStyle(.red)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Button(action: onOpen) {
                     HStack(spacing: 12) {
+                        #if os(macOS)
+                        Image(systemName: item.kind == .video ? "film" : "waveform")
+                            .font(.system(size: 15)).foregroundStyle(.secondary).frame(width: 20)
+                        let layout = compact
+                            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                            : AnyLayout(HStackLayout(spacing: 18))
+                        layout {
+                            Text(item.title).font(.system(size: 14, weight: .medium))
+                                .lineLimit(compact ? 2 : 1).truncationMode(.middle).help(item.title)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            mediaInfo.fixedSize()
+                        }
+                        StatusSignal(mediaStatus: item.status, plain: true)
+                        #else
                         IconBadge(systemName: item.kind == .video ? "film" : "waveform", tint: .secondary, size: 28, cornerRadius: 7)
                         VStack(alignment: .leading, spacing: 4) {
-                            #if os(macOS)
-                            Text(item.title).font(.system(size: 14, weight: .semibold)).lineLimit(1).help(item.title)
-                            #else
                             Text(item.title).font(.body.weight(.semibold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
-                            #endif
-                            if let media = item.media {
-                                Text(TimecodeFormatter.formatDuration(milliseconds: media.durationMilliseconds))
-                                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            } else {
-                                Text(missingMedia).font(.caption).foregroundStyle(.red)
-                            }
+                            mediaInfo
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         StatusSignal(mediaStatus: item.status)
+                        #endif
                     }
                     .frame(minHeight: buttonSize).contentShape(Rectangle())
                 }
@@ -135,12 +158,12 @@ struct TaskMediaRow: View {
                     #endif
             }
             #if os(macOS)
-            .padding(.horizontal, 12).padding(.vertical, 14).hoverSurface(cornerRadius: 8)
+            .padding(.horizontal, 14).padding(.vertical, 8).hoverSurface(cornerRadius: 8)
             #endif
             if queue.taskID == taskID, queue.mediaID == item.id {
                 TaskQueueProgress(taskID: taskID, mediaID: item.id, queue: queue)
                     #if os(macOS)
-                    .padding(.leading, 52).padding(.trailing, 12).padding(.bottom, 12)
+                    .padding(.leading, 46).padding(.trailing, 14).padding(.bottom, 12)
                     #else
                     .padding(.leading, 40).padding(.top, 8)
                     #endif

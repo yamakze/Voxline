@@ -29,7 +29,7 @@ public struct SyncFileStatusBadge: View {
     public var body: some View {
         let (icon, label, color) = presentation
         if compact && state == .synced {
-            Image(systemName: icon).foregroundStyle(color).accessibilityLabel(label)
+            Image(systemName: icon).foregroundStyle(color).accessibilityLabel(label).help(label)
         } else {
             HStack(spacing: 4) {
                 Image(systemName: icon)

@@ -198,7 +198,7 @@ struct AppearanceManagerTests {
         #expect(restored.wallpaper == nil)
         #expect(restored.hasWallpaperFile)
         #expect(restored.tintOption == .appIcon)
-        #expect(restored.wallpaperOpacity == 0.15)
+        #expect(restored.wallpaperOpacity == 0.35)
         #expect(!restored.wallpaperSoftened)
         restored.tintOption = .customImage
         restored.removeWallpaper()

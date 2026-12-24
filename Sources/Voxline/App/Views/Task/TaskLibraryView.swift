@@ -39,6 +39,30 @@ struct TaskLibraryDialogs: ViewModifier {
 }
 
 #if os(macOS)
+struct TaskListSurface: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var scheme
+
+    func body(content: Content) -> some View {
+        let hasImage = AppearanceManager.shared.wallpaper != nil && AppearanceManager.shared.wallpaperOpacity > 0
+        let base = scheme == .dark ? Color.black : .white
+        content
+            .padding(4)
+            .background {
+                let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+                if reduceTransparency {
+                    shape.fill(Color.voxlineControlBackground)
+                } else if hasImage {
+                    // Keep the picture in focus underneath the text.
+                    shape.fill(base.opacity(scheme == .dark ? 0.18 : 0.24))
+                } else {
+                    shape.fill(Color.voxlineControlBackground.opacity(0.72))
+                }
+            }
+            .frame(maxWidth: 880)
+    }
+}
+
 public struct TaskLibraryView: View {
     @State private var library = TaskLibrary.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
@@ -85,15 +109,15 @@ public struct TaskLibraryView: View {
                                 onDownload: requestDownload,
                                 onResolveConflict: { conflictResolutionTaskID = entry.taskID }
                             )
-                            .background(keyboardSelection == entry.id ? Color.voxlineActiveCueBackground : .clear)
+                            .background(keyboardSelection == entry.id ? Color.voxlineActiveCueBackground : .clear, in: .rect(cornerRadius: 8))
                             .id(entry.id)
-                            if entry.id != library.entries.last?.id { Divider().padding(.horizontal, 16) }
+                            if entry.id != library.entries.last?.id { Divider().opacity(0.55).padding(.horizontal, 14) }
                         }
                     }
-                    .padding(4).nativeControlSurface(cornerRadius: 14)
+                    .modifier(TaskListSurface())
                 }
             }
-            .frame(maxWidth: 960).padding(28).frame(maxWidth: .infinity)
+            .padding(.horizontal, 28).padding(.vertical, 24).frame(maxWidth: .infinity)
         }
         .modifier(TaskListNavigation(rows: isEditing ? [] : library.entries, selection: $keyboardSelection, open: open))
         .toolbar {
@@ -193,7 +217,7 @@ private struct TaskLibraryRow: View {
                 Image(systemName: "icloud.and.arrow.down").font(.system(size: 18)).foregroundStyle(.secondary).frame(width: 24)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(entry.title).font(.system(size: 14, weight: .semibold)).foregroundStyle(.primary).lineLimit(1)
+                Text(entry.title).font(.system(size: 14, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
                 if let task = entry.task {
                     HStack(spacing: 8) {
                         Text(L("\(task.items.count) 媒体"))
@@ -203,7 +227,7 @@ private struct TaskLibraryRow: View {
                             Text(started.formatted(.dateTime.month(.abbreviated).day())).help(started.formatted(date: .complete, time: .shortened))
                         }
                     }
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    .font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.74)).lineLimit(1)
                 } else {
                     Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
@@ -221,7 +245,7 @@ private struct TaskLibraryRow: View {
                     Button { onDownload(url) } label: { Label(L("下载"), systemImage: "arrow.down.circle") }
                         .buttonStyle(.bordered).controlSize(.small)
                 }
-                if let task = entry.task { StatusSignal(taskStatus: task.status) }
+                if let task = entry.task { StatusSignal(taskStatus: task.status, plain: true) }
                 if isEditing {
                     HStack(spacing: 4) {
                         moveButton(icon: "chevron.up", help: L("上移"), disabled: isFirst) { onMove(-1) }
@@ -232,7 +256,7 @@ private struct TaskLibraryRow: View {
             }
             .fixedSize(horizontal: true, vertical: false)
         }
-        .padding(.horizontal, 16).padding(.vertical, 14)
+        .padding(.horizontal, 14).padding(.vertical, 10)
         .hoverSurface(cornerRadius: 8)
         .contentShape(Rectangle())
         .onTapGesture { activateRow() }
