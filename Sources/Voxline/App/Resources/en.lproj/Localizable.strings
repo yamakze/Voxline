@@ -804,3 +804,12 @@
 "选择本地文件" = "Choose Local File";
 "设置转写服务" = "Set Up Transcription Service";
 "管理转写服务" = "Manage Transcription Services";
+"字幕字体" = "Subtitle Font";
+"圆体" = "Rounded";
+"衬线体" = "Serif";
+"双语译文颜色" = "Translation Color";
+"中性" = "Neutral";
+"字体和译文颜色也用于播放器，不影响导出。" = "Font and translation color also apply to the player. Exports are unchanged.";
+"字幕背景" = "Subtitle Background";
+"卡片" = "Card";
+"渐变" = "Gradient";

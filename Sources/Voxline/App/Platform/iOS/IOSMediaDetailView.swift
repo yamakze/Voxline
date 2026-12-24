@@ -159,9 +159,8 @@ struct IOSMediaDetailView: View {
         if let player = playback.player, !playback.isMediaUnavailable {
             VideoPlayer(player: player) {
                 if !playback.activeSubtitles.isEmpty {
-                    PlayerSubtitleOverlayView(cues: playback.activeSubtitles, previewKind: session.previewKind)
-                        .padding(.horizontal, 16)
-                        .padding(appearance.playerPosition == .top ? .top : .bottom, 40)
+                    PlayerSubtitleOverlayView(cues: playback.activeSubtitles, previewKind: session.previewKind,
+                                              horizontalInset: 16, edgeInset: 40)
                         .frame(maxWidth: .infinity, maxHeight: .infinity,
                                alignment: appearance.playerPosition == .top ? .top : .bottom)
                 }

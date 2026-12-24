@@ -14,6 +14,7 @@ struct ProofreadingCueRow: View {
     private enum Field { case source, translation }
     @FocusState private var field: Field?
     #endif
+    @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
     @State private var isHovered = false
     var isPast = false
     let canRetranslate: Bool
@@ -67,7 +68,7 @@ struct ProofreadingCueRow: View {
 
     private var timestamp: some View {
         Button { onSeek(cue.startMilliseconds) } label: {
-            CueTimestamp(milliseconds: cue.startMilliseconds, isActive: isActive)
+            CueTimestamp(milliseconds: cue.startMilliseconds, isActive: isActive, readingMode: session.readingMode && !isEditing)
         }
         .buttonStyle(.plain)
     }
@@ -95,11 +96,13 @@ struct ProofreadingCueRow: View {
         let density = appearance.cueDensity
         return VStack(alignment: .leading, spacing: density.blockSpacing) {
             if isEditing {
-                inlineField(L("原文内容"), text: $session.sourceDraft, font: .system(size: 15, weight: .medium), border: appearance.accentColor.opacity(0.5))
+                inlineField(L("原文内容"), text: $session.sourceDraft, font: .system(size: scale * appearance.effectiveSourceFontSize(readingMode: session.readingMode),
+                                                       weight: .medium, design: appearance.subtitleFont.design), border: appearance.accentColor.opacity(0.5))
                     #if os(macOS)
                     .focused($field, equals: .source)
                     #endif
-                inlineField(L("译文内容"), text: $session.translationDraft, font: .system(size: 14), border: Color.voxlineTranslationText.opacity(0.4))
+                inlineField(L("译文内容"), text: $session.translationDraft, font: .system(size: scale * appearance.effectiveTranslationFontSize(readingMode: session.readingMode),
+                                                       design: appearance.subtitleFont.design), border: appearance.listTranslationColor.opacity(0.4))
                     #if os(macOS)
                     .focused($field, equals: .translation)
                     #endif
@@ -156,16 +159,19 @@ struct ProofreadingCueRow: View {
 struct CueTimestamp: View {
     let milliseconds: Int64
     let isActive: Bool
+    var readingMode = false
 
     var body: some View {
         let appearance = AppearanceManager.shared
         let total = milliseconds / 1000
-        let time = String(format: "%02lld:%02lld.%03lld", total / 60, total % 60, milliseconds % 1000)
+        let time = String(format: "%02lld:%02lld", total / 60, total % 60)
+        let precise = time + String(format: ".%03lld", milliseconds % 1000)
         HStack(spacing: 4) {
             if isActive && appearance.activeCueHighlight == .textEmphasis {
                 Image(systemName: "play.fill").font(.system(size: 8))
             }
-            Text(time)
+            Text(readingMode ? time : precise)
+                .accessibilityLabel(precise)
                 .font(.system(size: 11, weight: isActive ? .semibold : .medium, design: .monospaced))
         }
         .foregroundStyle(isActive ? appearance.accentColor : Color.secondary)
@@ -233,7 +239,7 @@ struct CueLines: View {
         let emphasized = isActive && appearance.activeCueHighlight == .textEmphasis
         return Text(cue.sourceText)
             .font(.system(size: scale * appearance.effectiveSourceFontSize(readingMode: readingMode),
-                          weight: isActive ? .semibold : .medium))
+                          weight: isActive ? .semibold : .medium, design: appearance.subtitleFont.design))
             .foregroundStyle(emphasized ? appearance.accentColor : .primary)
             .lineSpacing(appearance.cueDensity.sourceLineSpacing)
             .fixedSize(horizontal: false, vertical: true)
@@ -246,8 +252,8 @@ struct CueLines: View {
             let emphasized = isActive && appearance.activeCueHighlight == .textEmphasis && previewKind == .translation
             Text(trans)
                 .font(.system(size: scale * appearance.effectiveTranslationFontSize(readingMode: readingMode),
-                              weight: isActive ? .semibold : .regular))
-                .foregroundStyle(emphasized ? appearance.accentColor : (previewKind == .bilingual ? Color.voxlineTranslationText : .primary))
+                              weight: isActive ? .semibold : .regular, design: appearance.subtitleFont.design))
+                .foregroundStyle(emphasized ? appearance.accentColor : (previewKind == .bilingual ? appearance.listTranslationColor : .primary))
                 .lineSpacing(appearance.cueDensity.translationLineSpacing)
                 .fixedSize(horizontal: false, vertical: true)
         case .failed(let reason):
@@ -263,6 +269,9 @@ struct PlayerSubtitleOverlayView: View {
     let cues: [SubtitleCue]
     let previewKind: SRTOutputKind
     var backgroundOpacity: Double? = nil
+    let horizontalInset: CGFloat
+    let edgeInset: CGFloat
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     private var appearance: AppearanceManager { AppearanceManager.shared }
 
@@ -272,7 +281,9 @@ struct PlayerSubtitleOverlayView: View {
         let order = appearance.effectivePlayerBilingualOrder
         let sourceSize: CGFloat = previewKind == .bilingual ? max(11, base - 3) : base + 1
         let translationSize: CGFloat = previewKind == .bilingual ? base : base + 1
-        let needsTextShadow = opacity < 0.2
+        let gradient = appearance.playerStyle == .gradient && !reduceTransparency && opacity > 0
+        let top = appearance.playerPosition == .top
+        let needsTextShadow = !reduceTransparency && (gradient || opacity < 0.2)
 
         VStack(spacing: 8) {
             ForEach(cues) { cue in
@@ -290,13 +301,24 @@ struct PlayerSubtitleOverlayView: View {
         .multilineTextAlignment(.center)
         .shadow(color: needsTextShadow ? .black.opacity(0.85) : .clear, radius: needsTextShadow ? 3 : 0, y: needsTextShadow ? 1 : 0)
         .padding(.horizontal, 16).padding(.vertical, 9)
-        .subtitleOverlaySurface(backgroundOpacity: opacity)
+        .subtitleOverlaySurface(backgroundOpacity: gradient ? 0 : opacity)
+        .padding(.horizontal, horizontalInset)
+        .padding(top ? .top : .bottom, edgeInset)
+        .frame(maxWidth: .infinity)
+        .background {
+            if gradient {
+                LinearGradient(stops: [.init(color: .black.opacity(opacity), location: 0),
+                                       .init(color: .black.opacity(opacity), location: 0.65),
+                                       .init(color: .clear, location: 1)],
+                               startPoint: top ? .top : .bottom, endPoint: top ? .bottom : .top)
+            }
+        }
         .allowsHitTesting(false)
     }
 
     private func sourceText(for cue: SubtitleCue, size: CGFloat) -> some View {
         Text(cue.sourceText)
-            .font(.system(size: size, weight: previewKind == .bilingual ? .medium : .semibold, design: .rounded))
+            .font(.system(size: size, weight: previewKind == .bilingual ? .medium : .semibold, design: appearance.subtitleFont.design))
             .foregroundStyle(previewKind == .bilingual ? .white.opacity(0.85) : .white)
     }
 
@@ -304,8 +326,8 @@ struct PlayerSubtitleOverlayView: View {
     private func translationText(for cue: SubtitleCue, size: CGFloat) -> some View {
         if case .succeeded(let trans, _) = cue.translation, cue.hasTranslation {
             Text(trans)
-                .font(.system(size: size, weight: previewKind == .bilingual ? .bold : .semibold, design: .rounded))
-                .foregroundStyle(previewKind == .bilingual ? Color(red: 1.0, green: 0.82, blue: 0.35) : .white)
+                .font(.system(size: size, weight: previewKind == .bilingual ? .bold : .semibold, design: appearance.subtitleFont.design))
+                .foregroundStyle(previewKind == .bilingual ? appearance.playerTranslationColor : .white)
         } else {
             let isFailed: Bool = if case .failed = cue.translation { true } else { false }
             Text(isFailed ? L("翻译失败") : L("未翻译")).font(.caption).foregroundStyle(.orange)

@@ -112,6 +112,26 @@ public enum ActiveCueHighlight: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
+enum SubtitleFontDesign: String {
+    case standard, rounded, serif
+
+    var design: Font.Design {
+        switch self {
+        case .standard: .default
+        case .rounded: .rounded
+        case .serif: .serif
+        }
+    }
+}
+
+enum TranslationTextTone: String {
+    case amber, accent, neutral
+}
+
+enum PlayerSubtitleStyle: String {
+    case card, gradient
+}
+
 public enum PlayerSubtitlePosition: String, CaseIterable, Identifiable, Sendable {
     case bottom, top
     public var id: String { rawValue }
@@ -160,6 +180,9 @@ public final class AppearanceManager {
         static let tintOption = "voxline.appearance.tintOption"
         static let tintOpacity = "voxline.appearance.tintOpacity"
         static let accentColor = "voxline.appearance.accentColor"
+        static let subtitleFont = "voxline.appearance.proofreading.subtitleFont"
+        static let translationTone = "voxline.appearance.proofreading.translationTone"
+        static let playerStyle = "voxline.appearance.player.playerStyle"
         static let sourceFontSize = "voxline.appearance.proofreading.sourceFontSize"
         static let translationFontSize = "voxline.appearance.proofreading.translationFontSize"
         static let cueDensity = "voxline.appearance.proofreading.density"
@@ -181,6 +204,9 @@ public final class AppearanceManager {
     public var tintOpacity: Double { didSet { defaults.set(tintOpacity, forKey: Keys.tintOpacity) } }
     #endif
 
+    var subtitleFont: SubtitleFontDesign { didSet { defaults.set(subtitleFont.rawValue, forKey: Keys.subtitleFont) } }
+    var translationTone: TranslationTextTone { didSet { defaults.set(translationTone.rawValue, forKey: Keys.translationTone) } }
+    var playerStyle: PlayerSubtitleStyle { didSet { defaults.set(playerStyle.rawValue, forKey: Keys.playerStyle) } }
     public var sourceFontSize: Double {
         didSet {
             let clamped = Self.clamp(sourceFontSize, to: Self.sourceFontRange)
@@ -217,6 +243,22 @@ public final class AppearanceManager {
     public var playerPosition: PlayerSubtitlePosition { didSet { defaults.set(playerPosition.rawValue, forKey: Keys.playerPosition) } }
     public var playerFollowsBilingualOrder: Bool { didSet { defaults.set(playerFollowsBilingualOrder, forKey: Keys.playerFollowsBilingualOrder) } }
 
+    var listTranslationColor: Color {
+        switch translationTone {
+        case .amber: .voxlineTranslationText
+        case .accent: accentColor.mix(with: .primary, by: 0.32)
+        case .neutral: .primary.opacity(0.8)
+        }
+    }
+
+    var playerTranslationColor: Color {
+        switch translationTone {
+        case .amber: Color(red: 1, green: 0.82, blue: 0.35)
+        case .accent: accentColor.mix(with: .white, by: 0.55)
+        case .neutral: .white
+        }
+    }
+
     public var accentColor: Color { accentColorOption.color }
     public var tintOverride: Color? { accentColorOption.tintOverride }
 
@@ -235,6 +277,9 @@ public final class AppearanceManager {
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        playerStyle = defaults.string(forKey: Keys.playerStyle).flatMap(PlayerSubtitleStyle.init(rawValue:)) ?? .card
+        translationTone = defaults.string(forKey: Keys.translationTone).flatMap(TranslationTextTone.init(rawValue:)) ?? .amber
+        subtitleFont = defaults.string(forKey: Keys.subtitleFont).flatMap(SubtitleFontDesign.init(rawValue:)) ?? .standard
         mode = AppearanceMode(rawValue: defaults.integer(forKey: Keys.mode)) ?? .system
         accentColorOption = defaults.string(forKey: Keys.accentColor).flatMap(AccentColorOption.init(rawValue:)) ?? .system
         #if os(macOS)
@@ -278,12 +323,15 @@ public final class AppearanceManager {
     }
 
     public func resetProofreading() {
+        translationTone = .amber
+        subtitleFont = .standard
         applyPreset(.standard)
         activeCueHighlight = .backgroundAndBar
         dimPlayedCues = true
     }
 
     public func resetPlayerSubtitles() {
+        playerStyle = .card
         playerFontSize = 16
         playerBackgroundOpacity = 0.55
         playerPosition = .bottom

@@ -140,12 +140,20 @@ public struct MediaDetailProofreadingView: View {
                     .background(Color.black, ignoresSafeAreaEdges: [])
                 if item.kind == .audio {
                     VStack(spacing: 12) {
-                        Image(systemName: "waveform").font(.system(size: 54)).foregroundStyle(.secondary)
+                        Image(systemName: "waveform").font(.system(size: 44, weight: .light))
+                            .foregroundStyle(.white.opacity(0.85)).accessibilityHidden(true)
                         Text(item.title).font(.title3.bold()).lineLimit(2)
                         if let media = item.media { Text(L("音轨 \(media.audioTrackID)")).font(.caption) }
                     }
                     .foregroundStyle(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background {
+                        RadialGradient(colors: [appearance.accentColor.opacity(0.32), .clear],
+                                       center: .center, startRadius: 0, endRadius: 260)
+                    }
+                    .padding(.bottom, 56)
                     .allowsHitTesting(false)
                 }
                 if !playbackController.activeSubtitles.isEmpty {
@@ -192,9 +200,8 @@ public struct MediaDetailProofreadingView: View {
     }
 
     private var activeSubtitleOverlay: some View {
-        PlayerSubtitleOverlayView(cues: playbackController.activeSubtitles, previewKind: session.previewKind)
-            .padding(appearance.playerPosition == .top ? .top : .bottom, appearance.playerPosition == .top ? 20 : 56)
-            .padding(.horizontal, 24)
+        PlayerSubtitleOverlayView(cues: playbackController.activeSubtitles, previewKind: session.previewKind,
+                                  horizontalInset: 24, edgeInset: appearance.playerPosition == .top ? 20 : 56)
             .transition(reduceMotion ? .identity : .opacity)
     }
 

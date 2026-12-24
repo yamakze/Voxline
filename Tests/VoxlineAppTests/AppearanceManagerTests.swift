@@ -40,6 +40,9 @@ struct AppearanceManagerTests {
         manager.bilingualOrder = .translationFirst
         manager.activeCueHighlight = .textEmphasis
         manager.dimPlayedCues = false
+        manager.subtitleFont = .serif
+        manager.translationTone = .neutral
+        manager.playerStyle = .gradient
         manager.playerFontSize = 20
         manager.playerBackgroundOpacity = 0
         manager.playerPosition = .top
@@ -57,6 +60,9 @@ struct AppearanceManagerTests {
         #expect(reloaded.bilingualOrder == .translationFirst)
         #expect(reloaded.activeCueHighlight == .textEmphasis)
         #expect(reloaded.dimPlayedCues == false)
+        #expect(reloaded.subtitleFont == .serif)
+        #expect(reloaded.translationTone == .neutral)
+        #expect(reloaded.playerStyle == .gradient)
         #expect(reloaded.playerFontSize == 20)
         #expect(reloaded.playerBackgroundOpacity == 0)
         #expect(reloaded.playerPosition == .top)
@@ -113,13 +119,20 @@ struct AppearanceManagerTests {
         manager.playerFontSize = 22
         manager.playerBackgroundOpacity = 0.1
 
+        manager.subtitleFont = .rounded
+        manager.translationTone = .accent
+        manager.playerStyle = .gradient
         manager.resetProofreading()
+        #expect(manager.subtitleFont == .standard)
+        #expect(manager.translationTone == .amber)
+        #expect(manager.playerStyle == .gradient)
         #expect(manager.activePreset == .standard)
         #expect(manager.dimPlayedCues == true)
         #expect(manager.mode == .dark)
         #expect(manager.playerPosition == .top)
 
         manager.resetPlayerSubtitles()
+        #expect(manager.playerStyle == .card)
         #expect(manager.playerPosition == .bottom)
         #expect(manager.playerFontSize == 16)
         #expect(manager.playerBackgroundOpacity == 0.55)

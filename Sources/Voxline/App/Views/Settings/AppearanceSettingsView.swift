@@ -27,7 +27,7 @@ public struct AppearanceSettingsView: View {
     private static let samples = Result {
         try [
             (12_000, "雨停了。", "The rain has stopped."),
-            (16_000, "我们走回家吧。", "Let’s walk home."),
+            (16_320, "雨后的街道映着傍晚的灯光。", "The wet streets reflect the evening lights."),
             (21_000, "沿着河边走，好吗？", "Shall we take the river path?")
         ].map { start, source, translation in
             var cue = try SubtitleCue(id: UUID(), startMilliseconds: Int64(start),
@@ -199,6 +199,17 @@ public struct AppearanceSettingsView: View {
     @ViewBuilder private var proofreadingControls: some View {
         subtitlePreview(player: false)
         presetRow
+        optionPicker(L("字幕字体"), selection: $manager.subtitleFont) {
+            Text(L("系统默认")).tag(SubtitleFontDesign.standard)
+            Text(L("圆体")).tag(SubtitleFontDesign.rounded)
+            Text(L("衬线体")).tag(SubtitleFontDesign.serif)
+        }
+        optionPicker(L("双语译文颜色"), selection: $manager.translationTone) {
+            Text(L("琥珀")).tag(TranslationTextTone.amber)
+            Text(L("强调色")).tag(TranslationTextTone.accent)
+            Text(L("中性")).tag(TranslationTextTone.neutral)
+        }
+        Text(L("字体和译文颜色也用于播放器，不影响导出。")).font(.caption).foregroundStyle(.secondary)
         fontStepperRow(title: L("原文字号"), value: $manager.sourceFontSize, range: AppearanceManager.sourceFontRange)
         fontStepperRow(title: L("译文字号"), value: $manager.translationFontSize, range: AppearanceManager.translationFontRange)
         optionPicker(L("行距与间距"), selection: $manager.cueDensity) {
@@ -221,6 +232,10 @@ public struct AppearanceSettingsView: View {
     @ViewBuilder private var playerControls: some View {
         subtitlePreview(player: true)
         fontStepperRow(title: L("播放器字号"), value: $manager.playerFontSize, range: AppearanceManager.playerFontRange)
+        optionPicker(L("字幕背景"), selection: $manager.playerStyle) {
+            Text(L("卡片")).tag(PlayerSubtitleStyle.card)
+            Text(L("渐变")).tag(PlayerSubtitleStyle.gradient)
+        }
         playerOpacityRow
         Picker(L("字幕位置"), selection: $manager.playerPosition) {
             Text(L("底部")).tag(PlayerSubtitlePosition.bottom)
@@ -359,11 +374,10 @@ public struct AppearanceSettingsView: View {
             case .success(let cues):
                 if player {
                     ZStack(alignment: manager.playerPosition == .top ? .top : .bottom) {
-                        LinearGradient(colors: [Color(red: 0.12, green: 0.16, blue: 0.24), Color(red: 0.06, green: 0.08, blue: 0.12)],
+                        LinearGradient(colors: [Color(red: 0.94, green: 0.84, blue: 0.68), Color(red: 0.38, green: 0.54, blue: 0.64), Color(red: 0.06, green: 0.08, blue: 0.12)],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
-                        PlayerSubtitleOverlayView(cues: [cues[1]], previewKind: .bilingual, backgroundOpacity: draftPlayerOpacity)
-                            .padding(.horizontal, 12)
-                            .padding(manager.playerPosition == .top ? .top : .bottom, 10)
+                        PlayerSubtitleOverlayView(cues: [cues[1]], previewKind: .bilingual, backgroundOpacity: draftPlayerOpacity,
+                                                  horizontalInset: 12, edgeInset: 10)
                     }
                     .frame(minHeight: 124)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
