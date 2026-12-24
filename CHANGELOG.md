@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.7.0 - 2026-12-24
+
+### New
+
+- In Settings → Appearance, choose a subtitle font style (System Default, Rounded or Serif), switch the bilingual translation color (Amber, Accent or Neutral), and select either a Card or Gradient player subtitle backdrop. Each section now shows its live preview next to its controls.
+- On Mac, tint the workspace with your chosen accent color or choose a local window wallpaper with adjustable opacity and optional softening. The image stays on this Mac and is preserved when you reset appearance defaults.
+
+### Improved
+
+- Both Mac and iPhone/iPad proofreading players now use native system AVKit playback controls while keeping cue-looping tools outside the video canvas and preserving subtitle click-through.
+- Simplified task, media, service and media resolver lists across Mac and iPhone/iPad with icon-only status indicators, compact Mac media rows, native grouped iOS service lists and aligned Mac Settings groups.
+- Refined iPhone and iPad onboarding, link-import disclosures and localized task and subtitle actions.
+
+### Fixed
+
+- Changing a media resolver's configuration now invalidates cached link results and provides an explicit action to resolve the link again.
+- Invalid script URLs now show their error inline inside the import sheet, and adding a cloud transcription service works directly from the service-switching sheet.
+
+---
+
+### 新增
+
+- 在「设置 → 外观」中选择字幕字体（系统默认、圆体或衬线体）、双语译文颜色（琥珀、强调色或中性）以及播放器字幕背景（卡片或渐变），每个分组就近展示实时预览。
+- 在 Mac 上可将工作区微染为当前强调色，或导入本地图片作为窗口背景，并调节不透明度与柔化效果。原图仅保存在本机，恢复外观默认时会保留图片。
+
+### 改进
+
+- Mac、iPhone 和 iPad 校对播放器统一改用系统原生 AVKit 播放控件，逐句循环等校对工具保留在画面之外，字幕继续支持点击穿透。
+- 精简了双端任务列表、媒体详情、服务配置与媒体解析器列表，统一为纯图标状态指示、Mac 紧凑媒体行、iOS 原生分组列表和一致的 Mac 设置分组样式。
+- 优化了 iPhone 和 iPad 的首次引导、链接导入展示以及任务与字幕操作文案。
+
+### 修复
+
+- 修改媒体解析器配置后，原有链接解析结果会自动失效，并提供显式的重新解析入口。
+- 无效的解析器脚本链接现在会直接在导入弹窗内提示错误，更换转写服务弹窗内也可以直接添加新服务。
+
 ## 1.6.0 - 2026-12-22
 
 ### New
