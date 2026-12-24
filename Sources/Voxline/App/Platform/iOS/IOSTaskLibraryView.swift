@@ -4,6 +4,11 @@ import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineWorkflow
 
+private struct MediaDestination: Hashable {
+    let taskID: UUID
+    let mediaID: UUID
+}
+
 struct IOSTaskLibraryView: View {
     @State private var library = IOSTaskLibrary.shared
     @State private var syncSettings = TaskSyncCoordinator.shared
@@ -20,7 +25,11 @@ struct IOSTaskLibraryView: View {
     init() {
         if let scene = IOSPreviewScene.current, [.detail, .proofreading].contains(scene),
            let task = IOSTaskLibrary.shared.tasks.first(where: { !$0.items.isEmpty && $0.items[0].hasSourceSubtitles }) {
-            _navigationPath = State(initialValue: NavigationPath([task.id]))
+            var path = NavigationPath([task.id])
+            if scene == .proofreading {
+                path.append(MediaDestination(taskID: task.id, mediaID: task.items[0].id))
+            }
+            _navigationPath = State(initialValue: path)
         }
     }
     #endif
@@ -32,7 +41,14 @@ struct IOSTaskLibraryView: View {
             }
             .navigationTitle(L("任务列表"))
             .navigationBarTitleDisplayMode(.inline)
-            .navigationDestination(for: UUID.self) { IOSTaskDetailView(library: library, taskID: $0) }
+            .navigationDestination(for: UUID.self) { id in
+                IOSTaskDetailView(library: library, taskID: id) { mediaID in
+                    navigationPath.append(MediaDestination(taskID: id, mediaID: mediaID))
+                }
+            }
+            .navigationDestination(for: MediaDestination.self) {
+                IOSMediaDetailView(library: library, taskID: $0.taskID, mediaID: $0.mediaID)
+            }
             .toolbar {
                 if !library.storage.entries.isEmpty {
                     ToolbarItem(placement: .primaryAction) {
@@ -223,24 +239,13 @@ struct IOSTaskLibraryView: View {
 private struct IOSTaskDetailView: View {
     let library: IOSTaskLibrary
     let taskID: UUID
+    let openMedia: (UUID) -> Void
     @State private var syncSettings = TaskSyncCoordinator.shared
     @State private var configuringTask = false
     @State private var showConflictSheet = false
     @State private var errorMessage: String?
     @State private var sharing = IOSExportHelper()
     @State private var changingCloudService = false
-    @State private var selectedMediaID: UUID?
-
-    #if DEBUG && targetEnvironment(simulator)
-    init(library: IOSTaskLibrary, taskID: UUID) {
-        self.library = library
-        self.taskID = taskID
-        if IOSPreviewScene.current == .proofreading {
-            _selectedMediaID = State(initialValue: library.task(taskID)?.items.first?.id)
-        }
-    }
-    #endif
-
     private var fileState: TaskSyncCoordinator.FileState? {
         library.storage.url(for: taskID).flatMap { syncSettings.fileStates[$0.standardizedFileURL] }
     }
@@ -266,7 +271,7 @@ private struct IOSTaskDetailView: View {
                     } else {
                         ForEach(task.items) { item in
                             TaskMediaRow(queue: library.queue, taskID: taskID, item: item, parameters: task.parameters,
-                                         onOpen: { selectedMediaID = item.id }, onError: { errorMessage = $0 })
+                                         onOpen: { openMedia(item.id) }, onError: { errorMessage = $0 })
                         }
                     }
                 } header: {
@@ -306,7 +311,6 @@ private struct IOSTaskDetailView: View {
                         .menuIndicator(.hidden)
                 }
             }
-            .navigationDestination(item: $selectedMediaID) { IOSMediaDetailView(library: library, taskID: taskID, mediaID: $0) }
             .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
             .sheet(isPresented: $changingCloudService) {
                 if let cloud = task.parameters.transcription.cloud {

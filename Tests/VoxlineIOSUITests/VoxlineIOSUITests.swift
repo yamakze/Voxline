@@ -41,14 +41,35 @@ final class VoxlineIOSUITests: XCTestCase {
     }
 
     @MainActor
+    func testInvalidScriptURLShowsErrorInImportSheet() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        app.launch()
+        let settings = app.tabBars.buttons["设置"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 10))
+        settings.tap()
+        app.buttons["媒体解析器"].tap()
+        app.buttons["导入脚本"].tap()
+        app.buttons["从链接导入脚本"].tap()
+        let field = app.textFields.firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("file:///invalid.js")
+        app.navigationBars["从链接导入解析器"].buttons["导入"].tap()
+        let error = app.staticTexts["请输入有效的 HTTP 或 HTTPS 链接。"]
+        XCTAssertTrue(error.waitForExistence(timeout: 5))
+        XCTAssertTrue(error.isHittable)
+        XCTAssertTrue(field.exists)
+    }
+
+    @MainActor
     func testLinkImportDisclosesResolverOptionsAndReturnsToDraft() {
         let app = XCUIApplication()
         app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
         app.launch()
         let create = app.buttons["新建任务"]
-        let menu = app.buttons["新建或导入任务"]
         XCTAssertTrue(app.tabBars.firstMatch.waitForExistence(timeout: 10))
-        if menu.exists { menu.tap() }
+        XCTAssertFalse(app.buttons["新建或导入任务"].exists, "Expected a clean UI test container")
         XCTAssertTrue(create.waitForExistence(timeout: 5))
         create.tap()
         let link = app.buttons["从链接导入"]

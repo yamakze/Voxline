@@ -99,7 +99,7 @@ struct MediaURLImportSheet: View {
             cancelButton
             downloadButton.buttonStyle(.borderedProminent)
             #else
-            if resolved == nil { resolveButton }
+            resolveButton
             #endif
         }
         .sheet(isPresented: $showResolverSettings) {
@@ -140,13 +140,13 @@ struct MediaURLImportSheet: View {
                 clearResults()
             }
         }
-        .onChange(of: store.resolvers) {
-            guard !isDownloading, !isResolving else { return }
-            if let selectedResolverID, !store.resolvers.contains(where: { $0.id == selectedResolverID && $0.isEnabled }) {
+        .onChange(of: store.resolvers) { previous, current in
+            guard !isDownloading else { return }
+            if let selectedResolverID, !current.contains(where: { $0.id == selectedResolverID && $0.isEnabled }) {
                 self.selectedResolverID = nil
             }
-            guard let resolved else { return }
-            if !store.resolvers.contains(where: { $0.id == resolved.resolverID && $0.isEnabled }) {
+            if let resolved, let original = previous.first(where: { $0.id == resolved.resolverID }),
+               !current.contains(original) {
                 clearResults()
             }
         }
@@ -163,7 +163,7 @@ struct MediaURLImportSheet: View {
     }
 
     private var resolveButton: some View {
-        Button(L("解析")) { startResolve() }
+        Button(resolved == nil ? L("解析") : L("重新解析")) { startResolve() }
             .disabled(isResolving || isDownloading || urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
@@ -405,9 +405,17 @@ struct MediaURLImportSheet: View {
         activeTask = Task {
             defer { isResolving = false; activeTask = nil }
             do {
+                await store.load()
+                let candidates = store.resolvers
                 let collection = try await store.resolve(
                     url: url, preferAudioOnly: preferAudioOnly, resolverID: selectedResolverID
                 )
+                try Task.checkCancellation()
+                guard let original = candidates.first(where: { $0.id == collection.resolverID }),
+                      store.resolvers.contains(original) else {
+                    errorMessage = L("解析器已更改，请重新解析。")
+                    return
+                }
                 resolved = collection
                 for item in collection.items {
                     if preferAudioOnly, let audio = item.streams.first(where: { $0.kind == .audio }) {

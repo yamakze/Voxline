@@ -33,10 +33,13 @@ esac
 actions=(build)
 if [[ -n "${VOXLINE_UI_ACTION:-}" ]]; then
     [[ "$platform/$configuration" == simulator/debug ]] || exit 1
-    signing_arguments+=(VOXLINE_UI_SUFFIX=.preview COMPILER_INDEX_STORE_ENABLE=NO)
+    signing_arguments+=(COMPILER_INDEX_STORE_ENABLE=NO)
     if [[ "$VOXLINE_UI_ACTION" == test ]]; then
+        signing_arguments+=(VOXLINE_UI_SUFFIX=.uitest)
         actions=(test -only-testing:VoxlineIOSUITests -parallel-testing-enabled NO
             -resultBundlePath "$PWD/.build/ios/ui/Test.xcresult")
+    else
+        signing_arguments+=(VOXLINE_UI_SUFFIX=.preview)
     fi
 fi
 mkdir -p ".build/ios/$platform"

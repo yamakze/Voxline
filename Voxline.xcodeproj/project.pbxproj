@@ -145,7 +145,7 @@
         B00000000000000000002815 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
         B00000000000000000002818 = {isa = PBXTargetDependency; target = A00000000000000000000010; targetProxy = B00000000000000000002819;};
         B00000000000000000002819 = {isa = PBXContainerItemProxy; containerPortal = A00000000000000000000001; proxyType = 1; remoteGlobalIDString = A00000000000000000000010; remoteInfo = VoxlineApp;};
-        B00000000000000000002816 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = dev.voxline.ios-uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = VoxlineApp; TARGETED_DEVICE_FAMILY = "1,2"; USES_XCTRUNNER = YES;};};
+        B00000000000000000002816 = {isa = XCBuildConfiguration; name = Debug; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = "dev.voxline.ios-uitests$(VOXLINE_UI_SUFFIX)"; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = VoxlineApp; TARGETED_DEVICE_FAMILY = "1,2"; USES_XCTRUNNER = YES;};};
         B00000000000000000002817 = {isa = XCBuildConfiguration; name = Release; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = dev.voxline.ios-uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = VoxlineApp; TARGETED_DEVICE_FAMILY = "1,2"; USES_XCTRUNNER = YES;};};
         C06300000000000000000000 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};
         C06300000000000000000001 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0;};

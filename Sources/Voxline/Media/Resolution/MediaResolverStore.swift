@@ -63,6 +63,7 @@ public struct InstalledMediaResolver: Identifiable, Equatable, Sendable {
     public var isEnabled: Bool
     public let script: String?
     fileprivate let settingsID: String
+    fileprivate var settingsRevision = 0
 }
 
 private struct MediaResolverStoreConfig: Codable {
@@ -264,6 +265,12 @@ public final class MediaResolverStore {
         var next = config
         next.plainSettings[resolver.settingsID] = plain.isEmpty ? nil : plain
         try persist(next)
+        // Plain settings are already committed even if a subsequent credential write fails.
+        defer {
+            if let index = resolvers.firstIndex(where: { $0.settingsID == resolver.settingsID }) {
+                resolvers[index].settingsRevision += 1
+            }
+        }
         for field in resolver.manifest.settings where field.secret {
             let trimmed = values[field.key]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             try await credentialVault.write(trimmed.isEmpty ? nil : trimmed, resolverID: resolver.settingsID, key: field.key)

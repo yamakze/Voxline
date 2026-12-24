@@ -187,7 +187,6 @@ public struct StorageManagementView: View {
                 }
 
                 StorageBreakdownBar(
-                    totalDiskBytes: max(inventory.totalMeasuredBytes, 1),
                     segments: [
                         StorageSegment(title: L("本地媒体"), byteCount: inventory.managedMediaBytes, color: .blue),
                         StorageSegment(title: L("处理缓存"), byteCount: inventory.processingCacheBytes, color: .orange),

@@ -167,12 +167,12 @@ public struct StorageSegment: Identifiable {
 }
 
 public struct StorageBreakdownBar<Trailing: View>: View {
-    public let totalDiskBytes: Int64
     public let segments: [StorageSegment]
     private let trailing: Trailing
 
-    public init(totalDiskBytes: Int64, segments: [StorageSegment], @ViewBuilder trailing: () -> Trailing) {
-        self.totalDiskBytes = totalDiskBytes; self.segments = segments; self.trailing = trailing()
+    public init(segments: [StorageSegment], @ViewBuilder trailing: () -> Trailing) {
+        self.segments = segments
+        self.trailing = trailing()
     }
 
     public var body: some View {
@@ -180,7 +180,7 @@ public struct StorageBreakdownBar<Trailing: View>: View {
         VStack(alignment: .leading, spacing: 10) {
             GeometryReader { geometry in
                 let available = max(0, geometry.size.width - CGFloat(max(0, used.count - 1)) * 2)
-                let total = Double(max(totalDiskBytes, 1))
+                let total = max(used.reduce(0.0) { $0 + Double($1.byteCount) }, 1)
                 let widths = used.map { max(4, Double($0.byteCount) / total * available) }
                 let scale = available / max(available, widths.reduce(0, +), 1)
                 HStack(spacing: 2) {

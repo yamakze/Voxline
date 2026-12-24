@@ -9,6 +9,17 @@ enum IOSPreviewScene: String {
     case storage = "settings.storage"
     case appearance = "settings.appearance"
 
+    enum SettingsDestination { case resolvers, storage, appearance }
+
+    var settingsDestination: SettingsDestination? {
+        switch self {
+        case .resolvers: .resolvers
+        case .storage: .storage
+        case .appearance: .appearance
+        default: nil
+        }
+    }
+
     static let current: Self? = {
         guard Bundle.main.bundleIdentifier == "dev.voxline.ios.preview",
               let name = ProcessInfo.processInfo.environment["VOXLINE_SCENE"] else { return nil }

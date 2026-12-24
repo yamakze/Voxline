@@ -636,6 +636,8 @@
 "从链接导入" = "Import from Link";
 "输入视频、音频或播客链接" = "Enter or paste a link";
 "粘贴" = "Paste";
+"解析器已更改，请重新解析。" = "The resolver changed. Resolve the link again.";
+"重新解析" = "Resolve Again";
 "解析" = "Resolve";
 "管理解析器" = "Manage Resolvers";
 "正在下载媒体…" = "Downloading media…";

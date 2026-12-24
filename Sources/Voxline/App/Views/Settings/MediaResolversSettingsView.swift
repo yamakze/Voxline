@@ -12,6 +12,7 @@ public struct MediaResolversSettingsView: View {
     @State private var showFileImporter = false
     @State private var showURLImporter = false
     @State private var remoteScriptURLText = ""
+    @State private var urlImportError: String?
     @State private var isImportingURL = false
     @State private var isInstalling = false
     @State private var editingResolver: InstalledMediaResolver?
@@ -100,7 +101,9 @@ public struct MediaResolversSettingsView: View {
                 Text(L("将用 \(name) 替换 \(old.manifest.name)。新脚本不会继承旧配置或凭据。"))
             } else { Text(name) }
         }
-        .sheet(isPresented: $showURLImporter) { importURLSheet }
+        .sheet(isPresented: $showURLImporter, onDismiss: { urlImportError = nil }) {
+            importURLSheet.interactiveDismissDisabled(isImportingURL)
+        }
         .sheet(item: $editingResolver) { resolver in
             MediaResolverConfigSheet(resolver: resolver, store: store) {
                 statusBanner = L("已保存“\(resolver.manifest.name)”配置。")
@@ -169,13 +172,11 @@ public struct MediaResolversSettingsView: View {
                 Text(summary).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             #if os(iOS)
-            HStack(alignment: .top, spacing: 16) {
-                if !resolver.manifest.settings.isEmpty {
-                    Button(L("配置")) { editingResolver = resolver }.buttonStyle(.bordered)
-                }
-                DisclosureGroup(L("解析器详情")) {
-                    resolverDetails(resolver)
-                }
+            if !resolver.manifest.settings.isEmpty {
+                Button(L("配置")) { editingResolver = resolver }.buttonStyle(.bordered)
+            }
+            DisclosureGroup(L("解析器详情")) {
+                resolverDetails(resolver)
             }
             .font(.subheadline)
             #else
@@ -239,6 +240,9 @@ public struct MediaResolversSettingsView: View {
     private var importURLSheet: some View {
         ModalSheetScaffold(title: L("从链接导入解析器"), icon: "link.badge.plus", width: 460, minHeight: 220, maxHeight: 280) {
             Form {
+                if let urlImportError {
+                    InlineBanner(urlImportError, tone: .error, icon: "exclamationmark.triangle")
+                }
                 Section(L("脚本地址")) {
                     TextField(L("脚本链接"), text: $remoteScriptURLText, prompt: Text("https://.../resolver.js"))
                         #if os(iOS)
@@ -253,9 +257,10 @@ public struct MediaResolversSettingsView: View {
         } footerTrailing: {
             Button(isImportingURL ? L("导入中…") : L("导入")) {
                 guard let url = URL(string: remoteScriptURLText.trimmingCharacters(in: .whitespacesAndNewlines)) else {
-                    errorMessage = MediaResolverError.invalidURL.localizedDescription
+                    urlImportError = MediaResolverError.invalidURL.localizedDescription
                     return
                 }
+                urlImportError = nil
                 isImportingURL = true
                 Task {
                     defer { isImportingURL = false }
@@ -266,7 +271,7 @@ public struct MediaResolversSettingsView: View {
                         showURLImporter = false
                         pendingImport = pending
                     } catch {
-                        errorMessage = error.localizedDescription
+                        urlImportError = error.localizedDescription
                     }
                 }
             }

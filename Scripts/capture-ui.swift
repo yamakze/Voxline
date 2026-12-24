@@ -473,7 +473,7 @@ func captureSimulator(_ options: CaptureOptions) throws {
                 }
             }
         }
-        for (item, page) in [("整体时间偏移…", "12-time-offset"), ("重新关联媒体…", "13-relink-media"), ("替换原文字幕…", "14-import-source"), ("导入译文字幕…", "15-import-translation")] {
+        for (item, page) in [("整体时间偏移…", "12-time-offset"), ("重新关联媒体…", "13-relink-media"), ("替换原文字幕", "14-import-source"), ("导入译文字幕", "15-import-translation")] {
             try await optional(page) {
                 try await sheet(page) {
                     try await click("校对与媒体工具")
@@ -481,7 +481,7 @@ func captureSimulator(_ options: CaptureOptions) throws {
                 }
             }
         }
-        for (item, page) in [("调整时间…", "17-adjust-subtitle-time"), ("拆分字幕…", "18-split-subtitle"), ("与下一句合并…", "19-merge-subtitles")] {
+        for (item, page) in [("调整时间", "17-adjust-subtitle-time"), ("拆分字幕", "18-split-subtitle"), ("与下一句合并", "19-merge-subtitles")] {
             try await optional(page) {
                 try await sheet(page) {
                     try await click("更多操作", role: kAXPopUpButtonRole)

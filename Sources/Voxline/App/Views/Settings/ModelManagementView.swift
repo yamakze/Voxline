@@ -31,7 +31,7 @@ public struct ModelManagementView: View {
                         Text(mb >= 1000 ? String(format: L("已用 %.2f GB"), locale: .current, mb / 1000.0) : String(format: L("已用 %.0f MB"), locale: .current, mb))
                             .font(.subheadline.monospacedDigit().bold()).foregroundStyle(.secondary)
                     }
-                    StorageBreakdownBar(totalDiskBytes: max(totalBytes, 1), segments: storageSegments) {
+                    StorageBreakdownBar(segments: storageSegments) {
                         #if os(macOS)
                         Button {
                             if let dir = modelManager.modelDirectories.values.first?.deletingLastPathComponent() { NSWorkspace.shared.open(dir) }

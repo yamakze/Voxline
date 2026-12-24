@@ -57,15 +57,10 @@ destination="platform=iOS Simulator,id=$device_id"
 case "$action" in
     ios-run) Scripts/build-ios.sh simulator "$configuration" "$destination" ;;
     ios-ui) VOXLINE_UI_ACTION=run Scripts/build-ios.sh simulator debug "$destination" ;;
-    ios-ui-test)
-        mkdir -p "$output"
-        rm -rf "$output/Test.xcresult"
-        VOXLINE_UI_ACTION=test Scripts/build-ios.sh simulator debug "$destination"
-        exit ;;
     ios-shot)
         [[ "$shot" == before || "$shot" == after ]] || exit 1
         exec swift Scripts/capture-ui.swift --platform ios --device "$device_id" --output "$output/gallery" --page "$scene-$shot" ;;
-    ios-scene|ios-ui-clean) ;;
+    ios-scene|ios-ui-clean|ios-ui-test) ;;
     *) exit 1 ;;
 esac
 case "$configuration" in
@@ -103,12 +98,23 @@ fi
 xcrun simctl bootstatus "$device_id" -b
 if [[ "$action" != ios-run ]]; then
     apps=$(xcrun simctl listapps "$device_id")
-    for id in "$bundle" dev.voxline.ios-uitests.xctrunner; do
+    test_ids=(dev.voxline.ios.uitest dev.voxline.ios-uitests.uitest.xctrunner)
+    case "$action" in
+        ios-ui-test) reset_ids=("${test_ids[@]}") ;;
+        ios-ui-clean) reset_ids=("$bundle" "${test_ids[@]}") ;;
+        *) reset_ids=("$bundle") ;;
+    esac
+    for id in "${reset_ids[@]}"; do
         if [[ "$apps" == *"\"$id\" ="* ]]; then
             echo "Uninstalling $id from $device_id"
             xcrun simctl uninstall "$device_id" "$id"
         fi
     done
+    if [[ "$action" == ios-ui-test ]]; then
+        mkdir -p "$output"
+        rm -rf "$output/Test.xcresult"
+        VOXLINE_UI_ACTION=test exec Scripts/build-ios.sh simulator debug "$destination"
+    fi
     if [[ "$action" == ios-ui-clean ]]; then
         if [[ "$device_state" == Shutdown ]]; then xcrun simctl shutdown "$device_id"; fi
         exec Scripts/clean.sh simulator

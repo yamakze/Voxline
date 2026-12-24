@@ -12,7 +12,7 @@ help:
 	@echo 'make ios-ui          Build and reset the iPhone 17 preview (SCENE=tasks, see docs/ios-ui.md)'
 	@echo 'make ios-scene       Reset and open a scene without rebuilding'
 	@echo 'make ios-shot        Add the current screen to the gallery (SCENE=tasks SHOT=before|after)'
-	@echo 'make ios-ui-test     Run native UI tests on the preview app'
+	@echo 'make ios-ui-test     Run native UI tests on a fresh test app'
 	@echo 'make ios-ui-clean    Uninstall preview and remove UI output and simulator build products'
 	@echo 'make ipa             Build an unsigned iOS Release IPA'
 	@echo 'make release         Build versioned Mac ZIP, iOS IPA and checksums'

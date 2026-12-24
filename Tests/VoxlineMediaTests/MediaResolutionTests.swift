@@ -298,7 +298,11 @@ struct MediaResolutionTests {
 
         // Override built-in Bilibili resolver with credential isolation, persist settings, and restore built-in.
         let id = "dev.voxline.bilibili"
+        let beforeSave = try #require(brokenStore.resolvers.first { $0.id == id })
+        let direct = try #require(brokenStore.resolvers.first { $0.id == BuiltinMediaResolvers.directID })
         try await brokenStore.saveSettings(["cookie": "original"], for: id)
+        #expect(!brokenStore.resolvers.contains(beforeSave))
+        #expect(brokenStore.resolvers.contains(direct))
         let overrideScript = """
         defineResolver({
           id: "dev.voxline.bilibili",
