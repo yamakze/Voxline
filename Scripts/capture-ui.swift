@@ -259,8 +259,10 @@ func captureSimulator(_ options: CaptureOptions) throws {
     }
     func dismiss(done: Bool = false) async throws {
         let window = try focusedWindow()
-        let sheet = nodes(window).first { text($0, kAXRoleAttribute) == kAXSheetRole } ?? window
-        for name in done ? ["完成"] : ["取消", "取消导入"] {
+        guard let sheet = nodes(window).first(where: { text($0, kAXRoleAttribute) == kAXSheetRole }) else {
+            throw CaptureFailure("No focused sheet to dismiss")
+        }
+        for name in done ? ["完成"] : ["取消", "取消导入", "关闭"] {
             if let button = find(name, role: kAXButtonRole, in: sheet) {
                 try press(button)
                 try await Task.sleep(for: .milliseconds(300))
@@ -377,7 +379,7 @@ func captureSimulator(_ options: CaptureOptions) throws {
             guard result == .success else { throw CaptureFailure("Cannot bring the Voxline workspace forward: \(result.rawValue)") }
         }
         try await Task.sleep(for: .milliseconds(200))
-        try key(45, command: true) // Cmd+N
+        try key(17, command: true) // Cmd+T
         if find("全部任务", role: kAXRowRole) == nil, let toggle = find("显示边栏", role: kAXButtonRole) {
             try press(toggle)
         }
@@ -389,8 +391,8 @@ func captureSimulator(_ options: CaptureOptions) throws {
             try await capture("02-task-library-edit")
             try await click("完成", role: kAXButtonRole)
         }
-        try key(17, command: true) // Cmd+T
-        _ = try await wait("任务名称")
+        try key(45, command: true) // Cmd+N
+        _ = try await wait("管理模型", role: kAXButtonRole)
         try await capture("03-new-task")
         try await optional("04-model-management-sheet") {
             try await sheet("04-model-management-sheet", done: true) { try await click("管理模型", role: kAXButtonRole) }
