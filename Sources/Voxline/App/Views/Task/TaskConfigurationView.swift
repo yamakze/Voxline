@@ -117,7 +117,9 @@ public struct TaskConfigurationView: View {
         }
         .sheet(isPresented: $showGlossary) {
             TranslationBriefSheet(initialBrief: glossary.isEmpty ? nil : .init(glossary: glossary), glossaryOnly: true) {
-                try session.saveCommonGlossary($0?.glossary ?? [])
+                let terms = $0?.glossary ?? []
+                try session.saveCommonGlossary(terms)
+                glossary = terms
             }
         }
         .sheet(isPresented: $showTranslationSettings) {
@@ -341,12 +343,12 @@ public struct TaskConfigurationView: View {
                         .font(.subheadline).foregroundStyle(.green, .secondary).padding(.vertical, 4)
                 } else {
                     Picker(L("转写方式"), selection: $session.transcriptionProvider) {
-                        Text(L("WhisperKit 本机转写")).tag(TranscriptionSettings.Provider.whisperKit)
+                        Text(L("WhisperKit")).tag(TranscriptionSettings.Provider.whisperKit)
                         if !session.speechLanguages.isEmpty || session.transcriptionProvider == .appleSpeech {
                             Text(L("Apple 本机转写")).tag(TranscriptionSettings.Provider.appleSpeech)
                                 .disabled(session.speechLanguages.isEmpty)
                         }
-                        Text(L("云端 OpenAI 兼容")).tag(TranscriptionSettings.Provider.openAICompatible)
+                        Text(L("OpenAI")).tag(TranscriptionSettings.Provider.openAICompatible)
                     }
                     if session.transcriptionProvider == .appleSpeech {
                         if #available(macOS 26, iOS 26, *) {
@@ -383,7 +385,7 @@ public struct TaskConfigurationView: View {
                 if session.translates {
                     Picker(L("翻译服务"), selection: $session.translationEngine) {
                         Text(L("OpenAI 接口")).tag(TaskConfigurationSession.TranslationEngineChoice.api)
-                        Text(L("Apple 本机翻译")).tag(TaskConfigurationSession.TranslationEngineChoice.apple)
+                        Text(L("Apple 翻译")).tag(TaskConfigurationSession.TranslationEngineChoice.apple)
                     }
                     if session.translationEngine == .apple {
                         AppleTranslationLanguageSettings(source: $session.appleSourceLanguage, target: $session.targetLanguage, batchSize: $session.appleBatchSize)
@@ -467,11 +469,26 @@ public struct TaskConfigurationView: View {
                       empty: L("尚未配置翻译服务"), settings: $showTranslationSettings)
         TextField(L("模型"), text: $session.translationModel, prompt: Text(L("例如 gpt-4o-mini")))
         LanguagePicker(title: L("目标语言"), selection: $session.targetLanguage)
-        Button(L("常用术语…"), systemImage: "book") {
-            do {
-                glossary = try session.commonGlossary()
-                showGlossary = true
-            } catch { session.errorMessage = error.localizedDescription }
+        LabeledContent(L("常用术语")) {
+            HStack(spacing: 8) {
+                if !glossary.isEmpty {
+                    Text(L("\(glossary.count) 条术语"))
+                        .font(.caption).foregroundStyle(.secondary).monospacedDigit()
+                }
+                Button(L("编辑…")) {
+                    do {
+                        glossary = try session.commonGlossary()
+                        showGlossary = true
+                    } catch { session.errorMessage = error.localizedDescription }
+                }
+            }
+        }
+        .onChange(of: session.targetLanguage, initial: true) { _, _ in
+            do { glossary = try session.commonGlossary() }
+            catch {
+                glossary = []
+                session.errorMessage = error.localizedDescription
+            }
         }
         TranslationOptions(prompt: $session.translationSystemPrompt,
                            useJSONObjectFormat: $session.translationUseJSONObjectFormat,

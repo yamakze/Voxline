@@ -14,7 +14,7 @@ struct IOSSettingsView: View {
             Section(String(localized: "本地处理", bundle: appLocalizationBundle)) {
                 NavigationLink { ModelManagementView() } label: { Label(String(localized: "模型管理", bundle: appLocalizationBundle), systemImage: "cpu") }
                 NavigationLink { StorageManagementView() } label: { Label(String(localized: "存储管理", bundle: appLocalizationBundle), systemImage: "internaldrive") }
-                NavigationLink { IOSAppleLanguagesView() } label: { Label(String(localized: "Apple 本机翻译", bundle: appLocalizationBundle), systemImage: "character.book.closed") }
+                NavigationLink { IOSAppleLanguagesView() } label: { Label(String(localized: "Apple 翻译", bundle: appLocalizationBundle), systemImage: "character.book.closed") }
                 NavigationLink { MediaResolversSettingsView() } label: { Label(String(localized: "媒体解析器", bundle: appLocalizationBundle), systemImage: "puzzlepiece.extension") }
             }
             Section(String(localized: "同步", bundle: appLocalizationBundle)) {
@@ -52,7 +52,7 @@ struct IOSAppleLanguagesView: View {
                 AppleTranslationLanguageSettings(source: $source, target: $target, batchSize: $batchSize)
             }
         }
-        .navigationTitle(String(localized: "Apple 本机翻译", bundle: appLocalizationBundle))
+        .navigationTitle(String(localized: "Apple 翻译", bundle: appLocalizationBundle))
     }
 }
 #endif

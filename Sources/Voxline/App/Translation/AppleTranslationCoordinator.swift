@@ -19,7 +19,7 @@ enum AppleSubtitleTranslationError: Error, LocalizedError, Equatable {
         case .busy: String(localized: "Apple Translation 正在完成上一批字幕，请稍后重试。", bundle: appLocalizationBundle)
         case .invalidResponse: String(localized: "Apple Translation 返回的字幕 ID 或文本不完整，本批结果未保存。", bundle: appLocalizationBundle)
         case .languagesNotInstalled: String(localized: "请在语言设置中完成下载后继续翻译。", bundle: appLocalizationBundle)
-        case .simulatorUnsupported: String(localized: "Apple 本机翻译不支持 iOS 模拟器，请在真实设备准备语言并翻译。", bundle: appLocalizationBundle)
+        case .simulatorUnsupported: String(localized: "Apple 翻译不支持 iOS 模拟器，请在真实设备准备语言并翻译。", bundle: appLocalizationBundle)
         }
     }
 }

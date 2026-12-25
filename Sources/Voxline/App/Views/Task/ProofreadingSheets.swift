@@ -134,6 +134,15 @@ struct ProofreadingSheets: ViewModifier {
 struct ProofreadingFilter: View {
     @Bindable var session: ProofreadingSession
 
+    var currentLabel: String {
+        switch session.filter {
+        case .all: L("全部")
+        case .pending: L("未翻译 \(session.pendingCount)")
+        case .failed: L("翻译失败 \(session.failedCount)")
+        case .flagged: L("待检查 \(session.flaggedCount)")
+        }
+    }
+
     var body: some View {
         Picker(L("筛选字幕"), selection: $session.filter) {
             Text(L("全部")).tag(ProofreadingSession.Filter.all)

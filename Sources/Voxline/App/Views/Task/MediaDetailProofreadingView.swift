@@ -12,6 +12,8 @@ public struct MediaDetailProofreadingView: View {
     let item: TaskMediaItem
     let onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorScheme) private var colorScheme
     private var appearance: AppearanceManager { AppearanceManager.shared }
     @Bindable private var session: ProofreadingSession
     @State private var playbackController = MediaPlaybackController()
@@ -266,15 +268,28 @@ public struct MediaDetailProofreadingView: View {
                 SelectedTranslationActions(session: session, item: item).disabled(queue.taskID != nil)
                 Button(L("完成")) { session.endSelection() }
             } else {
-                ProofreadingFilter(session: session).labelsHidden().fixedSize()
+                let filter = ProofreadingFilter(session: session)
+                Menu {
+                    filter.pickerStyle(.inline).labelsHidden()
+                } label: {
+                    Text(filter.currentLabel)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .foregroundStyle(session.filter == .all ? Color.primary.opacity(0.74) : Color.accentColor)
+                .disabled(session.editingSnapshot != nil)
             }
         }
-        .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+        .font(.caption.monospacedDigit()).foregroundStyle(Color.primary.opacity(0.74))
         .padding(.horizontal, 16).padding(.vertical, 6)
     }
 
     private var podcastsTranscriptPane: some View {
-        VStack(spacing: 0) {
+        let hasWallpaper = !reduceTransparency && WorkspaceListSurface.hasWallpaper()
+        let searchFill = hasWallpaper
+            ? (colorScheme == .dark ? Color.black.opacity(0.24) : Color.white.opacity(0.52))
+            : Color(nsColor: .controlBackgroundColor)
+        return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 SubtitleKindPicker(title: L("模式"), selection: $session.previewKind)
                 .pickerStyle(.segmented).frame(width: 170)
@@ -301,78 +316,94 @@ public struct MediaDetailProofreadingView: View {
                     }
                 }
                 .padding(.horizontal, 9).padding(.vertical, 4.5)
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isSearchFocused ? Color.accentColor : Color.primary.opacity(0.08), lineWidth: 1))
+                .background(searchFill, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).strokeBorder(isSearchFocused ? Color.accentColor : Color.primary.opacity(0.10), lineWidth: 1))
                 .frame(maxWidth: 200).disabled(session.editingSnapshot != nil)
             }
             .padding(.horizontal, 16).padding(.vertical, 10)
-            .background(.regularMaterial, ignoresSafeAreaEdges: [])
+            .background {
+                if reduceTransparency {
+                    Color.voxlineControlBackground
+                } else if hasWallpaper {
+                    // Keep the wallpaper sharp behind transcript controls instead of smearing it with material blur.
+                    WorkspaceListSurface.wallpaperVeil(for: colorScheme, emphasis: true)
+                } else {
+                    Rectangle().fill(.regularMaterial)
+                }
+            }
             .overlay(alignment: .bottom) { Rectangle().fill(Color(nsColor: .separatorColor).opacity(0.4)).frame(height: 1) }
 
-            transcriptSummary
-            if item.cues.isEmpty {
-                ContentUnavailableView {
-                    Label(L("暂无逐句字幕"), systemImage: "quote.bubble")
-                } description: {
-                    Text(L("原文字幕未就绪"))
-                } actions: {
-                    Button(L("导入原文字幕…")) { session.sheet = .original }
-                        .buttonStyle(.borderedProminent).disabled(queue.taskID == taskID || item.media == nil)
+            VStack(spacing: 0) {
+                transcriptSummary
+                if item.cues.isEmpty {
+                    ContentUnavailableView {
+                        Label(L("暂无逐句字幕"), systemImage: "quote.bubble")
+                    } description: {
+                        Text(L("原文字幕未就绪"))
+                    } actions: {
+                        Button(L("导入原文字幕…")) { session.sheet = .original }
+                            .buttonStyle(.borderedProminent).disabled(queue.taskID == taskID || item.media == nil)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    ScrollViewReader { proxy in
+                        let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
+                        let canRetranslate = queue.taskID == nil && item.canRetranslate
+                        ScrollView {
+                            LazyVStack(spacing: appearance.cueDensity.rowSpacing(readingMode: session.readingMode)) {
+                                ForEach(session.visibleCues) { cue in
+                                    ProofreadingCueRow(
+                                        cue: cue, session: session,
+                                        isActive: playbackController.isReady ? activeIDs.contains(cue.id) : offlineCueID == cue.id,
+                                        isPast: cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
+                                        canRetranslate: canRetranslate, isTaskRunning: queue.taskID == taskID,
+                                        onSeek: { _ in workspaceFocused = true; selectCue(cue) },
+                                        onRetranslate: { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue) },
+                                        onPolish: item.supportsRevision ? { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue, mode: .polish) } : nil,
+                                        onSaveEdit: { saveEdit() },
+                                        onDelete: { session.delete([$0], in: item, onCommit: onCommit) }
+                                    )
+                                    .id(cue.id)
+                                }
+                            }
+                            .scrollTargetLayout()
+                            .padding(.vertical, 18).padding(.horizontal, 10)
+                        }
+                        .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
+                        .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.1) { visibleIDs = $0 }
+                        .overlay {
+                            if session.visibleCues.isEmpty { ContentUnavailableView.search }
+                        }
+                        .overlay(alignment: .bottom) {
+                            if let cue = playbackController.activeSubtitle, !visibleIDs.contains(cue.id),
+                               session.filter == .all, session.searchQuery.isEmpty, session.editingSnapshot == nil {
+                                Button {
+                                    followsPlayback = true
+                                    workspaceFocused = true
+                                    scrollTarget = cue.id
+                                } label: {
+                                    Label(L("回到当前句 · \(TimecodeFormatter.formatDuration(milliseconds: cue.startMilliseconds))"),
+                                          systemImage: "scope")
+                                }
+                                .buttonStyle(.borderedProminent).padding(.bottom, 10)
+                            }
+                        }
+                        .onChange(of: playbackController.activeSubtitle?.id) { _, id in
+                            if followsPlayback, session.searchQuery.isEmpty, session.filter == .all, session.editingSnapshot == nil {
+                                scrollTarget = id
+                            }
+                        }
+                        .onChange(of: scrollTarget) { _, id in
+                            guard let id else { return }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
+                            scrollTarget = nil
+                        }
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                ScrollViewReader { proxy in
-                    let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
-                    let canRetranslate = queue.taskID == nil && item.canRetranslate
-                    ScrollView {
-                        LazyVStack(spacing: appearance.cueDensity.rowSpacing(readingMode: session.readingMode)) {
-                            ForEach(session.visibleCues) { cue in
-                                ProofreadingCueRow(
-                                    cue: cue, session: session,
-                                    isActive: playbackController.isReady ? activeIDs.contains(cue.id) : offlineCueID == cue.id,
-                                    isPast: cue.endMilliseconds <= playbackController.completedSubtitleEndMilliseconds,
-                                    canRetranslate: canRetranslate, isTaskRunning: queue.taskID == taskID,
-                                    onSeek: { _ in workspaceFocused = true; selectCue(cue) },
-                                    onRetranslate: { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue) },
-                                    onPolish: item.supportsRevision ? { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue, mode: .polish) } : nil,
-                                    onSaveEdit: { saveEdit() },
-                                    onDelete: { session.delete([$0], in: item, onCommit: onCommit) }
-                                )
-                                .id(cue.id)
-                            }
-                        }
-                        .scrollTargetLayout()
-                        .padding(.vertical, 18).padding(.horizontal, 10)
-                    }
-                    .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
-                    .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.1) { visibleIDs = $0 }
-                    .overlay {
-                        if session.visibleCues.isEmpty { ContentUnavailableView.search }
-                    }
-                    .overlay(alignment: .bottom) {
-                        if let cue = playbackController.activeSubtitle, !visibleIDs.contains(cue.id),
-                           session.filter == .all, session.searchQuery.isEmpty, session.editingSnapshot == nil {
-                            Button {
-                                followsPlayback = true
-                                workspaceFocused = true
-                                scrollTarget = cue.id
-                            } label: {
-                                Label(L("回到当前句 · \(TimecodeFormatter.formatDuration(milliseconds: cue.startMilliseconds))"),
-                                      systemImage: "scope")
-                            }
-                            .buttonStyle(.borderedProminent).padding(.bottom, 10)
-                        }
-                    }
-                    .onChange(of: playbackController.activeSubtitle?.id) { _, id in
-                        if followsPlayback, session.searchQuery.isEmpty, session.filter == .all, session.editingSnapshot == nil {
-                            scrollTarget = id
-                        }
-                    }
-                    .onChange(of: scrollTarget) { _, id in
-                        guard let id else { return }
-                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { proxy.scrollTo(id, anchor: .center) }
-                        scrollTarget = nil
-                    }
+            }
+            .background {
+                if hasWallpaper {
+                    WorkspaceListSurface.wallpaperVeil(for: colorScheme)
                 }
             }
         }

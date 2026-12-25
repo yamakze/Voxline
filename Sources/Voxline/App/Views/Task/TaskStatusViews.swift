@@ -30,7 +30,7 @@ public struct MediaStatusBadge: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            StatusSignal(kind: .init(mediaStatus: status), accessibilityLabel: status.label)
+            StatusSignal(mediaStatus: status)
             if case .running(let stage) = status {
                 Text(stage.label).font(.caption).foregroundStyle(.secondary)
             }

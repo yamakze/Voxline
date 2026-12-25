@@ -18,8 +18,8 @@
 "Apple Translation 不支持 %@ → %@。请选择支持的语言对。" = "Apple Translation can’t translate from %1$@ to %2$@. Choose another language pair.";
 "Apple Translation 正在完成上一批字幕，请稍后重试。" = "Apple Translation is still translating the previous batch. Try again shortly.";
 "Apple Translation 返回的字幕 ID 或文本不完整，本批结果未保存。" = "Apple Translation returned incomplete subtitle IDs or text. This batch wasn’t saved.";
-"Apple 本机翻译" = "Apple Translation";
-"Apple 本机翻译不支持 iOS 模拟器，请在真实设备准备语言并翻译。" = "Apple Translation isn’t available in iOS Simulator. Use a physical device to download languages and translate.";
+"Apple 翻译" = "Apple Translation";
+"Apple 翻译不支持 iOS 模拟器，请在真实设备准备语言并翻译。" = "Apple Translation isn’t available in iOS Simulator. Use a physical device to download languages and translate.";
 "OpenAI 接口" = "OpenAI API";
 "iCloud 同步" = "iCloud Sync";
 "• 导出无需重新编码画面，耗时极短，画质零损耗。" = "• No video re-encoding, extremely fast export, zero quality loss.";
@@ -29,7 +29,7 @@
 "下载" = "Download";
 "下载中" = "Downloading";
 "下载中…" = "Downloading…";
-"云端 OpenAI 兼容" = "OpenAI-Compatible Cloud Service";
+"OpenAI" = "OpenAI";
 "云端任务尚未下载完整内容与字幕。" = "Download this task to view its media list and subtitles.";
 "云端冲突版本" = "Cloud Conflict Version";
 "云端占位" = "Not Downloaded";
@@ -246,7 +246,7 @@
 "未翻译" = "Not Translated";
 "未识别的语言：%@" = "Unrecognized language: %1$@";
 "未选择" = "Not selected";
-"WhisperKit 本机转写" = "WhisperKit (On Device)";
+"WhisperKit" = "WhisperKit";
 "本地" = "Local";
 "本地处理" = "On-Device Processing";
 "本地成果迁移" = "Move Local Results";
@@ -849,7 +849,8 @@
 "将结合上下文、时长与术语表对 %lld 句译文进行审校润色。" = "Critique and polish %lld translated cues using context, timing, and glossary.";
 "润色待审字幕 (%lld)…" = "Polish Flagged Subtitles (%lld)…";
 "润色待审字幕 (%lld)" = "Polish Flagged Subtitles (%lld)";
-"常用术语…" = "Common Terms…";
+"编辑…" = "Edit…";
+"%lld 条术语" = "%1$lld terms";
 "常用术语" = "Common Terms";
 "清空术语" = "Clear Terms";
 "保存后用于当前任务和同一目标语言的新任务。其他已保存任务不受影响。" = "Save these terms for this task and new tasks in the same target language. Other saved tasks stay unchanged.";

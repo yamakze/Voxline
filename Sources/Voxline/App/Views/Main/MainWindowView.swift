@@ -1,4 +1,5 @@
 #if os(macOS)
+import AppKit
 import SwiftUI
 import UniformTypeIdentifiers
 import VoxlineCore
@@ -19,6 +20,7 @@ public struct MainWindowView: View {
     @State private var errorMessage: String?
     @State private var proofreadingSession = ProofreadingSession(previewKind: .source)
     @State private var openedScopedURLs: [URL] = []
+    @State private var isTabBarVisible = false
 
     public init() {}
 
@@ -34,8 +36,11 @@ public struct MainWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
                 .background { MainWindowAmbientBackground().ignoresSafeArea() }
-                .toolbarBackground(selectedMediaID == nil ? .hidden : .visible, for: .windowToolbar)
+                // Keep single-tab workspaces borderless over wallpapers, but restore unified toolbar chrome when the native tab bar or proofreading player is shown.
+                .toolbarBackground(selectedMediaID == nil && !isTabBarVisible ? .hidden : .visible, for: .windowToolbar)
         }
+        .navigationTitle(windowTitle)
+        .background(WindowTabBarObserver(isTabBarVisible: $isTabBarVisible))
         .background(AppleTranslationSessionHost())
         .modifier(VideoExportBar())
         .tint(AppearanceManager.shared.tintOverride)
@@ -194,6 +199,25 @@ public struct MainWindowView: View {
         catch { errorMessage = error.localizedDescription }
     }
 
+    private var windowTitle: String {
+        switch selectedTab {
+        case .allTasks: L("全部任务")
+        case .task(let taskID):
+            if let task = library.task(for: taskID) {
+                if let mediaID = selectedMediaID, let item = task.items.first(where: { $0.id == mediaID }) {
+                    item.title
+                } else {
+                    task.title
+                }
+            } else {
+                L("全部任务")
+            }
+        case .translationServices: L("翻译服务")
+        case .cloudTranscriptionServices: L("云端转写")
+        case .mediaResolvers: L("媒体解析器")
+        }
+    }
+
     private func commitProofreadingDraft() throws {
         guard proofreadingSession.editingSnapshot != nil else { return }
         guard case .task(let taskID) = selectedTab,
@@ -201,6 +225,91 @@ public struct MainWindowView: View {
             throw TaskValidationError.taskChanged
         }
         try proofreadingSession.saveEditing(in: item) { try library.updateItem($0, taskID: taskID, comparedTo: $1) }
+    }
+}
+
+private struct WindowTabBarObserver: NSViewRepresentable {
+    @Binding var isTabBarVisible: Bool
+
+    @MainActor
+    final class Coordinator {
+        private weak var observedWindow: NSWindow?
+        private var tabGroupObservation: NSKeyValueObservation?
+        private var accessoryObservation: NSKeyValueObservation?
+        private var windowsObservation: NSKeyValueObservation?
+        private var visibilityObservation: NSKeyValueObservation?
+        var onChange: (Bool) -> Void = { _ in }
+
+        func attach(to window: NSWindow?) {
+            guard observedWindow !== window else { return }
+            observedWindow = window
+            tabGroupObservation = nil
+            accessoryObservation = nil
+            windowsObservation = nil
+            visibilityObservation = nil
+            guard let window else {
+                Task { @MainActor [weak self] in self?.onChange(false) }
+                return
+            }
+            tabGroupObservation = window.observe(\.tabGroup, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.observeTabGroup() }
+            }
+            accessoryObservation = window.observe(\.titlebarAccessoryViewControllers, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.refresh() }
+            }
+        }
+
+        private func observeTabGroup() {
+            windowsObservation = nil
+            visibilityObservation = nil
+            guard let tabGroup = observedWindow?.tabGroup else {
+                onChange(false)
+                return
+            }
+            windowsObservation = tabGroup.observe(\.windows, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.refresh() }
+            }
+            visibilityObservation = tabGroup.observe(\.isTabBarVisible, options: [.initial, .new]) { [weak self] _, _ in
+                Task { @MainActor [weak self] in self?.refresh() }
+            }
+            refresh()
+        }
+
+        private func refresh() {
+            let visible = observedWindow.map {
+                $0.tabGroup?.isTabBarVisible == true || ($0.tabGroup?.windows.count ?? 0) > 1
+            } ?? false
+            onChange(visible)
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> ObserverView {
+        let view = ObserverView()
+        let coordinator = context.coordinator
+        coordinator.onChange = { visible in
+            if isTabBarVisible != visible { isTabBarVisible = visible }
+        }
+        view.onWindowChange = { window in coordinator.attach(to: window) }
+        return view
+    }
+
+    func updateNSView(_ view: ObserverView, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.onChange = { visible in
+            if isTabBarVisible != visible { isTabBarVisible = visible }
+        }
+        view.onWindowChange = { window in coordinator.attach(to: window) }
+        coordinator.attach(to: view.window)
+    }
+
+    final class ObserverView: NSView {
+        var onWindowChange: ((NSWindow?) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            onWindowChange?(window)
+        }
     }
 }
 #endif

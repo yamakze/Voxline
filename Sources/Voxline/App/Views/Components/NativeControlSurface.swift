@@ -18,9 +18,21 @@ struct WorkspaceListSurface: ViewModifier {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorScheme) private var scheme
 
-    func body(content: Content) -> some View {
-        let hasImage = AppearanceManager.shared.wallpaper != nil && (previewOpacity ?? AppearanceManager.shared.wallpaperOpacity) > 0
+    @MainActor
+    static func hasWallpaper(opacity: Double? = nil) -> Bool {
+        AppearanceManager.shared.wallpaper != nil && (opacity ?? AppearanceManager.shared.wallpaperOpacity) > 0
+    }
+
+    static func wallpaperVeil(for scheme: ColorScheme, emphasis: Bool = false) -> Color {
         let base = scheme == .dark ? Color.black : .white
+        if emphasis {
+            return base.opacity(scheme == .dark ? 0.28 : 0.38)
+        }
+        return base.opacity(scheme == .dark ? 0.18 : 0.24)
+    }
+
+    func body(content: Content) -> some View {
+        let hasImage = Self.hasWallpaper(opacity: previewOpacity)
         content
             .padding(4)
             .background {
@@ -29,7 +41,7 @@ struct WorkspaceListSurface: ViewModifier {
                     shape.fill(Color.voxlineControlBackground)
                 } else if hasImage {
                     // Keep the picture in focus underneath the text.
-                    shape.fill(base.opacity(scheme == .dark ? 0.18 : 0.24))
+                    shape.fill(Self.wallpaperVeil(for: scheme))
                 } else {
                     shape.fill(Color.voxlineControlBackground.opacity(0.72))
                 }

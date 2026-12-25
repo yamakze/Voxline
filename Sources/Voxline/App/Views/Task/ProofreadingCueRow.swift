@@ -194,12 +194,18 @@ struct CueTimestamp: View {
     let milliseconds: Int64
     let isActive: Bool
     var readingMode = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     var body: some View {
         let appearance = AppearanceManager.shared
         let total = milliseconds / 1000
         let time = String(format: "%02lld:%02lld", total / 60, total % 60)
         let precise = time + String(format: ".%03lld", milliseconds % 1000)
+        #if os(macOS)
+        let inactiveColor: Color = !reduceTransparency && WorkspaceListSurface.hasWallpaper() ? Color.primary.opacity(0.68) : Color.secondary
+        #else
+        let inactiveColor: Color = Color.secondary
+        #endif
         HStack(spacing: 4) {
             if isActive && appearance.activeCueHighlight == .textEmphasis {
                 Image(systemName: "play.fill").font(.system(size: 8))
@@ -208,7 +214,7 @@ struct CueTimestamp: View {
                 .accessibilityLabel(precise)
                 .font(.system(size: 11, weight: isActive ? .semibold : .medium, design: .monospaced))
         }
-        .foregroundStyle(isActive ? appearance.accentColor : Color.secondary)
+        .foregroundStyle(isActive ? appearance.accentColor : inactiveColor)
     }
 }
 
