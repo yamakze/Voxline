@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.8.0 - 2026-12-25
+
+### Before updating
+
+**Voxline 1.8.0 uses task format v10 and cannot open tasks saved by 1.7.0 or earlier.** Back up your tasks and export any subtitles you need before updating. Keep the previous app to edit older tasks. Update all devices that share new tasks through iCloud.
+
+### New
+
+- Transcribe with Deepgram or ElevenLabs and see speaker labels in proofreading when the service supplies them.
+- Save a glossary for each target language. With an API translation service, you can also generate a context brief for each media file and edit its terminology.
+- Filter subtitles that need review, inspect issues such as missing numbers and repeated lines, then retranslate or polish selected translations on Mac, iPhone or iPad.
+
+### Improved
+
+- Speech chunks favor pauses, and local Whisper keeps the detected language when a task resumes.
+- Translation requests include neighboring dialogue around separated selections. Interrupted revisions can resume without discarding completed batches.
+- Existing Qwen service settings move to the native DashScope transcription API and retain their saved credentials.
+
+---
+
+### 升级前请注意
+
+**Voxline 1.8.0 使用 v10 任务格式，无法打开 1.7.0 及更早版本保存的任务。** 升级前请备份任务文件，并导出需要的字幕。如需继续编辑旧任务，请保留旧版应用。通过 iCloud 共享新任务时，请同步升级各台设备。
+
+### 新增
+
+- 云端转写新增 Deepgram 和 ElevenLabs。服务返回说话人信息时，校对页会显示说话人标签。
+- 可按目标语言保存常用术语。使用 API 翻译服务时，还可为每项媒体生成上下文摘要并编辑术语。
+- 在 Mac、iPhone 和 iPad 上筛选「待检查」字幕，查看数字遗漏、译文重复等问题，选中后可重新翻译或润色。
+
+### 改进
+
+- 语音分段优先选择停顿处，本地 Whisper 恢复任务时沿用已识别的语言。
+- 选中多处不连续字幕时，翻译请求会带上各处相邻的对白。重新翻译或润色中断后，可保留已完成的批次并继续处理。
+- 已配置的通义千问服务自动迁移至百炼原生转写接口，保留已保存的密钥。
+
 ## 1.7.0 - 2026-12-24
 
 ### New
