@@ -36,20 +36,16 @@ final class TaskConfigurationSession {
     var translationEnableContextBrief: Bool
     private var editedGlossaryLanguages: Set<String> = []
 
+    private let glossaryStore: CommonGlossaryStore
+
     func commonGlossary() throws -> [TranslationGlossaryEntry] {
-        let key = "translation.glossary." + targetLanguage
-        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
-        let terms = try JSONDecoder().decode([TranslationGlossaryEntry].self, from: data)
-        try TranslationBrief(glossary: terms).validate()
-        return terms
+        try glossaryStore.terms(for: targetLanguage)
     }
 
     func saveCommonGlossary(_ terms: [TranslationGlossaryEntry]) throws {
-        try TranslationBrief(glossary: terms).validate()
-        UserDefaults.standard.set(try JSONEncoder().encode(terms), forKey: "translation.glossary." + targetLanguage)
+        try glossaryStore.save(terms, for: targetLanguage)
         editedGlossaryLanguages.insert(targetLanguage)
     }
-
 
     var existingItems: [TaskMediaItem]
     var candidates: [ImportCandidate] = []
@@ -70,9 +66,11 @@ final class TaskConfigurationSession {
          mediaStore: LocalMediaStore = .shared, managedMedia: ManagedMediaStore = .shared,
          serviceStore: TranslationServiceStore = .shared,
          cloudStore: CloudTranscriptionServiceStore = .shared,
+         glossaryStore: CommonGlossaryStore = .shared,
          prepareLanguages: @escaping (String, String) async throws -> Void = { source, target in
              _ = try await AppleTranslationCoordinator.languagePair(sourceID: source, targetID: target)
          }) {
+        self.glossaryStore = glossaryStore
         self.inspector = inspector
         self.mediaStore = mediaStore
         self.managedMedia = managedMedia

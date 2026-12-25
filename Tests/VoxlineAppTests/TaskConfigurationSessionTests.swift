@@ -9,6 +9,27 @@ import VoxlineWorkflow
 
 @Suite("Task preparation commits", .serialized, .timeLimit(.minutes(1))) @MainActor
 struct TaskConfigurationSessionTests {
+    @Test func commonGlossaryMigratesAndKeepsLanguageEditsIsolated() throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let terms = [TranslationGlossaryEntry(source: "Cloud", target: "云")]
+        defaults.set(try JSONEncoder().encode(terms), forKey: "translation.glossary.zh")
+        let task = ProcessingTask(items: [])
+        let session = TaskConfigurationSession(task: task, glossaryStore: .init(defaults: defaults))
+        session.targetLanguage = "zh"
+        #expect(try session.commonGlossary() == terms)
+        #expect(defaults.object(forKey: "translation.glossary.zh") == nil)
+        session.targetLanguage = "ja"
+        #expect(try session.commonGlossary().isEmpty)
+        let japanese = [TranslationGlossaryEntry(source: "Cloud", target: "クラウド")]
+        try session.saveCommonGlossary(japanese)
+        #expect(throws: DomainValidationError.self) { try session.saveCommonGlossary(japanese + japanese) }
+        let reopened = CommonGlossaryStore(defaults: defaults)
+        #expect(try reopened.terms(for: "ja") == japanese)
+        #expect(try reopened.terms(for: "zh") == terms)
+    }
+
     @Test func appleSpeechRequiresExplicitInstalledLanguageAndPreservesOtherEngineDefaults() async throws {
         let task = ProcessingTask(items: [.init(title: "Audio", kind: .audio, source: .unassociated)])
         let session = TaskConfigurationSession(task: task)

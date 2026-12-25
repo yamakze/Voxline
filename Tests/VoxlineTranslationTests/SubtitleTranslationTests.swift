@@ -106,6 +106,20 @@ struct SubtitleTranslationTests {
         #expect(ids == [[2, 3, 18, 19], [21, 22, 38, 39]].map { group in group.map { lines[$0].id.uuidString } })
     }
 
+    @Test func sparseBatchSplitsOnlyWhenFullContextExceedsBudget() throws {
+        var lines = try cues(count: 5, text: "x")
+        let ids = [lines[0].id, lines[2].id, lines[4].id]
+        let inputs = [lines[0], lines[2], lines[4]].map(TranslationBatchInput.init)
+        let base = try SubtitleTranslationRequest(inputs: inputs, cues: lines)
+        let spare = try SubtitleTranslationBatchPlanner.maximumPayloadBytes - base.payload(targetLanguage: "zh").count
+        for extra in 0...1 {
+            lines[3] = try SubtitleCue(id: lines[3].id, startMilliseconds: 6000, endMilliseconds: 7000,
+                                       sourceText: String(repeating: "x", count: 1 + spare + extra))
+            let batches = try SubtitleTranslationBatchPlanner.batches(cues: lines, pendingIDs: ids, targetLanguage: "zh")
+            #expect(batches == (extra == 0 ? [ids] : [[ids[0], ids[1]], [ids[2]]]))
+        }
+    }
+
     @Test func payloadDropsContextAtTheExactByteLimit() throws {
         let sample = try cues(count: 1, text: "x")
         let base = try SubtitleTranslationRequest(inputs: sample.map(TranslationBatchInput.init), cues: sample)

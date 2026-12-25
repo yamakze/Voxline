@@ -70,7 +70,8 @@ public struct SubtitleTranslationRequest: Sendable {
     /// Unified initializer; pass an operation-local `cuePosition` lookup when building multiple batches.
     public init(inputs: [TranslationBatchInput], cues: [SubtitleCue], brief: TranslationBrief? = nil,
                 mode: TranslationMode = .translate,
-                targetLanguage: String? = nil, cuePosition: ((UUID) -> Int?)? = nil) throws {
+                targetLanguage: String? = nil, inspector: SubtitleQualityInspector? = nil,
+                cuePosition: ((UUID) -> Int?)? = nil) throws {
         guard !inputs.isEmpty, Set(inputs.map(\.cueID)).count == inputs.count else {
             throw SubtitleTranslationError.invalidRequest
         }
@@ -82,7 +83,9 @@ public struct SubtitleTranslationRequest: Sendable {
             guard positions.count == cues.count else { throw SubtitleTranslationError.invalidRequest }
             lookup = { positions[$0] }
         }
-        let inspector = mode == .polish ? SubtitleQualityInspector(glossary: brief?.glossary ?? [], targetLanguage: targetLanguage) : nil
+        let inspector = mode == .polish
+            ? inspector ?? SubtitleQualityInspector(glossary: brief?.glossary ?? [], targetLanguage: targetLanguage)
+            : nil
         var positions: [Int] = []
         var builtTargets: [TranslationTargetCue] = []
         builtTargets.reserveCapacity(inputs.count)
@@ -109,41 +112,35 @@ public struct SubtitleTranslationRequest: Sendable {
 
     fileprivate struct Payload: Encodable {
         let targetLanguage: String
-        let brief: TranslationBrief?
-        let contextBefore: [TranslationContextCue]
+        var brief: TranslationBrief?
+        var contextBefore: [TranslationContextCue]
         let subtitles: [TranslationTargetCue]
-        let contextAfter: [TranslationContextCue]
-        var contextGaps: [ContextGap]? = nil
+        var contextAfter: [TranslationContextCue]
+        var contextGaps: [ContextGap]?
     }
 
     func payload(targetLanguage: String) throws -> Data {
-        var activeGaps = gaps.isEmpty ? nil : gaps
-        var activeBrief = brief
-        var before = contextBefore
-        var after = contextAfter
+        var payload = Payload(targetLanguage: targetLanguage, brief: brief, contextBefore: contextBefore,
+                              subtitles: targets, contextAfter: contextAfter, contextGaps: gaps.isEmpty ? nil : gaps)
         let encoder = JSONEncoder()
-        var data = try encoder.encode(Payload(targetLanguage: targetLanguage, brief: activeBrief,
-            contextBefore: before, subtitles: targets, contextAfter: after, contextGaps: activeGaps))
-        // If a split child gains neighboring context that crosses the payload ceiling, shed outer context first.
-        while data.count > SubtitleTranslationBatchPlanner.maximumPayloadBytes && (!before.isEmpty || !after.isEmpty) {
-            if after.count >= before.count, !after.isEmpty { after.removeLast() }
-            else if !before.isEmpty { before.removeFirst() }
-            data = try encoder.encode(Payload(targetLanguage: targetLanguage, brief: activeBrief,
-                contextBefore: before, subtitles: targets, contextAfter: after, contextGaps: activeGaps))
+        // A split child can gain neighboring context. Keep the glossary even when shedding context.
+        while true {
+            let data = try encoder.encode(payload)
+            guard data.count > SubtitleTranslationBatchPlanner.maximumPayloadBytes else { return data }
+            if !payload.contextAfter.isEmpty && payload.contextAfter.count >= payload.contextBefore.count {
+                payload.contextAfter.removeLast()
+            } else if !payload.contextBefore.isEmpty {
+                payload.contextBefore.removeFirst()
+            } else if payload.contextGaps != nil {
+                payload.contextGaps = nil
+            } else if var brief = payload.brief, brief.styleNotes != nil || !brief.synopsis.isEmpty {
+                brief.styleNotes = nil
+                brief.synopsis = ""
+                payload.brief = brief.isEmpty ? nil : brief
+            } else {
+                return data
+            }
         }
-        if data.count > SubtitleTranslationBatchPlanner.maximumPayloadBytes, activeGaps != nil {
-            activeGaps = nil
-            data = try encoder.encode(Payload(targetLanguage: targetLanguage, brief: activeBrief,
-                contextBefore: before, subtitles: targets, contextAfter: after))
-        }
-        if data.count > SubtitleTranslationBatchPlanner.maximumPayloadBytes, var trimmed = activeBrief {
-            trimmed.styleNotes = nil
-            trimmed.synopsis = ""
-            activeBrief = trimmed.isEmpty ? nil : trimmed
-            data = try encoder.encode(Payload(targetLanguage: targetLanguage, brief: activeBrief,
-                contextBefore: before, subtitles: targets, contextAfter: after, contextGaps: activeGaps))
-        }
-        return data
     }
 }
 
@@ -162,8 +159,11 @@ public enum SubtitleTranslationBatchPlanner {
         guard !pending.isEmpty else { return [] }
         let effectiveBrief = brief?.isEmpty == true ? nil : brief
         let encoder = JSONEncoder()
-        let envelopeBytes = try encoder.encode(SubtitleTranslationRequest.Payload(targetLanguage: targetLanguage,
-            brief: effectiveBrief, contextBefore: [], subtitles: [], contextAfter: [])).count
+        var envelope = SubtitleTranslationRequest.Payload(targetLanguage: targetLanguage,
+            brief: effectiveBrief, contextBefore: [], subtitles: [], contextAfter: [])
+        let envelopeBytes = try encoder.encode(envelope).count
+        envelope.contextGaps = []
+        let gapFieldBytes = try encoder.encode(envelope).count - envelopeBytes
         let inspector = mode == .polish ? SubtitleQualityInspector(glossary: brief?.glossary ?? [], targetLanguage: targetLanguage) : nil
         var beforeBytesCache = [Int?](repeating: nil, count: cues.count)
         var afterBytesCache = [Int?](repeating: nil, count: cues.count)
@@ -206,7 +206,7 @@ public enum SubtitleTranslationBatchPlanner {
             var gapBytes = 0
             if !current.isEmpty && position > previous + 1 {
                 let gap = SubtitleTranslationRequest.ContextGap(cues: cues, left: previous, right: position)
-                gapBytes = try encoder.encode(gap).count + (hasGap ? 1 : #","contextGaps":[]"#.utf8.count)
+                gapBytes = try encoder.encode(gap).count + (hasGap ? 1 : gapFieldBytes)
             }
             let bytes = envelopeBytes + before + subtitleBytes + cueBytes + current.count + after + gapBytes
             if current.count == batchSize || bytes > maximumPayloadBytes {
@@ -219,7 +219,7 @@ public enum SubtitleTranslationBatchPlanner {
                 if try envelopeBytes + contextBeforeSize(max(0, position - 2)..<position) + cueBytes + after > maximumPayloadBytes {
                     // Only oversized singletons need the same context shedding as dispatched requests.
                     let single = try SubtitleTranslationRequest(inputs: [.init(cue)], cues: cues, brief: brief,
-                                                               mode: mode, targetLanguage: targetLanguage, cuePosition: { _ in position })
+                                                               mode: mode, targetLanguage: targetLanguage, inspector: inspector, cuePosition: { _ in position })
                     guard try single.payload(targetLanguage: targetLanguage).count <= maximumPayloadBytes else {
                         throw SubtitleTranslationError.requestTooLarge
                     }
