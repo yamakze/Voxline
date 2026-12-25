@@ -38,7 +38,7 @@ jobs:
           echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
       - name: Cache simulator dependencies or build
         if: inputs.cache-mode != 'off'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ inputs.cache-mode == 'dependencies' && '.build/ios/simulator/DerivedData/SourcePackages' || '.build/ios/simulator/DerivedData' }}
           key: ios-${{ inputs.cache-mode }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Package.resolved') }}
