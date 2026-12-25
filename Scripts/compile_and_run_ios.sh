@@ -38,7 +38,7 @@ if [[ "$action" != ios-run ]]; then
     }
 fi
 device_info=$(xcrun simctl list devices available --json | python3 -c '
-import json, sys
+import json, os, sys
 devices = [d for runtime, group in json.load(sys.stdin)["devices"].items()
            if ".iOS-" in runtime for d in group if d["isAvailable"]]
 requested, model = sys.argv[1:]
@@ -48,6 +48,10 @@ else:
     selected = next((d for d in devices if d["name"] == model and d["state"] == "Booted"), None)
     if selected is None:
         selected = next((d for d in devices if d["name"] == model), None)
+    if selected is None and os.getenv("GITHUB_ACTIONS") == "true":
+        selected = next((d for d in devices if d["name"].startswith("iPhone")), None)
+        if selected:
+            print("::notice::Using available simulator " + selected["name"], file=sys.stderr)
 if selected is None:
     sys.exit(f"Missing {model} simulator. Use --list and SIMULATOR_UDID.")
 print(selected["udid"], selected["state"])
@@ -60,7 +64,7 @@ case "$action" in
     ios-shot)
         [[ "$shot" == before || "$shot" == after ]] || exit 1
         exec swift Scripts/capture-ui.swift --platform ios --device "$device_id" --output "$output/gallery" --page "$scene-$shot" ;;
-    ios-scene|ios-ui-clean|ios-ui-test) ;;
+    ios-scene|ios-ui-clean|ios-test|ios-ui-test) ;;
     *) exit 1 ;;
 esac
 case "$configuration" in
@@ -100,7 +104,7 @@ if [[ "$action" != ios-run ]]; then
     apps=$(xcrun simctl listapps "$device_id")
     test_ids=(dev.voxline.ios.uitest dev.voxline.ios-uitests.uitest.xctrunner)
     case "$action" in
-        ios-ui-test) reset_ids=("${test_ids[@]}") ;;
+        ios-test|ios-ui-test) reset_ids=("${test_ids[@]}") ;;
         ios-ui-clean) reset_ids=("$bundle" "${test_ids[@]}") ;;
         *) reset_ids=("$bundle") ;;
     esac
@@ -110,7 +114,8 @@ if [[ "$action" != ios-run ]]; then
             xcrun simctl uninstall "$device_id" "$id"
         fi
     done
-    if [[ "$action" == ios-ui-test ]]; then
+    if [[ "$action" == ios-test || "$action" == ios-ui-test ]]; then
+        if [[ "$action" == ios-ui-test ]]; then export IOS_TEST_SCOPE=ui; fi
         mkdir -p "$output"
         rm -rf "$output/Test.xcresult"
         VOXLINE_UI_ACTION=test exec Scripts/build-ios.sh simulator debug "$destination"

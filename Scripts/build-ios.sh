@@ -36,8 +36,14 @@ if [[ -n "${VOXLINE_UI_ACTION:-}" ]]; then
     signing_arguments+=(COMPILER_INDEX_STORE_ENABLE=NO)
     if [[ "$VOXLINE_UI_ACTION" == test ]]; then
         signing_arguments+=(VOXLINE_UI_SUFFIX=.uitest)
-        actions=(test -only-testing:VoxlineIOSUITests -parallel-testing-enabled NO
+        actions=(test -parallel-testing-enabled NO
             -resultBundlePath "$PWD/.build/ios/ui/Test.xcresult")
+        case "${IOS_TEST_SCOPE:-all}" in
+            all) ;;
+            unit) actions+=(-only-testing:VoxlineIOSTests) ;;
+            ui) actions+=(-only-testing:VoxlineIOSUITests) ;;
+            *) echo "Expected IOS_TEST_SCOPE=all, unit or ui" >&2; exit 2 ;;
+        esac
     else
         signing_arguments+=(VOXLINE_UI_SUFFIX=.preview)
     fi

@@ -1,0 +1,50 @@
+name: iOS simulator
+
+on:
+  workflow_call:
+    inputs:
+      revision:
+        type: string
+        required: true
+      scope:
+        type: string
+        default: all
+      cache-mode:
+        type: string
+        default: build
+
+permissions:
+  contents: read
+
+jobs:
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.revision }}
+          persist-credentials: false
+      - name: Select Xcode toolchain
+        run: |
+          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
+            echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
+          fi
+      - name: Show toolchain
+        id: toolchain
+        run: |
+          xcodebuild -version
+          swift --version
+          echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+      - name: Cache simulator dependencies or build
+        if: inputs.cache-mode != 'off'
+        uses: actions/cache@v4
+        with:
+          path: ${{ inputs.cache-mode == 'dependencies' && '.build/ios/simulator/DerivedData/SourcePackages' || '.build/ios/simulator/DerivedData' }}
+          key: ios-${{ inputs.cache-mode }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Package.resolved') }}
+      - name: Run simulator tests
+        env:
+          IOS_TEST_SCOPE: ${{ inputs.scope }}
+        run: make ios-test
+      - name: Check iOS localization
+        run: python3 Scripts/check-localization.py .build/ios/simulator/DerivedData/Build/Intermediates.noindex/Voxline.build/Debug-iphonesimulator
