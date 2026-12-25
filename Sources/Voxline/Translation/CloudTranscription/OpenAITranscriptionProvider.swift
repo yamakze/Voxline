@@ -9,11 +9,13 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
     private let session: URLSession
     private let evidenceDirectory: URL
     private let onProgress: @Sendable (TranscriptionProgress) -> Void
+    private let wait: @Sendable (TimeInterval) async throws -> Void
 
     public init(settings: TranscriptionSettings, apiKey: @escaping @Sendable () async throws -> String,
                 encodeAudio: @escaping @Sendable (TranscriptionAudio) throws -> CloudEncodedAudio,
                 session: URLSession = .shared, evidenceDirectory: URL? = nil, mediaID: UUID = UUID(),
-                onProgress: @escaping @Sendable (TranscriptionProgress) -> Void = { _ in }) throws {
+                onProgress: @escaping @Sendable (TranscriptionProgress) -> Void = { _ in },
+                wait: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) throws {
         try settings.validate()
         guard settings.provider == .openAICompatible,
               settings.cloud?.protocolKind == .audioTranscriptions else {
@@ -23,35 +25,27 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
         self.settings = settings
         self.apiKey = apiKey
         self.session = session
+        self.wait = wait
         self.onProgress = onProgress
-        self.evidenceDirectory = (evidenceDirectory ?? URL.cachesDirectory.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath))
-            .appendingPathComponent(mediaID.uuidString)
+        self.evidenceDirectory = CloudTranscriptionEvidence.directory(in: evidenceDirectory, mediaID: mediaID)
     }
 
     public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext = .empty) async throws -> TranscriptionEvidence {
-        var evidence = TranscriptionEvidence(settings: settings, audio: audio)
-        do {
-            try Task.checkCancellation()
-            onProgress(.readingAudio)
-            let size = try audio.localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            guard let size, size > 0 else { throw CloudTranscriptionError.emptyAudio }
+        try await CloudTranscriptionEvidence.transcribe(audio: audio, settings: settings, directory: evidenceDirectory,
+                                                       progress: onProgress) { cloud, _ in
             let encoded = try encodeAudio(audio)
             guard !encoded.data.isEmpty else { throw CloudTranscriptionError.emptyAudio }
             guard encoded.data.count <= 25_000_000 else { throw CloudTranscriptionError.uploadTooLarge }
-            guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
-            let data = try await CloudAudioUpload.sendMultipart(to: cloud.baseURL.appendingPathComponent("audio/transcriptions"),
-                serviceID: cloud.serviceID, session: session, apiKey: apiKey, progress: onProgress) {
+            return try await CloudAudioUpload.sendMultipart(to: cloud.baseURL.appendingPathComponent("audio/transcriptions"),
+                serviceID: cloud.serviceID, session: session, apiKey: apiKey, progress: onProgress, wait: wait) {
                 try writeMultipart(encoded: encoded, to: $0, boundary: $1)
             }
-            CloudTranscriptionEvidence.recordResponse(data, to: evidenceDirectory)
+        } decode: { data, evidence in
             let result = try JSONDecoder().decode(TranscriptionResponse.self, from: data)
             evidence.partialDecodedText = result.text
             evidence.detectedLanguage = result.language
             let mappedSegments = Self.buildSegments(from: result)
             evidence.cloudResult = .init(text: result.text, segments: mappedSegments, timingSource: .service)
-            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
-        } catch {
-            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
     }
 
@@ -88,7 +82,9 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
             } else {
                 candidateWords = []
             }
-            let alignedWords = alignWords(candidateWords, to: segment.text)
+            let alignedWords = CloudTranscriptionAlignment.alignWords(candidateWords.map {
+                .init(text: $0.word, start: $0.start, end: $0.end, probability: $0.probability)
+            }, to: segment.text)
             return CloudTranscriptionResult.Segment(
                 start: segment.start, end: segment.end, text: segment.text,
                 words: alignedWords, speaker: segment.speaker,
@@ -96,54 +92,9 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
             )
         }
     }
-
-    /// Re-attaches punctuation and spacing from `segmentText` onto word timings so text stays 100% lossless.
-    static func alignWords(_ words: [TranscriptionResponse.Word], to segmentText: String) -> [CloudTranscriptionResult.Word]? {
-        guard !words.isEmpty else { return nil }
-        var aligned: [CloudTranscriptionResult.Word] = []
-        aligned.reserveCapacity(words.count)
-        var searchStart = segmentText.startIndex
-        for word in words {
-            let token = word.word.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !token.isEmpty else { continue }
-            guard let range = segmentText.range(of: token, options: [.caseInsensitive], range: searchStart..<segmentText.endIndex) else {
-                return nil
-            }
-            let prefix = segmentText[searchStart..<range.lowerBound]
-            if !prefix.isEmpty, !aligned.isEmpty,
-               let firstNonSpace = prefix.firstIndex(where: { !$0.isWhitespace }) {
-                let punctuationPart = prefix[prefix.startIndex..<prefix.endIndex]
-                // Attach trailing punctuation belonging to the previous word before any leading space of this word.
-                if firstNonSpace == prefix.startIndex {
-                    let splitAt = prefix.firstIndex(where: \.isWhitespace) ?? prefix.endIndex
-                    let prevSuffix = String(prefix[prefix.startIndex..<splitAt])
-                    let nextPrefix = String(prefix[splitAt..<prefix.endIndex])
-                    let previous = aligned[aligned.count - 1]
-                    aligned[aligned.count - 1] = .init(text: previous.text + prevSuffix,
-                                                       start: previous.start, end: previous.end, probability: previous.probability)
-                    aligned.append(.init(text: nextPrefix + String(segmentText[range]),
-                                         start: word.start, end: word.end, probability: word.probability))
-                } else {
-                    aligned.append(.init(text: String(punctuationPart) + String(segmentText[range]),
-                                         start: word.start, end: word.end, probability: word.probability))
-                }
-            } else {
-                aligned.append(.init(text: String(prefix) + String(segmentText[range]),
-                                     start: word.start, end: word.end, probability: word.probability))
-            }
-            searchStart = range.upperBound
-        }
-        guard !aligned.isEmpty else { return nil }
-        if searchStart < segmentText.endIndex {
-            let tail = String(segmentText[searchStart..<segmentText.endIndex])
-            let last = aligned[aligned.count - 1]
-            aligned[aligned.count - 1] = .init(text: last.text + tail, start: last.start, end: last.end, probability: last.probability)
-        }
-        return aligned
-    }
 }
 
-struct TranscriptionResponse: Decodable {
+private struct TranscriptionResponse: Decodable {
     let text: String
     let language: String?
     let segments: [Segment]

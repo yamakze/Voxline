@@ -27,34 +27,25 @@ public struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
         self.session = session
         self.onProgress = onProgress
         self.wait = wait
-        self.evidenceDirectory = (evidenceDirectory ?? URL.cachesDirectory.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath))
-            .appendingPathComponent(mediaID.uuidString)
+        self.evidenceDirectory = CloudTranscriptionEvidence.directory(in: evidenceDirectory, mediaID: mediaID)
     }
 
     public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext = .empty) async throws -> TranscriptionEvidence {
-        var evidence = TranscriptionEvidence(settings: settings, audio: audio)
-        do {
-            try Task.checkCancellation()
-            onProgress(.readingAudio)
-            let size = try audio.localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            guard let size, size > 0 else { throw CloudTranscriptionError.emptyAudio }
+        try await CloudTranscriptionEvidence.transcribe(audio: audio, settings: settings, directory: evidenceDirectory,
+                                                       progress: onProgress) { cloud, _ in
             let encoded = try encodeAudio(audio)
             guard !encoded.data.isEmpty else { throw CloudTranscriptionError.emptyAudio }
-            guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
-            let data = try await CloudAudioUpload.sendMultipart(to: cloud.baseURL.appendingPathComponent("speech-to-text"),
+            return try await CloudAudioUpload.sendMultipart(to: cloud.baseURL.appendingPathComponent("speech-to-text"),
                 serviceID: cloud.serviceID, session: session, authorization: .xiAPIKey, apiKey: apiKey, progress: onProgress, wait: wait) {
                 try writeMultipart(encoded: encoded, to: $0, boundary: $1)
             }
-            CloudTranscriptionEvidence.recordResponse(data, to: evidenceDirectory)
+        } decode: { data, evidence in
             let parsed = try JSONDecoder().decode(ElevenLabsResponse.self, from: data)
             evidence.partialDecodedText = parsed.text
             evidence.detectedLanguage = parsed.language_code
             let segments = Self.groupSegments(from: parsed.words)
             let transcript = segments.isEmpty ? parsed.text : segments.map(\.text).joined()
             evidence.cloudResult = .init(text: transcript, segments: segments, timingSource: .service)
-            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
-        } catch {
-            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
     }
 

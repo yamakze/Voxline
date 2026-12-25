@@ -53,6 +53,40 @@ public struct CloudTranscriptionResult: Codable, Equatable, Sendable {
 }
 
 public enum CloudTranscriptionAlignment {
+    /// Re-attaches punctuation and spacing from `segmentText` onto word timings so text stays 100% lossless.
+    public static func alignWords(_ words: [CloudTranscriptionResult.Word], to segmentText: String) -> [CloudTranscriptionResult.Word]? {
+        guard !words.isEmpty else { return nil }
+        var aligned: [CloudTranscriptionResult.Word] = []
+        aligned.reserveCapacity(words.count)
+        var searchStart = segmentText.startIndex
+        for word in words {
+            let token = word.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !token.isEmpty else { continue }
+            guard let range = segmentText.range(of: token, options: [.caseInsensitive], range: searchStart..<segmentText.endIndex) else {
+                return nil
+            }
+            var start = searchStart
+            // Attach trailing punctuation to the previous word, keeping whitespace with the next.
+            if !aligned.isEmpty, start < range.lowerBound, !segmentText[start].isWhitespace {
+                let prefix = segmentText[start..<range.lowerBound]
+                start = prefix.firstIndex(where: \.isWhitespace) ?? range.lowerBound
+                let previous = aligned[aligned.count - 1]
+                aligned[aligned.count - 1] = .init(text: previous.text + segmentText[searchStart..<start],
+                    start: previous.start, end: previous.end, probability: previous.probability)
+            }
+            aligned.append(.init(text: String(segmentText[start..<range.upperBound]),
+                                 start: word.start, end: word.end, probability: word.probability))
+            searchStart = range.upperBound
+        }
+        guard !aligned.isEmpty else { return nil }
+        if searchStart < segmentText.endIndex {
+            let tail = String(segmentText[searchStart..<segmentText.endIndex])
+            let last = aligned[aligned.count - 1]
+            aligned[aligned.count - 1] = .init(text: last.text + tail, start: last.start, end: last.end, probability: last.probability)
+        }
+        return aligned
+    }
+
     public static func completedEvidence(from original: TranscriptionEvidence) throws -> TranscriptionEvidence {
         guard let result = original.cloudResult else { throw CloudTranscriptionError.invalidResponse }
         var evidence = original

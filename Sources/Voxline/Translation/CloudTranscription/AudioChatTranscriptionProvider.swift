@@ -21,57 +21,40 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
         self.settings = settings; self.apiKey = apiKey; self.session = session
         self.onProgress = onProgress; self.wait = wait
         self.padShortAudio = padShortAudio
-        self.evidenceDirectory = (evidenceDirectory ?? URL.cachesDirectory.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath))
-            .appendingPathComponent(mediaID.uuidString)
+        self.evidenceDirectory = CloudTranscriptionEvidence.directory(in: evidenceDirectory, mediaID: mediaID)
     }
 
     public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext = .empty) async throws -> TranscriptionEvidence {
-        var evidence = TranscriptionEvidence(settings: settings, audio: audio)
-        do {
-            try Task.checkCancellation()
-            if audio.isSilent {
-                evidence.cloudResult = .init(text: "", segments: nil, timingSource: .audioRange)
+        try await CloudTranscriptionEvidence.transcribe(audio: audio, settings: settings, directory: evidenceDirectory,
+                                                       progress: onProgress) { cloud, size in
+            // Twenty seconds of 16 kHz PCM16 WAV (~640 KB) stays well below both vendors' JSON payload ceilings.
+            guard size <= 2_000_000 else { throw CloudTranscriptionError.uploadTooLarge }
+            let audioData = cloud.protocolKind == .qwenDashScope && audio.durationMilliseconds < 1000
+                ? try padShortAudio(audio) : try Data(contentsOf: audio.localURL)
+            let payload = try requestBody(audioData: audioData, duration: Double(audio.durationMilliseconds) / 1000)
+            let endpoint = Self.endpointURL(baseURL: cloud.baseURL, protocolKind: cloud.protocolKind)
+            var request = URLRequest(url: endpoint)
+            request.httpMethod = "POST"; request.timeoutInterval = 300
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            return try await CloudAudioUpload.data(payload).send(request, serviceID: cloud.serviceID,
+                session: session, apiKey: apiKey, progress: onProgress, wait: wait)
+        } decode: { responseData, evidence in
+            if settings.cloud?.protocolKind == .geminiAudioChat {
+                let response = try JSONDecoder().decode(ChatResponse.self, from: responseData)
+                guard response.choices.count == 1, let choice = response.choices.first else { throw CloudTranscriptionError.invalidResponse }
+                evidence.partialDecodedText = choice.message.content
+                guard choice.finish_reason == "stop" else { throw CloudTranscriptionError.incompleteResponse(choice.finish_reason ?? "missing") }
+                guard let content = choice.message.content else { throw CloudTranscriptionError.invalidResponse }
+                let value = try JSONDecoder().decode(GeminiTranscript.self, from: Data(content.utf8))
+                evidence.cloudResult = .init(text: value.text, segments: value.segments?.map {
+                    .init(start: $0.start, end: $0.end, text: $0.text)
+                }, timingSource: value.segments == nil ? .audioRange : .modelGenerated)
             } else {
-                guard audio.durationMilliseconds <= CloudTranscriptionProtocol.maxSpeechChunkMilliseconds else {
-                    throw CloudTranscriptionError.audioChunkTooLong
-                }
-                onProgress(.readingAudio)
-                guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
-                let size = try audio.localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-                guard let size, size > 0 else { throw CloudTranscriptionError.emptyAudio }
-                // Twenty seconds of 16 kHz PCM16 WAV (~640 KB) stays well below both vendors' JSON payload ceilings.
-                guard size <= 2_000_000 else { throw CloudTranscriptionError.uploadTooLarge }
-                let audioData = cloud.protocolKind == .qwenDashScope && audio.durationMilliseconds < 1000
-                    ? try padShortAudio(audio) : try Data(contentsOf: audio.localURL)
-                let payload = try requestBody(audioData: audioData, duration: Double(audio.durationMilliseconds) / 1000)
-                let endpoint = Self.endpointURL(baseURL: cloud.baseURL, protocolKind: cloud.protocolKind)
-                var request = URLRequest(url: endpoint)
-                request.httpMethod = "POST"; request.timeoutInterval = 300
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                let responseData = try await CloudAudioUpload.data(payload).send(request, serviceID: cloud.serviceID,
-                    session: session, apiKey: apiKey, progress: onProgress, wait: wait)
-                // Preserve successful raw recognition even if structural parsing or timing later fails.
-                CloudTranscriptionEvidence.recordResponse(responseData, to: evidenceDirectory)
-                if cloud.protocolKind == .geminiAudioChat {
-                    let response = try JSONDecoder().decode(ChatResponse.self, from: responseData)
-                    guard response.choices.count == 1, let choice = response.choices.first else { throw CloudTranscriptionError.invalidResponse }
-                    evidence.partialDecodedText = choice.message.content
-                    guard choice.finish_reason == "stop" else { throw CloudTranscriptionError.incompleteResponse(choice.finish_reason ?? "missing") }
-                    guard let content = choice.message.content else { throw CloudTranscriptionError.invalidResponse }
-                    let value = try JSONDecoder().decode(GeminiTranscript.self, from: Data(content.utf8))
-                    evidence.cloudResult = .init(text: value.text, segments: value.segments?.map {
-                        .init(start: $0.start, end: $0.end, text: $0.text)
-                    }, timingSource: value.segments == nil ? .audioRange : .modelGenerated)
-                } else {
-                    let parsed = try Self.parseDashScopeResponse(responseData)
-                    evidence.partialDecodedText = parsed.text
-                    evidence.detectedLanguage = parsed.language
-                    evidence.cloudResult = parsed.result
-                }
+                let parsed = try Self.parseDashScopeResponse(responseData)
+                evidence.partialDecodedText = parsed.text
+                evidence.detectedLanguage = parsed.language
+                evidence.cloudResult = parsed.result
             }
-            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
-        } catch {
-            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
     }
 
@@ -90,8 +73,9 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
     func requestBody(audioData: Data, duration: Double) throws -> Data {
         guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
         let base64 = audioData.base64EncodedString()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
         if cloud.protocolKind == .geminiAudioChat {
-            var payload: [String: Any] = ["model": settings.modelID, "stream": false]
             let language = settings.languageCode.map { "The speech language is \($0)." } ?? "Detect the speech language."
             var parts = [
                 "Transcribe only audible speech in its original language.",
@@ -101,54 +85,18 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
             if let prompt = settings.prompt {
                 parts.append("Vocabulary and style hint: \(prompt)")
             }
-            payload["messages"] = [["role": "user", "content": [
-                ["type": "text", "text": parts.joined(separator: " ")],
-                ["type": "input_audio", "input_audio": ["data": base64, "format": "wav"]]
-            ]]]
-            payload["response_format"] = [
-                "type": "json_schema",
-                "json_schema": [
-                    "name": "transcription",
-                    "strict": true,
-                    "schema": [
-                        "type": "object",
-                        "properties": [
-                            "text": ["type": "string"],
-                            "segments": [
-                                "type": "array",
-                                "items": [
-                                    "type": "object",
-                                    "properties": [
-                                        "start": ["type": "number"],
-                                        "end": ["type": "number"],
-                                        "text": ["type": "string"]
-                                    ],
-                                    "required": ["start", "end", "text"],
-                                    "additionalProperties": false
-                                ]
-                            ]
-                        ],
-                        "required": ["text", "segments"],
-                        "additionalProperties": false
-                    ]
-                ]
-            ]
-            return try JSONSerialization.data(withJSONObject: payload, options: .withoutEscapingSlashes)
-        } else {
-            var messages: [[String: Any]] = []
-            if let prompt = settings.prompt {
-                messages.append(["role": "system", "content": [["text": prompt]]])
-            }
-            messages.append(["role": "user", "content": [["audio": "data:audio/wav;base64,\(base64)"]]])
-            var asrOptions: [String: Any] = ["enable_itn": true]
-            if let language = settings.languageCode { asrOptions["language"] = language }
-            let payload: [String: Any] = [
-                "model": settings.modelID,
-                "input": ["messages": messages],
-                "parameters": ["result_format": "message", "asr_options": asrOptions]
-            ]
-            return try JSONSerialization.data(withJSONObject: payload, options: .withoutEscapingSlashes)
+            return try encoder.encode(GeminiRequest(model: settings.modelID, messages: [
+                .init(content: [.init(type: "text", text: parts.joined(separator: " ")),
+                                .init(type: "input_audio", input_audio: .init(data: base64))])
+            ]))
         }
+        var messages: [DashScopeRequest.Message] = []
+        if let prompt = settings.prompt {
+            messages.append(.init(role: "system", content: [["text": prompt]]))
+        }
+        messages.append(.init(role: "user", content: [["audio": "data:audio/wav;base64,\(base64)"]]))
+        return try encoder.encode(DashScopeRequest(model: settings.modelID, input: .init(messages: messages),
+            parameters: .init(asr_options: .init(language: settings.languageCode))))
     }
 
     private static func parseDashScopeResponse(_ data: Data) throws -> (text: String, language: String?, result: CloudTranscriptionResult) {
@@ -162,6 +110,66 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
         }
         let language = choice.message.annotations?.first(where: { $0.language != nil })?.language
         return (text, language, .init(text: text, segments: nil, timingSource: .audioRange))
+    }
+}
+
+private struct DashScopeRequest: Encodable {
+    let model: String
+    let input: Input
+    let parameters: Parameters
+    struct Input: Encodable { let messages: [Message] }
+    struct Message: Encodable { let role: String; let content: [[String: String]] }
+    struct Parameters: Encodable {
+        let result_format = "message"
+        let asr_options: Options
+    }
+    struct Options: Encodable {
+        let enable_itn = true
+        let language: String?
+    }
+}
+
+private struct GeminiRequest: Encodable {
+    let model: String
+    let stream = false
+    let messages: [Message]
+    let response_format = ResponseFormat()
+    struct Message: Encodable {
+        let role = "user"
+        let content: [Part]
+    }
+    struct Part: Encodable {
+        let type: String
+        var text: String?
+        var input_audio: Audio?
+    }
+    struct Audio: Encodable {
+        let data: String
+        let format = "wav"
+    }
+    struct ResponseFormat: Encodable {
+        let type = "json_schema"
+        let json_schema = Schema()
+    }
+    struct Schema: Encodable {
+        let name = "transcription"
+        let strict = true
+        let schema = Object(properties: Properties(), required: ["text", "segments"])
+    }
+    struct Object<Properties: Encodable>: Encodable {
+        let type = "object"
+        let properties: Properties
+        let required: [String]
+        let additionalProperties = false
+    }
+    struct Properties: Encodable {
+        let text = ["type": "string"]
+        let segments = Segments()
+    }
+    struct Segments: Encodable {
+        let type = "array"
+        let items = Object(properties: ["start": ["type": "number"], "end": ["type": "number"],
+                                        "text": ["type": "string"]], required: ["start", "end", "text"])
     }
 }
 

@@ -68,7 +68,7 @@ enum CloudAudioUpload {
                               authorization: CloudAuthorizationHeader = .bearer,
                               apiKey: @Sendable () async throws -> String,
                               progress: @escaping @Sendable (TranscriptionProgress) -> Void,
-                              wait: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+                              wait: @Sendable (TimeInterval) async throws -> Void,
                               write: (URL, String) throws -> Void) async throws -> Data {
         let boundary = "Voxline-\(UUID().uuidString)"
         let body = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).multipart")

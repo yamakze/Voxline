@@ -26,24 +26,18 @@ public struct DeepgramTranscriptionProvider: TranscriptionProvider {
         self.session = session
         self.onProgress = onProgress
         self.wait = wait
-        self.evidenceDirectory = (evidenceDirectory ?? URL.cachesDirectory.appendingPathComponent(TranscriptionEvidenceCodec.directoryPath))
-            .appendingPathComponent(mediaID.uuidString)
+        self.evidenceDirectory = CloudTranscriptionEvidence.directory(in: evidenceDirectory, mediaID: mediaID)
     }
 
     public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext = .empty) async throws -> TranscriptionEvidence {
-        var evidence = TranscriptionEvidence(settings: settings, audio: audio)
-        do {
-            try Task.checkCancellation()
-            onProgress(.readingAudio)
-            let size = try audio.localURL.resourceValues(forKeys: [.fileSizeKey]).fileSize
-            guard let size, size > 0 else { throw CloudTranscriptionError.emptyAudio }
+        try await CloudTranscriptionEvidence.transcribe(audio: audio, settings: settings, directory: evidenceDirectory,
+                                                       progress: onProgress) { cloud, _ in
             let encoded = try encodeAudio(audio)
             guard !encoded.data.isEmpty else { throw CloudTranscriptionError.emptyAudio }
-            guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
             let request = try buildRequest(baseURL: cloud.baseURL, contentType: encoded.contentType)
-            let data = try await CloudAudioUpload.data(encoded.data).send(request, serviceID: cloud.serviceID,
+            return try await CloudAudioUpload.data(encoded.data).send(request, serviceID: cloud.serviceID,
                 session: session, authorization: .token, apiKey: apiKey, progress: onProgress, wait: wait)
-            CloudTranscriptionEvidence.recordResponse(data, to: evidenceDirectory)
+        } decode: { data, evidence in
             let parsed = try JSONDecoder().decode(DeepgramResponse.self, from: data)
             let channel = parsed.results.channels.first
             let alternative = channel?.alternatives.first
@@ -53,9 +47,6 @@ public struct DeepgramTranscriptionProvider: TranscriptionProvider {
             let segments = Self.buildSegments(utterances: parsed.results.utterances, alternative: alternative)
             let transcript = segments.isEmpty ? fullText : segments.map(\.text).joined(separator: " ")
             evidence.cloudResult = .init(text: transcript, segments: segments, timingSource: .service)
-            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
-        } catch {
-            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
     }
 
@@ -109,9 +100,9 @@ public struct DeepgramTranscriptionProvider: TranscriptionProvider {
     private static func alignWords(_ words: [DeepgramResponse.Word], to text: String) -> [CloudTranscriptionResult.Word]? {
         guard !words.isEmpty else { return nil }
         let mapped = words.map {
-            TranscriptionResponse.Word(word: $0.punctuated_word ?? $0.word, start: $0.start, end: $0.end, probability: $0.confidence)
+            CloudTranscriptionResult.Word(text: $0.punctuated_word ?? $0.word, start: $0.start, end: $0.end, probability: $0.confidence)
         }
-        return OpenAITranscriptionProvider.alignWords(mapped, to: text)
+        return CloudTranscriptionAlignment.alignWords(mapped, to: text)
     }
 }
 

@@ -136,7 +136,9 @@ struct CloudTranscriptionTests {
         defer { session.invalidateAndCancel() }
         ASRStubProtocol.response.withLock { $0 = (503, Data("private-upstream-value".utf8)) }
         ASRStubProtocol.count.withLock { $0 = 0 }
-        let provider = try OpenAITranscriptionProvider(settings: settings(), apiKey: { "" }, encodeAudio: rawEncoder(), session: session, evidenceDirectory: root)
+        let delays = Mutex<[TimeInterval]>([])
+        let provider = try OpenAITranscriptionProvider(settings: settings(), apiKey: { "" }, encodeAudio: rawEncoder(),
+            session: session, evidenceDirectory: root, wait: { delay in delays.withLock { $0.append(delay) } })
         do { _ = try await provider.transcribe(audio: audio); Issue.record("Expected failure") }
         catch let error as TranscriptionFailure {
             #expect(error.evidence.outcome == .failed)
@@ -148,6 +150,7 @@ struct CloudTranscriptionTests {
         ASRStubProtocol.response.withLock { $0.0 = 401 }
         await #expect(throws: TranscriptionFailure.self) { try await provider.transcribe(audio: audio) }
         #expect(ASRStubProtocol.count.withLock { $0 } == 5)
+        #expect(delays.withLock { $0.count } == 3)
         ASRStubProtocol.response.withLock { $0 = (200, Data(#"{"text":"Unaligned text","segments":[]}"#.utf8)) }
         do { _ = try await provider.transcribe(audio: audio); Issue.record("Missing timestamps accepted") }
         catch let error as TranscriptionFailure {
