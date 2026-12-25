@@ -7,6 +7,7 @@ SIMULATOR_UDID ?=
 help:
 	@echo 'make build/run       Build or launch the Mac app (CONFIGURATION=debug|release)'
 	@echo 'make test            Run core workflow tests'
+	@echo 'make quality         Evaluate local Whisper on FLEURS (optional MODEL=<installed model ID>)'
 	@echo 'make lint            Check Swift module boundaries'
 	@echo 'make ios/ios-run     Build or launch the iPhone 17 Simulator (SIMULATOR_UDID=...)'
 	@echo 'make ios-ui          Build and reset the iPhone 17 preview (SCENE=tasks, see docs/ios-ui.md)'
@@ -44,3 +45,8 @@ ipa:
 	Scripts/build-ios-ipa.sh release
 release:
 	Scripts/build-release.sh all
+
+.PHONY: quality
+VOXLINE_MODEL_DIRECTORY ?= $(HOME)/Library/Containers/dev.voxline.app/Data/Library/Application Support/Voxline/Models
+quality:
+	VOXLINE_QUALITY=1 VOXLINE_MODEL_DIRECTORY="$(VOXLINE_MODEL_DIRECTORY)" VOXLINE_QUALITY_MODEL="$(MODEL)" swift test --filter localSpeechQuality
