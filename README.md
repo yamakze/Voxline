@@ -34,7 +34,15 @@ Native SwiftUI · WhisperKit · Apple Translation · Hard & Soft Subtitle Export
   <br />
   <table>
     <tr>
-      <td><img src="docs/screenshots/screenshot-models.png" alt="On-Device Model Management" /></td>
+      <td width="50%"><img src="docs/screenshots/screenshot-appearance.png" alt="Appearance & Theme Settings" /></td>
+      <td width="50%"><img src="docs/screenshots/screenshot-models.png" alt="On-Device Model Management" /></td>
+    </tr>
+  </table>
+  <table>
+    <tr>
+      <td width="33%"><img src="docs/screenshots/screenshot-ios-proofreading.png" alt="iOS Bilingual Proofreading" /></td>
+      <td width="33%"><img src="docs/screenshots/screenshot-ios-resolvers.png" alt="iOS Media Resolvers" /></td>
+      <td width="33%"><img src="docs/screenshots/screenshot-ios-storage.png" alt="iOS Storage Management" /></td>
     </tr>
   </table>
 </details>
@@ -140,12 +148,9 @@ make clean            # Remove build caches and indexes, keeping dependencies an
 
 ## Documentation
 
-| Document | Purpose |
-| --- | --- |
-| [Data Handling & Privacy](docs/privacy.md) | Local processing, cloud endpoints, credential management, and sync boundaries |
-| [Changelog](CHANGELOG.md) | Release history and task format compatibility notes |
-| [Third-Party Licenses](Licenses/README.md) | Pinned dependency versions and third-party license notices |
+- [Data Handling & Privacy](docs/privacy.md)
+- [Changelog](CHANGELOG.md) 
 
 ## License
 
-Voxline is open source under the [MIT License](LICENSE). Third-party dependencies and model weights retain their respective licenses (see [Licenses/README.md](Licenses/README.md)).
+[MIT](LICENSE).

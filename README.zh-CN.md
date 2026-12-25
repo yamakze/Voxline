@@ -34,7 +34,15 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
   <br />
   <table>
     <tr>
-      <td><img src="docs/screenshots/screenshot-models.png" alt="端侧模型管理" /></td>
+      <td width="50%"><img src="docs/screenshots/screenshot-appearance.png" alt="外观与主题设置" /></td>
+      <td width="50%"><img src="docs/screenshots/screenshot-models.png" alt="端侧模型管理" /></td>
+    </tr>
+  </table>
+  <table>
+    <tr>
+      <td width="33%"><img src="docs/screenshots/screenshot-ios-proofreading.png" alt="iOS 双语字幕校对" /></td>
+      <td width="33%"><img src="docs/screenshots/screenshot-ios-resolvers.png" alt="iOS 媒体解析器" /></td>
+      <td width="33%"><img src="docs/screenshots/screenshot-ios-storage.png" alt="iOS 存储管理" /></td>
     </tr>
   </table>
 </details>
@@ -140,12 +148,9 @@ make clean            # 清理编译缓存和索引，保留依赖和 dist/ 成�
 
 ## 文档
 
-| 文档 | 职责说明 |
-| --- | --- |
-| [数据处理与隐私说明](docs/privacy.md) | 本地离线处理、云端协议、系统 Keychain 凭据管理与同步边界 |
-| [更新日志](CHANGELOG.md) | 版本变更记录与任务格式兼容性说明 |
-| [第三方开源许可](Licenses/README.md) | 锁定依赖版本与第三方组件许可证说明 |
+- [数据处理与隐私说明](docs/privacy.md)
+- [更新日志](CHANGELOG.md)
 
-## 开源许可
+## License
 
-Voxline 采用 [MIT 许可证](LICENSE) 开源。第三方开源组件与模型权重保留其各自的许可证（详见 [Licenses/README.md](Licenses/README.md)）。
+[MIT](LICENSE)
