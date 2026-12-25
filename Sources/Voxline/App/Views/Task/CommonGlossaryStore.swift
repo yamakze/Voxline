@@ -4,19 +4,8 @@ import VoxlineCore
 @MainActor
 struct CommonGlossaryStore {
     static let shared = CommonGlossaryStore(defaults: .standard)
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
     private let prefix = "voxline.translation.glossary."
-
-    init(defaults: UserDefaults) {
-        self.defaults = defaults
-        // Move existing language dictionaries once. A more recent edit always wins.
-        let oldPrefix = "translation.glossary."
-        for (key, value) in defaults.dictionaryRepresentation() where key.hasPrefix(oldPrefix) {
-            let newKey = prefix + key.dropFirst(oldPrefix.count)
-            if defaults.object(forKey: newKey) == nil { defaults.set(value, forKey: newKey) }
-            defaults.removeObject(forKey: key)
-        }
-    }
 
     func terms(for language: String) throws -> [TranslationGlossaryEntry] {
         guard let value = defaults.object(forKey: prefix + language) else { return [] }

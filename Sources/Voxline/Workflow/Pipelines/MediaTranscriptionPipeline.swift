@@ -80,28 +80,13 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
             guard #available(macOS 26, iOS 26, *) else { throw AppleSpeechError.unavailable }
             provider = try AppleSpeechProvider(settings: settings, progress: progress)
         case .openAICompatible:
-            let key: @Sendable () async throws -> String = {
-                try await CloudTranscriptionServiceStore.shared.apiKey(for: settings)
-            }
-            let flacEncoder: @Sendable (TranscriptionAudio) throws -> CloudEncodedAudio = {
-                CloudEncodedAudio(data: try TranscriptionAudioUpload.flac($0), filename: "audio.flac", contentType: "audio/flac")
-            }
-            guard let kind = settings.cloud?.protocolKind else { throw CloudTranscriptionError.invalidConfiguration }
-            switch kind {
-            case .audioTranscriptions:
-                provider = try OpenAITranscriptionProvider(settings: settings, apiKey: key, encodeAudio: flacEncoder,
-                    evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
-            case .deepgram:
-                provider = try DeepgramTranscriptionProvider(settings: settings, apiKey: key, encodeAudio: flacEncoder,
-                    evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
-            case .elevenLabs:
-                provider = try ElevenLabsTranscriptionProvider(settings: settings, apiKey: key, encodeAudio: flacEncoder,
-                    evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
-            case .geminiAudioChat, .qwenDashScope:
-                provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: key,
-                    padShortAudio: { try TranscriptionAudioUpload.pcm16($0, minimumDurationMilliseconds: 1_000) },
-                    evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
-            }
+            provider = try CloudTranscriptionProvider(
+                settings: settings,
+                apiKey: { try await CloudTranscriptionServiceStore.shared.apiKey(for: settings) },
+                encodeAudio: { CloudEncodedAudio(data: try TranscriptionAudioUpload.flac($0), filename: "audio.flac", contentType: "audio/flac") },
+                padShortAudio: { try TranscriptionAudioUpload.pcm16($0, minimumDurationMilliseconds: 1_000) },
+                evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress
+            )
         case .whisperKit:
             let local = try WhisperKitTranscriptionProvider(settings: settings, store: modelStore,
                 evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)

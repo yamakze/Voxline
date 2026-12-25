@@ -231,47 +231,51 @@ public struct MainWindowView: View {
 private struct WindowTabBarObserver: NSViewRepresentable {
     @Binding var isTabBarVisible: Bool
 
-    @MainActor
-    final class Coordinator {
-        private weak var observedWindow: NSWindow?
-        private var tabGroupObservation: NSKeyValueObservation?
-        private var accessoryObservation: NSKeyValueObservation?
-        private var windowsObservation: NSKeyValueObservation?
-        private var visibilityObservation: NSKeyValueObservation?
+    func makeNSView(context: Context) -> ObserverView { ObserverView() }
+
+    func updateNSView(_ view: ObserverView, context: Context) {
+        view.onChange = { visible in if isTabBarVisible != visible { isTabBarVisible = visible } }
+        view.attach(to: view.window)
+    }
+
+    final class ObserverView: NSView {
         var onChange: (Bool) -> Void = { _ in }
+        private weak var observedWindow: NSWindow?
+        private var observations: [NSKeyValueObservation] = []
+        private var groupObservations: [NSKeyValueObservation] = []
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            attach(to: window)
+        }
 
         func attach(to window: NSWindow?) {
             guard observedWindow !== window else { return }
             observedWindow = window
-            tabGroupObservation = nil
-            accessoryObservation = nil
-            windowsObservation = nil
-            visibilityObservation = nil
-            guard let window else {
-                Task { @MainActor [weak self] in self?.onChange(false) }
-                return
-            }
-            tabGroupObservation = window.observe(\.tabGroup, options: [.initial, .new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in self?.observeTabGroup() }
-            }
-            accessoryObservation = window.observe(\.titlebarAccessoryViewControllers, options: [.initial, .new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in self?.refresh() }
-            }
+            observations.removeAll()
+            groupObservations.removeAll()
+            guard let window else { Task { @MainActor [weak self] in self?.onChange(false) }; return }
+            observations = [
+                window.observe(\.tabGroup, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.observeTabGroup() }
+                },
+                window.observe(\.titlebarAccessoryViewControllers, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.refresh() }
+                }
+            ]
         }
 
         private func observeTabGroup() {
-            windowsObservation = nil
-            visibilityObservation = nil
-            guard let tabGroup = observedWindow?.tabGroup else {
-                onChange(false)
-                return
-            }
-            windowsObservation = tabGroup.observe(\.windows, options: [.initial, .new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in self?.refresh() }
-            }
-            visibilityObservation = tabGroup.observe(\.isTabBarVisible, options: [.initial, .new]) { [weak self] _, _ in
-                Task { @MainActor [weak self] in self?.refresh() }
-            }
+            groupObservations.removeAll()
+            guard let tabGroup = observedWindow?.tabGroup else { onChange(false); return }
+            groupObservations = [
+                tabGroup.observe(\.windows, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.refresh() }
+                },
+                tabGroup.observe(\.isTabBarVisible, options: [.initial, .new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in self?.refresh() }
+                }
+            ]
             refresh()
         }
 
@@ -280,35 +284,6 @@ private struct WindowTabBarObserver: NSViewRepresentable {
                 $0.tabGroup?.isTabBarVisible == true || ($0.tabGroup?.windows.count ?? 0) > 1
             } ?? false
             onChange(visible)
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeNSView(context: Context) -> ObserverView {
-        let view = ObserverView()
-        let coordinator = context.coordinator
-        coordinator.onChange = { visible in
-            if isTabBarVisible != visible { isTabBarVisible = visible }
-        }
-        view.onWindowChange = { window in coordinator.attach(to: window) }
-        return view
-    }
-
-    func updateNSView(_ view: ObserverView, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.onChange = { visible in
-            if isTabBarVisible != visible { isTabBarVisible = visible }
-        }
-        view.onWindowChange = { window in coordinator.attach(to: window) }
-        coordinator.attach(to: view.window)
-    }
-
-    final class ObserverView: NSView {
-        var onWindowChange: ((NSWindow?) -> Void)?
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            onWindowChange?(window)
         }
     }
 }

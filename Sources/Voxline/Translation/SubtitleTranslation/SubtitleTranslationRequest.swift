@@ -165,29 +165,21 @@ public enum SubtitleTranslationBatchPlanner {
         envelope.contextGaps = []
         let gapFieldBytes = try encoder.encode(envelope).count - envelopeBytes
         let inspector = mode == .polish ? SubtitleQualityInspector(glossary: brief?.glossary ?? [], targetLanguage: targetLanguage) : nil
-        var beforeBytesCache = [Int?](repeating: nil, count: cues.count)
-        var afterBytesCache = [Int?](repeating: nil, count: cues.count)
-
-        func beforeBytes(at position: Int) throws -> Int {
-            if let cached = beforeBytesCache[position] { return cached }
-            let bytes = try encoder.encode(TranslationContextCue(cue: cues[position], includeTranslation: true)).count
-            beforeBytesCache[position] = bytes
-            return bytes
-        }
-        func afterBytes(at position: Int) throws -> Int {
-            if let cached = afterBytesCache[position] { return cached }
-            let bytes = try encoder.encode(TranslationContextCue(cue: cues[position], includeTranslation: false)).count
-            afterBytesCache[position] = bytes
-            return bytes
-        }
-        func contextBeforeSize(_ range: Range<Int>) throws -> Int {
+        var contextCache: [Bool: [Int?]] = [
+            true: [Int?](repeating: nil, count: cues.count),
+            false: [Int?](repeating: nil, count: cues.count)
+        ]
+        func contextSize(_ range: Range<Int>, includeTranslation: Bool) throws -> Int {
             var bytes = max(0, range.count - 1)
-            for position in range { bytes += try beforeBytes(at: position) }
-            return bytes
-        }
-        func contextAfterSize(_ range: Range<Int>) throws -> Int {
-            var bytes = max(0, range.count - 1)
-            for position in range { bytes += try afterBytes(at: position) }
+            for position in range {
+                if let cached = contextCache[includeTranslation]![position] {
+                    bytes += cached
+                } else {
+                    let encoded = try encoder.encode(TranslationContextCue(cue: cues[position], includeTranslation: includeTranslation)).count
+                    contextCache[includeTranslation]![position] = encoded
+                    bytes += encoded
+                }
+            }
             return bytes
         }
 
@@ -201,8 +193,8 @@ public enum SubtitleTranslationBatchPlanner {
             if current.isEmpty { first = position }
             let target = TranslationTargetCue(cue: cue, mode: mode, issues: inspector?.inspect(cue, previous: position > 0 ? cues[position - 1] : nil) ?? [])
             let cueBytes = try encoder.encode(target).count
-            let before = try contextBeforeSize(max(0, first - 2)..<first)
-            let after = try contextAfterSize((position + 1)..<min(cues.count, position + 3))
+            let before = try contextSize(max(0, first - 2)..<first, includeTranslation: true)
+            let after = try contextSize((position + 1)..<min(cues.count, position + 3), includeTranslation: false)
             var gapBytes = 0
             if !current.isEmpty && position > previous + 1 {
                 let gap = SubtitleTranslationRequest.ContextGap(cues: cues, left: previous, right: position)
@@ -216,7 +208,7 @@ public enum SubtitleTranslationBatchPlanner {
                 subtitleBytes = 0
                 gapBytes = 0
                 hasGap = false
-                if try envelopeBytes + contextBeforeSize(max(0, position - 2)..<position) + cueBytes + after > maximumPayloadBytes {
+                if try envelopeBytes + contextSize(max(0, position - 2)..<position, includeTranslation: true) + cueBytes + after > maximumPayloadBytes {
                     // Only oversized singletons need the same context shedding as dispatched requests.
                     let single = try SubtitleTranslationRequest(inputs: [.init(cue)], cues: cues, brief: brief,
                                                                mode: mode, targetLanguage: targetLanguage, inspector: inspector, cuePosition: { _ in position })

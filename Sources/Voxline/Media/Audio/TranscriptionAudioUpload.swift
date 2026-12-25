@@ -4,14 +4,26 @@ import Foundation
 import VoxlineCore
 
 public enum TranscriptionAudioUpload {
+    static func openBoundedPCM(_ audio: TranscriptionAudio, commonFormat: AVAudioCommonFormat? = nil,
+                               interleaved: Bool = false, invalidError: any Error = TranscriptionInputError.invalidAudio) throws -> AVAudioFile {
+        let file = if let commonFormat {
+            try AVAudioFile(forReading: audio.localURL, commonFormat: commonFormat, interleaved: interleaved)
+        } else {
+            try AVAudioFile(forReading: audio.localURL)
+        }
+        guard file.processingFormat.sampleRate == 16_000, file.processingFormat.channelCount == 1,
+              file.length > 0, file.length <= 120 * 16_000,
+              (file.length + 15) / 16 == audio.durationMilliseconds else {
+            throw invalidError
+        }
+        return file
+    }
+
     /// Converts 16 kHz mono PCM into PCM16 WAV bytes; optionally pads short clips with trailing silence.
     public static func pcm16(_ audio: TranscriptionAudio, minimumDurationMilliseconds: Int64 = 0) throws -> Data {
         try Task.checkCancellation()
-        let file = try AVAudioFile(forReading: audio.localURL, commonFormat: .pcmFormatInt16, interleaved: true)
-        guard file.processingFormat.sampleRate == 16_000, file.processingFormat.channelCount == 1,
-              file.length > 0, file.length <= 120 * 16_000,
-              (file.length + 15) / 16 == audio.durationMilliseconds,
-              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
+        let file = try openBoundedPCM(audio, commonFormat: .pcmFormatInt16, interleaved: true)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else {
             throw TranscriptionInputError.invalidAudio
         }
         try file.read(into: buffer)
@@ -47,11 +59,8 @@ public enum TranscriptionAudioUpload {
     /// Encodes 16 kHz mono PCM as sample-exact lossless FLAC to reduce cloud upload bandwidth without priming delay.
     public static func flac(_ audio: TranscriptionAudio) throws -> Data {
         try Task.checkCancellation()
-        let source = try AVAudioFile(forReading: audio.localURL)
-        guard source.processingFormat.sampleRate == 16_000, source.processingFormat.channelCount == 1,
-              source.length > 0, source.length <= 120 * 16_000,
-              (source.length + 15) / 16 == audio.durationMilliseconds,
-              let buffer = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 16_000) else {
+        let source = try openBoundedPCM(audio)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 16_000) else {
             throw TranscriptionInputError.invalidAudio
         }
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).flac")

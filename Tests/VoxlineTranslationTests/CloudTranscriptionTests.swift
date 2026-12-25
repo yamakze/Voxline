@@ -74,7 +74,7 @@ struct CloudTranscriptionTests {
         ASRStubProtocol.response.withLock { $0 = (200, Data(#"{"text":"Hello.","segments":[{"start":0.25,"end":1.5,"text":"Hello.","avg_logprob":-0.1}]}"#.utf8)) }
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try OpenAITranscriptionProvider(settings: settings, apiKey: { "test-only-key" }, encodeAudio: rawEncoder(), session: session, evidenceDirectory: root)
+        let provider = try CloudTranscriptionProvider(settings: settings, apiKey: { "test-only-key" }, encodeAudio: rawEncoder(), session: session, evidenceDirectory: root)
         let evidence = try await provider.transcribe(audio: audio)
         #expect(evidence.outcome == .completed)
         #expect(evidence.segments.first?.startSeconds == 120.25)
@@ -112,13 +112,8 @@ struct CloudTranscriptionTests {
             ? #"{"text":"Hello.","segments":[{"start":0.25,"end":1.5,"text":"Hello."}]}"#
             : #"{"output":{"choices":[{"finish_reason":"stop","message":{"content":[{"text":"Hello."}]}}]}}"#
         ASRStubProtocol.response.withLock { $0 = (200, Data(response.utf8)) }
-        let provider: any TranscriptionProvider
-        if protocolKind == .audioTranscriptions {
-            provider = try OpenAITranscriptionProvider(settings: config, apiKey: { "" }, encodeAudio: rawEncoder(), session: session, evidenceDirectory: audioURL)
-        } else {
-            provider = try AudioChatTranscriptionProvider(settings: config, apiKey: { "" }, padShortAudio: { _ in Data() },
-                session: session, evidenceDirectory: audioURL)
-        }
+        let provider = try CloudTranscriptionProvider(settings: config, apiKey: { "" }, encodeAudio: rawEncoder(),
+            padShortAudio: { _ in Data() }, session: session, evidenceDirectory: audioURL)
         let evidence = try await provider.transcribe(audio: audio, context: .empty)
         #expect(evidence.outcome == .completed)
         let result = try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: 2000)
@@ -137,7 +132,7 @@ struct CloudTranscriptionTests {
         ASRStubProtocol.response.withLock { $0 = (503, Data("private-upstream-value".utf8)) }
         ASRStubProtocol.count.withLock { $0 = 0 }
         let delays = Mutex<[TimeInterval]>([])
-        let provider = try OpenAITranscriptionProvider(settings: settings(), apiKey: { "" }, encodeAudio: rawEncoder(),
+        let provider = try CloudTranscriptionProvider(settings: settings(), apiKey: { "" }, encodeAudio: rawEncoder(),
             session: session, evidenceDirectory: root, wait: { delay in delays.withLock { $0.append(delay) } })
         do { _ = try await provider.transcribe(audio: audio); Issue.record("Expected failure") }
         catch let error as TranscriptionFailure {
@@ -175,7 +170,7 @@ struct CloudTranscriptionTests {
         defer { session.invalidateAndCancel() }
         ASRStubProtocol.response.withLock { $0 = (429, Data()) }
         ASRStubProtocol.count.withLock { $0 = 0 }
-        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { try await store.apiKey(for: settings) },
+        let provider = try CloudTranscriptionProvider(settings: settings, apiKey: { try await store.apiKey(for: settings) },
             padShortAudio: padShortAudio(), session: session, evidenceDirectory: root, wait: { _ in
                 var edited = service
                 edited.baseURL = URL(string: "https://changed.example/v1")!
@@ -212,7 +207,7 @@ struct CloudTranscriptionTests {
         let encoder: @Sendable (TranscriptionAudio) throws -> CloudEncodedAudio = {
             CloudEncodedAudio(data: try TranscriptionAudioUpload.pcm16($0), filename: "audio.wav", contentType: "audio/wav")
         }
-        let provider = try OpenAITranscriptionProvider(settings: settings(), apiKey: { "" },
+        let provider = try CloudTranscriptionProvider(settings: settings(), apiKey: { "" },
             encodeAudio: encoder, evidenceDirectory: root)
         let body = root.appendingPathComponent("body.multipart")
         try provider.writeMultipart(encoded: encoder(audio), to: body, boundary: "vox")
@@ -238,7 +233,7 @@ struct CloudTranscriptionTests {
         let audio = try TranscriptionAudio(localURL: input, sourceStartMilliseconds: 0, durationMilliseconds: 1000)
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try OpenAITranscriptionProvider(settings: settings(modelID: modelID), apiKey: { "test-only-key" }, encodeAudio: rawEncoder(), session: session, evidenceDirectory: root)
+        let provider = try CloudTranscriptionProvider(settings: settings(modelID: modelID), apiKey: { "test-only-key" }, encodeAudio: rawEncoder(), session: session, evidenceDirectory: root)
         try provider.writeMultipart(encoded: rawEncoder()(audio), to: body, boundary: "test-boundary")
         let payload = try Data(contentsOf: body)
         let text = String(decoding: payload, as: UTF8.self)
@@ -288,8 +283,8 @@ struct CloudTranscriptionTests {
             modelID: "gemini-test", protocolKind: .geminiAudioChat).settings(languageCode: "en")
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { "test-key" }, padShortAudio: padShortAudio(), session: session, evidenceDirectory: root)
-        let request = try #require(JSONSerialization.jsonObject(with: provider.requestBody(audioData: Data("RIFF".utf8), duration: 2)) as? [String: Any])
+        let provider = try CloudTranscriptionProvider(settings: settings, apiKey: { "test-key" }, padShortAudio: padShortAudio(), session: session, evidenceDirectory: root)
+        let request = try #require(JSONSerialization.jsonObject(with: provider.audioChatRequestBody(audioData: Data("RIFF".utf8), duration: 2)) as? [String: Any])
         let messages = try #require(request["messages"] as? [[String: Any]])
         let parts = try #require(messages.first?["content"] as? [[String: Any]])
         let input = try #require(parts.last?["input_audio"] as? [String: String])
@@ -362,9 +357,9 @@ struct CloudTranscriptionTests {
         let session = session()
         defer { session.invalidateAndCancel() }
         let delays = Mutex<[TimeInterval]>([])
-        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { "" }, padShortAudio: padShortAudio(), session: session,
+        let provider = try CloudTranscriptionProvider(settings: settings, apiKey: { "" }, padShortAudio: padShortAudio(), session: session,
             evidenceDirectory: root, wait: { delay in delays.withLock { $0.append(delay) } })
-        let request = try #require(JSONSerialization.jsonObject(with: provider.requestBody(audioData: Data("RIFF".utf8), duration: 2)) as? [String: Any])
+        let request = try #require(JSONSerialization.jsonObject(with: provider.audioChatRequestBody(audioData: Data("RIFF".utf8), duration: 2)) as? [String: Any])
         let input = try #require(request["input"] as? [String: Any])
         let messages = try #require(input["messages"] as? [[String: Any]])
         #expect(messages.count == 2)
@@ -421,7 +416,7 @@ struct CloudTranscriptionTests {
             modelID: "qwen3-asr-flash", protocolKind: .qwenDashScope).settings()
         let session = session()
         defer { session.invalidateAndCancel() }
-        let provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: { "" }, padShortAudio: padShortAudio(), session: session, evidenceDirectory: root)
+        let provider = try CloudTranscriptionProvider(settings: settings, apiKey: { "" }, padShortAudio: padShortAudio(), session: session, evidenceDirectory: root)
         let padded = try TranscriptionAudioUpload.pcm16(audio, minimumDurationMilliseconds: 1_000)
         let paddedURL = root.appendingPathComponent("padded.wav")
         try padded.write(to: paddedURL)
@@ -459,7 +454,7 @@ struct CloudTranscriptionTests {
         let pending = checkpoint.chunks.filter { !$0.isCompleted }
         #expect(pending.count == fixture.audioPaths.count)
         let root = URL(fileURLWithPath: fixturePath).deletingLastPathComponent().appendingPathComponent("qwen-retry-evidence")
-        let provider = try AudioChatTranscriptionProvider(settings: task.parameters.transcription, apiKey: { key }, padShortAudio: padShortAudio(), evidenceDirectory: root)
+        let provider = try CloudTranscriptionProvider(settings: task.parameters.transcription, apiKey: { key }, padShortAudio: padShortAudio(), evidenceDirectory: root)
         for (chunk, path) in zip(pending, fixture.audioPaths) {
             let audio = try TranscriptionAudio(localURL: URL(fileURLWithPath: path),
                 sourceStartMilliseconds: chunk.range.sourceStartMilliseconds, durationMilliseconds: chunk.range.durationMilliseconds)
@@ -546,7 +541,7 @@ struct CloudTranscriptionTests {
         // 1) verbose_json with top-level words[] stripped of punctuation re-attaches punctuation losslessly.
         let verboseSettings = try CloudTranscriptionServiceConfig(name: "OpenAI", baseURL: URL(string: "https://asr.example/v1")!,
             modelID: "whisper-1", protocolKind: .audioTranscriptions).settings(languageCode: "en", prompt: "Voxline, Swift")
-        let verboseProvider = try OpenAITranscriptionProvider(settings: verboseSettings, apiKey: { "k" },
+        let verboseProvider = try CloudTranscriptionProvider(settings: verboseSettings, apiKey: { "k" },
             encodeAudio: rawEncoder(), session: session, evidenceDirectory: root)
         let multipartURL = root.appendingPathComponent("prompt.multipart")
         try verboseProvider.writeMultipart(encoded: rawEncoder()(audio), to: multipartURL, boundary: "b")
@@ -580,7 +575,7 @@ struct CloudTranscriptionTests {
         let flacStub: @Sendable (TranscriptionAudio) throws -> CloudEncodedAudio = {
             CloudEncodedAudio(data: try Data(contentsOf: $0.localURL), filename: "audio.flac", contentType: "audio/flac")
         }
-        let provider = try DeepgramTranscriptionProvider(settings: settings, apiKey: { "dg-secret" },
+        let provider = try CloudTranscriptionProvider(settings: settings, apiKey: { "dg-secret" },
             encodeAudio: flacStub, session: session, evidenceDirectory: root, wait: { _ in })
 
         let utteranceResponse = """
@@ -641,7 +636,7 @@ struct CloudTranscriptionTests {
         let flacStub: @Sendable (TranscriptionAudio) throws -> CloudEncodedAudio = {
             CloudEncodedAudio(data: try Data(contentsOf: $0.localURL), filename: "audio.flac", contentType: "audio/flac")
         }
-        let provider = try ElevenLabsTranscriptionProvider(settings: settings, apiKey: { "xi-secret" },
+        let provider = try CloudTranscriptionProvider(settings: settings, apiKey: { "xi-secret" },
             encodeAudio: flacStub, session: session, evidenceDirectory: root, wait: { _ in })
 
         let bodyURL = root.appendingPathComponent("xi.multipart")
@@ -679,9 +674,9 @@ struct CloudTranscriptionTests {
     @Test func geminiIncludesVocabularyHint() throws {
         let geminiSettings = try CloudTranscriptionServiceConfig(name: "Gemini", baseURL: URL(string: "https://asr.example/v1")!,
             modelID: "gemini-2.5-flash", protocolKind: .geminiAudioChat).settings(languageCode: "en", prompt: "Voxline")
-        let geminiProvider = try AudioChatTranscriptionProvider(settings: geminiSettings, apiKey: { "k" },
+        let geminiProvider = try CloudTranscriptionProvider(settings: geminiSettings, apiKey: { "k" },
             padShortAudio: padShortAudio(), session: .shared)
-        let body = try #require(JSONSerialization.jsonObject(with: geminiProvider.requestBody(
+        let body = try #require(JSONSerialization.jsonObject(with: geminiProvider.audioChatRequestBody(
             audioData: Data("RIFF".utf8), duration: 4)) as? [String: Any])
         let messages = try #require(body["messages"] as? [[String: Any]])
         let contentParts = try #require(messages.first?["content"] as? [[String: Any]])

@@ -10,11 +10,8 @@ public enum SpeechAudioChunker {
         guard maxChunkMilliseconds >= 1_000, maxChunkMilliseconds <= 120_000 else {
             throw AudioExtractionError.invalidPCM
         }
-        let source = try AVAudioFile(forReading: audio.localURL)
-        guard source.processingFormat.sampleRate == 16_000, source.processingFormat.channelCount == 1,
-              source.length > 0, source.length <= 120 * 16_000,
-              (source.length + 15) / 16 == audio.durationMilliseconds,
-              let buffer = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: AVAudioFrameCount(source.length)) else {
+        let source = try TranscriptionAudioUpload.openBoundedPCM(audio, invalidError: AudioExtractionError.invalidPCM)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: AVAudioFrameCount(source.length)) else {
             throw AudioExtractionError.invalidPCM
         }
         try source.read(into: buffer)
