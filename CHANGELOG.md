@@ -9,12 +9,13 @@
 ### New
 
 - Transcribe with Deepgram or ElevenLabs and see speaker labels in proofreading when the service supplies them.
+- Download Whisper Large v3 Full or Distil Whisper Large v3 in Model Management for higher accuracy or faster English on-device transcription.
 - Save a glossary for each target language. With an API translation service, you can also generate a context brief for each media file and edit its terminology.
 - Filter subtitles that need review, inspect issues such as missing numbers and repeated lines, then retranslate or polish selected translations on Mac, iPhone or iPad.
 
 ### Improved
 
-- Speech chunks favor pauses, and local Whisper keeps the detected language when a task resumes.
+- Speech chunks favor pauses, cloud uploads use lossless FLAC for OpenAI, Deepgram and ElevenLabs, and local Whisper keeps the detected language when a task resumes.
 - Translation requests include neighboring dialogue around separated selections. Interrupted revisions can resume without discarding completed batches.
 - Existing Qwen service settings move to the native DashScope transcription API and retain their saved credentials.
 
@@ -27,12 +28,13 @@
 ### 新增
 
 - 云端转写新增 Deepgram 和 ElevenLabs。服务返回说话人信息时，校对页会显示说话人标签。
+- 模型管理新增 Whisper Large v3 Full 和 Distil Whisper Large v3，可按需选择更高精度或更快的英文端侧识别模型。
 - 可按目标语言保存常用术语。使用 API 翻译服务时，还可为每项媒体生成上下文摘要并编辑术语。
 - 在 Mac、iPhone 和 iPad 上筛选「待检查」字幕，查看数字遗漏、译文重复等问题，选中后可重新翻译或润色。
 
 ### 改进
 
-- 语音分段优先选择停顿处，本地 Whisper 恢复任务时沿用已识别的语言。
+- 语音分段优先选择停顿处，OpenAI、Deepgram 和 ElevenLabs 改用无损 FLAC 上传，本地 Whisper 恢复任务时沿用已识别的语言。
 - 选中多处不连续字幕时，翻译请求会带上各处相邻的对白。重新翻译或润色中断后，可保留已完成的批次并继续处理。
 - 已配置的通义千问服务自动迁移至百炼原生转写接口，保留已保存的密钥。
 

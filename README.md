@@ -29,34 +29,44 @@ Native SwiftUI · WhisperKit · Apple Translation · Hard & Soft Subtitle Export
   </tr>
 </table>
 
+<details>
+  <summary><b>more</b></summary>
+  <br />
+  <table>
+    <tr>
+      <td><img src="docs/screenshots/screenshot-models.png" alt="On-Device Model Management" /></td>
+    </tr>
+  </table>
+</details>
+
 </div>
 
 ## Overview
 
 **Voxline** is a subtitle tool built natively with SwiftUI, focused on **Apple native texture and system-level capabilities**.
 
-It supports a complete end-to-end on-device processing workflow: local media import, on-device WhisperKit Core ML speech recognition, Apple native offline translation, synchronized bilingual proofreading, and native subtitle/video packaging and export.
+It supports an end-to-end on-device workflow—local media and link import, WhisperKit Core ML and Apple Speech recognition, Apple Translation, bilingual proofreading, and native subtitle/video export—with optional cloud ASR, API translation, and iCloud folder sync.
 
 ## Features
 
-- 📂 **Batch Media Pipeline** — Multi-file local media queue (MP4, MOV, M4V, M4A, MP3, WAV); automatically inspects container formats, durations, file sizes, and audio tracks.
-- 🎙️ **On-Device WhisperKit Transcription** — Native integration of WhisperKit with Core ML hardware acceleration, supporting Tiny, Base, Small, Large v3, and Turbo models.
+- 📂 **Batch Media & Link Import** — Multi-file local media queue (MP4, MOV, M4V, M4A, MP3, WAV), iOS Photos video import, and URL import for direct links, HLS, Podcast RSS / Apple Podcasts / Xiaoyuzhou, Bilibili (parts and captions), self-hosted Cobalt / yt-dlp bridges, or custom JavaScript resolvers; automatically inspects formats, durations, file sizes, and audio tracks.
+- 🎙️ **On-Device WhisperKit Transcription** — Native WhisperKit integration with Core ML hardware acceleration, supporting Tiny, Base, Small, Turbo, Large v3, Large v3 Full, and Distil Large v3 models, with pause-guided speech chunking and preserved language detection on resume.
 - 🎧 **On-Device Apple Speech Transcription** — Built-in speech recognition with on-demand language packs (macOS 26+ and iOS 26+, on supported devices).
-- ☁️ **Cloud Audio Transcription** — Cloud transcription fallback supporting OpenAI Audio Transcriptions, Google Gemini, and Alibaba Cloud DashScope / Qwen audio protocols.
+- ☁️ **Cloud Audio Transcription** — Cloud transcription supporting OpenAI Audio Transcriptions, Deepgram Nova, ElevenLabs Scribe, Google Gemini, and Alibaba Cloud DashScope native transcription protocols, with lossless FLAC uploads and speaker labels in proofreading when returned by the service.
 - 📄 **Existing Subtitle Import** — Import SRT and VTT source subtitles and translations; MP4, MOV and M4V text subtitle tracks are imported automatically. Preview time-based translation matching and assign unmatched entries later.
-- 🌐 **Dual Translation Engines** —
+- 🌐 **Dual Translation Engines & Quality Review** —
   - **Apple Translation**: Native offline translation powered by installed language models, zero configuration, and no API key required;
-  - **OpenAI-Compatible LLM Translation**: Batch LLM translation with customizable batch sizes, model IDs, and system prompts.
-- 🎧 **Bilingual Proofreading Player** — AVPlayer-backed player with Source, Translation, and Bilingual views, overlapping subtitles, millisecond-accurate subtitle timeline alignment, and waveform visualization for audio files.
+  - **OpenAI-Compatible API Translation**: Batch LLM translation with customizable batch sizes, model IDs, system prompts, per-language common glossaries, per-media context briefs and terminology editing, local quality issue filtering (reading speed, glossary terms, numbers, repeated lines, untranslated text, malformed tags), and selective retranslation or reflection polish.
+- ▶️ **Bilingual Proofreading Player** — Native AVKit playback controls on macOS and iOS with Source, Translation, and Bilingual views, overlapping subtitles, millisecond-accurate timeline jump, cue looping, undo, and Mac keyboard shortcuts.
 - ✂️ **Timeline & Structure Editing** — Complete subtitle timeline operations: insert cues, fine-tune timing, natural sentence split, merge adjacent subtitles, and global timecode offsets.
 - 🎞️ **Subtitle Export & Video Packaging** —
   - **SRT Export**: Export source, translated, or bilingual SRT subtitle files;
   - **Soft Subtitle Embedding**: Lossless MP4 muxing with selectable subtitle tracks;
-  - **Hard Subtitle Burn-in**: Native GPU rendering via Core Image and AVAssetExportSession with customizable typography, sizing, and padding.
-- 🛡️ **Atomic Checkpoints & Recovery** — Transcription segments and translation batches persist atomically, ensuring crashes, app quits, or cancellations never destroy finished work.
-- 📲 **Multi-Device Continuity & Storage** — Export and import portable `.voxline` documents between macOS and iOS; sync tasks and subtitle progress via user-selected iCloud Drive folders.
+  - **Hard Subtitle Burn-in**: Native GPU rendering via Core Image and AVAssetExportSession for SDR video with frame preview and configurable subtitle track, H.264/HEVC codec, output quality, and font size.
+- 🛡️ **Atomic Checkpoints & Recovery** — Transcription segments, translation batches, and interrupted revisions persist atomically, ensuring crashes, app quits, or cancellations never destroy finished work.
+- 📲 **Multi-Device Continuity & Storage** — Export and import portable `.voxline` documents between macOS and iOS, sync tasks and subtitle progress via user-selected iCloud Drive folders, and inspect or clean managed media, caches, models, and unused files in Storage settings.
 - 🔄 **App Updates** — Sparkle checks and installs signature-verified Mac updates, waiting for active processing to stop before restarting. iOS provides version checks and IPA downloads for manual installation.
-- 🎨 **Apple Native Texture & Interaction** — Fluid Liquid Glass materials, dark mode, VoiceOver accessibility labels, and HIG-compliant keyboard navigation.
+- 🎨 **Appearance & Apple Native Interaction** — Customize accent color, subtitle typography, bilingual translation colors, player subtitle backdrop, and macOS window tint or local wallpaper, alongside dark mode, VoiceOver accessibility labels, and HIG-compliant keyboard navigation.
 
 ## Installation
 
@@ -82,11 +92,13 @@ Manual Download
 
 Download from [Releases](https://github.com/yamakze/Voxline/releases/latest) and drag `Voxline.app` into **Applications**.
 
-> [!NOTE] first launch with a warning such as *"Voxline cannot be opened because Apple cannot check it for malicious software"* or mark it as damaged.
+> [!NOTE]
+> On first launch, macOS may show a warning such as *"Voxline cannot be opened because Apple cannot check it for malicious software"* or report the app as damaged.
+>
 > You can launch the app using any of the following methods:
 > 1. **Control-Click**: In Finder, open `/Applications`, hold `Control` and click `Voxline.app`, select **Open**, and confirm in the alert dialog.
 > 2. **System Settings**: Go to **System Settings** → **Privacy & Security**, scroll down to the **Security** section, and click **Open Anyway** next to the blocked Voxline notice.
-> 3. **Terminal**: Remove the quarantine attribute by running: ` xattr -cr /Applications/Voxline.app`
+> 3. **Terminal**: Remove the quarantine attribute by running: `xattr -cr /Applications/Voxline.app`
 
 ### iOS / iPadOS
 
@@ -109,12 +121,16 @@ Requires macOS 15+ and Xcode 26.2+ (Swift 6.2).
 # macOS
 make build            # Build the Mac app bundle (dist/macos/Voxline.app)
 make run              # Rebuild and launch the Mac app
-make test             # Run core test suites
+make lint             # Check Swift module boundaries
+make test             # Run boundary checks, distribution tests, and core Swift test suites
+make quality          # Evaluate local Whisper on FLEURS (MODEL=<installed model ID>)
 
-# iOS
+# iOS & Release
 make ios              # Build for iOS Simulator
 make ios-run          # Launch inside iOS Simulator
+make ios-test         # Run iOS unit and UI tests
 make ipa              # Build unsigned Release IPA (dist/ios/Voxline-unsigned.ipa)
+make release          # Build versioned Universal Mac ZIP, iOS IPA, and checksums
 make clean            # Remove build caches and indexes, keeping dependencies and dist/
 ```
 
@@ -127,6 +143,8 @@ make clean            # Remove build caches and indexes, keeping dependencies an
 | Document | Purpose |
 | --- | --- |
 | [Data Handling & Privacy](docs/privacy.md) | Local processing, cloud endpoints, credential management, and sync boundaries |
+| [Changelog](CHANGELOG.md) | Release history and task format compatibility notes |
+| [Third-Party Licenses](Licenses/README.md) | Pinned dependency versions and third-party license notices |
 
 ## License
 

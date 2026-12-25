@@ -29,38 +29,48 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
   </tr>
 </table>
 
+<details>
+  <summary><b>更多</b></summary>
+  <br />
+  <table>
+    <tr>
+      <td><img src="docs/screenshots/screenshot-models.png" alt="端侧模型管理" /></td>
+    </tr>
+  </table>
+</details>
+
 </div>
 
 ## 产品简介
 
 **Voxline** 是一款追求 **Apple 原生质感与系统级能力**的音视频字幕工具，采用 SwiftUI 原生构建。
 
-项目支持全流程端侧处理：本地媒体导入、WhisperKit 端侧 Core ML 语音识别、Apple 本机翻译、双语校对与视频字幕封装导出。
+项目支持全流程端侧处理：本地媒体与链接导入、WhisperKit 端侧 Core ML 与 Apple 语音识别、Apple 翻译、双语校对与视频字幕封装导出，并支持按需配置云端转写、API 翻译与 iCloud 文件夹同步。
 
 ## 功能特性
 
-- 📂 **批量媒体流水线** — 多选导入本地音视频文件（MP4、MOV、M4V、M4A、MP3、WAV），自动解析封装格式、时长、体积及多音轨信息。
-- 🎙️ **WhisperKit 本地转写** — 原生集成 WhisperKit 引擎与 Core ML 硬件加速，支持 Tiny、Base、Small、Large v3 与 Turbo 全系列模型
-- 🎧 **Apple 本地转写** — 使用系统自带的语音识别，按需下载语言包（macOS 26+、iOS 26+，需设备支持）。
-- ☁️ **云端音频转写** — 提供云端转写补充，支持 OpenAI Audio Transcriptions、Google Gemini 与阿里云百炼 Qwen 音频协议。
+- 📂 **批量媒体与链接导入** — 多选导入本地音视频文件（MP4、MOV、M4V、M4A、MP3、WAV）、iOS 相册视频导入，以及直链、HLS、播客 RSS / Apple Podcasts / 小宇宙、Bilibili（含分 P 与字幕）、自建 Cobalt / yt-dlp 远程解析服务和自定义 JavaScript 解析器导入，自动解析封装格式、时长、体积及多音轨信息。
+- 🎙️ **WhisperKit 本地转写** — 原生集成 WhisperKit 引擎与 Core ML 硬件加速，支持 Tiny、Base、Small、Turbo、Large v3、Large v3 Full 与 Distil Large v3 模型，优先按停顿分段并在恢复任务时沿用已识别语言。
+- 🎧 **Apple 本地转写** — 使用系统自带语音识别，按需下载语言包（macOS 26+、iOS 26+，需设备支持）。
+- ☁️ **云端音频转写** — 支持 OpenAI Audio Transcriptions、Deepgram Nova、ElevenLabs Scribe、Google Gemini 与阿里云百炼原生转写协议，支持无损 FLAC 上传，服务返回说话人信息时在校对页显示说话人标签。
 - 📄 **已有字幕导入** — 导入 SRT、VTT 原文与译文；添加 MP4、MOV、M4V 视频时自动读取文本字幕轨。译文支持按时间匹配与预览，未匹配内容可保留并稍后分配。
-- 🌐 **双引擎翻译** —
-  - **Apple 本机翻译**：系统原生离线翻译，已下载语言包即可完全离线运行，免配置 API Key；
-  - **OpenAI 兼容 LLM 翻译**：LLM 批量翻译，支持自定义单批字幕数量、模型 ID 与系统提示词。
-- 🎧 **双语校对播放器** — 基于原生 AVPlayer 构建，支持原文、译文与双语对照三种视图、重叠字幕与毫秒级字幕定位跳转，支持纯音频声波视图播放。
+- 🌐 **双引擎翻译与质量校对** —
+  - **Apple 翻译**：系统原生离线翻译，已下载语言包即可完全离线运行，免配置 API Key；
+  - **OpenAI 兼容 API 翻译**：LLM 批量翻译，支持自定义单批字幕数量、模型 ID、系统提示词、按目标语言保存常用术语、按媒体生成与编辑上下文简报和术语表、本地质量检查与「待检查」筛选，以及按句或批量重译与反思润色。
+- ▶️ **双语校对播放器** — 双端采用系统原生 AVKit 播放控件，支持原文、译文与双语对照三种视图、重叠字幕、毫秒级字幕定位跳转、逐句循环、编辑撤销与 Mac 键盘快捷键操作。
 - ✂️ **时间轴与结构编辑** — 完备的字幕轴时间线操作：单句插入、逐句起止时间微调、自然断句拆分、相邻字幕一键合并、时间轴全局平移。
 - 🎞️ **字幕导出与视频封装** —
   - **SRT 导出**：导出原文、译文或双语 SRT 外挂字幕文件；
   - **内封软字幕**：无损封装含独立字幕轨的 MP4 视频；
-  - **硬字幕压制**：基于 Core Image 与 AVAssetExportSession 原生 GPU 烧录，支持自定义字体、尺寸与排版边距。
-- 🛡️ **原子检查点与断点续做** — 转写分段与翻译批次持久化落地;保证应用退出、崩溃或手动取消不损坏成果
-- 📲 **跨设备协同与存储** — 支持通过 `.voxline` 文档在 macOS 与 iOS 之间导入导出；支持用户 iCloud Drive 共享文件夹同步任务与字幕进度；
+  - **硬字幕压制**：基于 Core Image 与 AVAssetExportSession 原生 GPU 烧录 SDR 视频，提供画面预览，支持选择字幕类型、H.264/HEVC 编码、输出质量与字号。
+- 🛡️ **原子检查点与断点续做** — 转写分段、翻译批次与中断的重译/润色任务持久化落地，保证应用退出、崩溃或手动取消不损坏已完成成果。
+- 📲 **跨设备协同与本机存储** — 支持通过 `.voxline` 文档在 macOS 与 iOS 之间导入导出，通过用户授权的 iCloud Drive 共享文件夹同步任务与字幕进度，并在存储管理中分类查看和清理受管媒体、处理缓存、模型与未引用文件。
 - 🔄 **应用更新** — Mac 通过 Sparkle 检查更新、验证更新包签名并安装，正在处理任务时等待队列停止后重启；iOS 支持版本检查与 IPA 下载，安装由用户自行完成。
-- 🎨 **Apple 原生质感与交互** — 适配 Liquid Glass 流体玻璃材质、深色模式、VoiceOver 辅助功能标签与符合 HIG 规范的键盘快捷键导航。
+- 🎨 **外观定制与 Apple 原生交互** — 支持自定义强调色、字幕字体风格、双语译文配色与播放器字幕背景，Mac 端支持工作区微染与本地窗口壁纸，同时适配深色模式、VoiceOver 辅助功能标签与符合 HIG 规范的键盘快捷键导航。
 
 ## 安装与使用
 
-系统要求：macOS 15+（支持 Apple Silicon 与 Intel 架构）、 iOS / iPadOS 18+。
+系统要求：macOS 15+（支持 Apple Silicon 与 Intel 架构）、iOS / iPadOS 18+。
 
 ### macOS
 
@@ -82,8 +92,9 @@ brew upgrade --cask yamakze/voxline/voxline
 
 从 [Releases](https://github.com/yamakze/Voxline/releases/latest) 下载，将 `Voxline.app` 拖入「应用程序」文件夹即可。
 
-> [!NOTE] 首次打开时可能会提示「无法打开“Voxline”，因为 Apple 无法检查其是否包含恶意软件」或提示应用已损坏。
-> 
+> [!NOTE]
+> 首次打开时可能会提示「无法打开“Voxline”，因为 Apple 无法检查其是否包含恶意软件」或提示应用已损坏。
+>
 > 可通过以下任一方式正常打开：
 > 1. **快捷键打开**：在「访达」的「应用程序」中按住 `Control` 键并点按 `Voxline.app`，在弹出菜单中选择「打开」，并在确认弹窗中再次点击「打开」；
 > 2. **系统设置放行**：前往 macOS「系统设置」→「隐私与安全性」，在“安全性”分栏找到被拦截的 Voxline，点击「仍要打开」；
@@ -110,12 +121,16 @@ https://raw.githubusercontent.com/yamakze/Voxline/master/altstore-source.json
 # macOS
 make build            # 编译 Mac 应用包（dist/macos/Voxline.app）
 make run              # 重新编译并直接启动 Mac 应用
-make test             # 运行核心工作流与领域测试套件
+make lint             # 检查 Swift 模块边界
+make test             # 运行边界检查、分发脚本测试与核心 Swift 测试套件
+make quality          # 使用 FLEURS 样例评估本地 Whisper 识别质量（MODEL=<已安装模型 ID>）
 
-# iOS
+# iOS 与发布打包
 make ios              # 为 iOS 模拟器构建
 make ios-run          # 在 iOS 模拟器中安装并启动
+make ios-test         # 运行 iOS 单元测试与 UI 测试
 make ipa              # 构建未签名的 Release IPA（dist/ios/Voxline-unsigned.ipa）
+make release          # 构建带版本号的通用 Mac ZIP、iOS IPA 与校验文件
 make clean            # 清理编译缓存和索引，保留依赖和 dist/ 成品
 ```
 
@@ -128,6 +143,8 @@ make clean            # 清理编译缓存和索引，保留依赖和 dist/ 成�
 | 文档 | 职责说明 |
 | --- | --- |
 | [数据处理与隐私说明](docs/privacy.md) | 本地离线处理、云端协议、系统 Keychain 凭据管理与同步边界 |
+| [更新日志](CHANGELOG.md) | 版本变更记录与任务格式兼容性说明 |
+| [第三方开源许可](Licenses/README.md) | 锁定依赖版本与第三方组件许可证说明 |
 
 ## 开源许可
 
