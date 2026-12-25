@@ -1,12 +1,16 @@
 import Foundation
 
 public enum CloudTranscriptionProtocol: String, Codable, CaseIterable, Sendable {
-    case audioTranscriptions, geminiAudioChat, qwenAudioChat
+    case audioTranscriptions, openAIDiarize, deepgram, elevenLabs, geminiAudioChat, qwenDashScope
 
-    public var usesSpeechChunks: Bool { self != .audioTranscriptions }
+    public static let maxSpeechChunkMilliseconds: Int64 = 20_000
+
+    public var usesSpeechChunks: Bool {
+        self == .geminiAudioChat || self == .qwenDashScope
+    }
 
     public var languageIdentifiers: [String] {
-        self == .qwenAudioChat ? Self.qwenLanguages : Self.twoLetterLanguages
+        self == .qwenDashScope ? Self.qwenLanguages : Self.twoLetterLanguages
     }
 
     private static let twoLetterLanguages = Locale.LanguageCode.isoLanguageCodes.map(\.identifier)
@@ -17,8 +21,11 @@ public enum CloudTranscriptionProtocol: String, Codable, CaseIterable, Sendable 
     public var label: String {
         switch self {
         case .audioTranscriptions: "Audio Transcriptions"
+        case .openAIDiarize: String(localized: "OpenAI 说话人转写", bundle: voxlineLocalizationBundle)
+        case .deepgram: "Deepgram Nova"
+        case .elevenLabs: "ElevenLabs Scribe"
         case .geminiAudioChat: String(localized: "Gemini 音频聊天", bundle: voxlineLocalizationBundle)
-        case .qwenAudioChat: String(localized: "百炼音频聊天", bundle: voxlineLocalizationBundle)
+        case .qwenDashScope: String(localized: "百炼原生转写", bundle: voxlineLocalizationBundle)
         }
     }
 }
@@ -52,7 +59,7 @@ public enum CloudTranscriptionError: Error, LocalizedError, Equatable {
         case .invalidConfiguration: String(localized: "云端转写地址或任务配置无效。", bundle: voxlineLocalizationBundle)
         case .invalidResponse: String(localized: "转写服务返回的文本或时间戳无效。", bundle: voxlineLocalizationBundle)
         case .uploadTooLarge: String(localized: "转写音频超过当前服务的上传限制。", bundle: voxlineLocalizationBundle)
-        case .audioChunkTooLong: String(localized: "音频聊天需要不超过 8 秒的语音块。", bundle: voxlineLocalizationBundle)
+        case .audioChunkTooLong: String(localized: "语音块不能超过 20 秒。", bundle: voxlineLocalizationBundle)
         case .incompleteResponse(let reason): String(localized: "转写响应未完整结束（\(reason)）。", bundle: voxlineLocalizationBundle)
         case .emptyAudio: String(localized: "待上传音频为空。", bundle: voxlineLocalizationBundle)
         case .unconfiguredService: String(localized: "本设备未配置任务所用的转写服务。", bundle: voxlineLocalizationBundle)

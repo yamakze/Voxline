@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import VoxlineCore
 import VoxlineMedia
+@testable import VoxlineTranslation
 import VoxlineWorkflow
 @testable import VoxlineApp
 
@@ -126,4 +127,47 @@ struct TaskConfigurationSessionTests {
         #expect(!session.isSaving && session.translates)
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))).title == "Newer edit")
     }
+
+    @Test func transcriptionPromptAndTranslationOptionsPersistAndClearForAppleSpeech() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let serviceStore = TranslationServiceStore(storageURL: root.appendingPathComponent("services.json"),
+                                                   vault: MemoryCredentialVault(), autoLoad: false)
+        let service = TranslationServiceConfig(name: "LLM", baseURL: URL(string: "https://api.example/v1")!,
+            modelID: "gpt-4o", useJSONObjectFormat: true, enableContextBrief: true)
+        try await serviceStore.addOrUpdate(service, apiKey: "secret")
+
+        let task = ProcessingTask(items: [.init(title: "Audio", kind: .audio, source: .unassociated)])
+        let session = TaskConfigurationSession(task: task, serviceStore: serviceStore)
+        session.transcriptionPrompt = "  Voxline, WhisperKit  "
+        session.translates = true
+        session.translationEngine = .api
+        session.selectedServiceID = service.id
+        session.translationModel = service.modelID
+        session.translationUseJSONObjectFormat = true
+        session.translationEnableContextBrief = true
+
+        let saved = try await session.commit(comparedTo: { task }) { _ in }
+        #expect(saved.parameters.transcription.prompt == "Voxline, WhisperKit")
+        #expect(saved.parameters.translation?.api?.useJSONObjectFormat == true)
+        #expect(saved.parameters.translation?.api?.enableContextBrief == true)
+
+        // Switching to Apple Speech drops prompt so validation succeeds without stale terms.
+        let appleSession = TaskConfigurationSession(task: saved, serviceStore: serviceStore)
+        #expect(appleSession.transcriptionPrompt == "Voxline, WhisperKit")
+        appleSession.transcriptionProvider = .appleSpeech
+        appleSession.speechLanguages = ["en-US"]
+        appleSession.speechLanguage = "en-US"
+        appleSession.speechAssetsReady = true
+        let appleSaved = try await appleSession.commit(comparedTo: { saved }) { _ in }
+        #expect(appleSaved.parameters.transcription.provider == .appleSpeech)
+        #expect(appleSaved.parameters.transcription.prompt == nil)
+    }
+}
+
+private actor MemoryCredentialVault: TranslationCredentialVault {
+    private var values: [UUID: String] = [:]
+    func read(serviceID: UUID) -> String? { values[serviceID] }
+    func contains(serviceID: UUID) -> Bool { values[serviceID] != nil }
+    func write(_ key: String?, serviceID: UUID) throws { values[serviceID] = key }
 }

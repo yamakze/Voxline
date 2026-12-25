@@ -31,13 +31,15 @@ public struct WhisperModelDescriptor: Identifiable, Sendable {
     public let expectedSizeMB: Double
     public let isBaseline: Bool
 
-    /// True on devices with under 6 GiB physical RAM when loading this model risks memory pressure termination.
+    /// True when loading this model risks memory pressure termination on the current device.
     public var exceedsRecommendedDeviceMemory: Bool {
         Self.exceedsMemoryBudget(expectedSizeMB: expectedSizeMB, physicalMemoryBytes: ProcessInfo.processInfo.physicalMemory)
     }
 
     public static func exceedsMemoryBudget(expectedSizeMB: Double, physicalMemoryBytes: UInt64) -> Bool {
-        physicalMemoryBytes < 6 * 1024 * 1024 * 1024 && expectedSizeMB >= 600
+        if physicalMemoryBytes < 6 * 1024 * 1024 * 1024 { return expectedSizeMB >= 600 }
+        if physicalMemoryBytes < 12 * 1024 * 1024 * 1024 { return expectedSizeMB >= 1500 }
+        return false
     }
 }
 

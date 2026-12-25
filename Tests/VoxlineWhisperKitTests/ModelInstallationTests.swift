@@ -101,11 +101,12 @@ struct ModelInstallationTests {
         let fourGiB: UInt64 = 4 * 1024 * 1024 * 1024
         let sixGiB: UInt64 = 6 * 1024 * 1024 * 1024
         let eightGiB: UInt64 = 8 * 1024 * 1024 * 1024
+        let twelveGiB: UInt64 = 12 * 1024 * 1024 * 1024
         for model in ModelManager.availableModels {
-            let expectedFlagged = model.expectedSizeMB >= 600
-            #expect(WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: fourGiB) == expectedFlagged)
-            #expect(!WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: sixGiB))
-            #expect(!WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: eightGiB))
+            #expect(WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: fourGiB) == (model.expectedSizeMB >= 600))
+            #expect(WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: sixGiB) == (model.expectedSizeMB >= 1500))
+            #expect(WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: eightGiB) == (model.expectedSizeMB >= 1500))
+            #expect(!WhisperModelDescriptor.exceedsMemoryBudget(expectedSizeMB: model.expectedSizeMB, physicalMemoryBytes: twelveGiB))
         }
         let store = WhisperModelStore(directory: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString))
         await store.unloadIfIdle()

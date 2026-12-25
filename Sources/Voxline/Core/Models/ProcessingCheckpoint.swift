@@ -65,21 +65,24 @@ public struct TranslationBatchCheckpoint: Codable, Equatable, Identifiable, Send
         case completed
     }
     public let id: UUID
+    public let mode: TranslationMode
     public internal(set) var inputs: [TranslationBatchInput]
     public internal(set) var state: State
     public var isCompleted: Bool { if case .completed = state { true } else { false } }
 
-    init(id: UUID, inputs: [TranslationBatchInput], state: State) {
+    init(id: UUID, mode: TranslationMode = .translate, inputs: [TranslationBatchInput], state: State) {
         self.id = id
+        self.mode = mode
         self.inputs = inputs
         self.state = state
     }
 
-    private enum CodingKeys: String, CodingKey { case id, inputs, state }
+    private enum CodingKeys: String, CodingKey { case id, mode, inputs, state }
 
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         id = try values.decode(UUID.self, forKey: .id)
+        mode = try values.decode(TranslationMode.self, forKey: .mode)
         state = try values.decode(State.self, forKey: .state)
         inputs = state == .completed ? [] : try values.decode([TranslationBatchInput].self, forKey: .inputs)
     }
@@ -87,6 +90,7 @@ public struct TranslationBatchCheckpoint: Codable, Equatable, Identifiable, Send
     public func encode(to encoder: any Encoder) throws {
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(id, forKey: .id)
+        try values.encode(mode, forKey: .mode)
         try values.encode(state, forKey: .state)
         if !isCompleted { try values.encode(inputs, forKey: .inputs) }
     }
@@ -393,7 +397,8 @@ public extension TaskMediaItem {
     }
 
     /// Prepare a complete plan with one cue index and one recovery scan.
-    mutating func prepareTranslationBatches(_ planBatches: (MediaRecoveryPlan) throws -> [[UUID]]) throws -> [UUID] {
+    mutating func prepareTranslationBatches(mode: TranslationMode = .translate,
+                                            _ planBatches: (MediaRecoveryPlan) throws -> [[UUID]]) throws -> [UUID] {
         var record = try requiredCheckpoint()
         guard record.parameters.translation != nil else { throw CheckpointError.incompleteWork }
         let positions = try cuePositions()
@@ -411,7 +416,7 @@ public extension TaskMediaItem {
                 guard let position = positions[id] else { throw CheckpointError.unknownWork }
                 return TranslationBatchInput(cues[position])
             }
-            added.append(.init(id: UUID(), inputs: inputs, state: .pending))
+            added.append(.init(id: UUID(), mode: mode, inputs: inputs, state: .pending))
         }
         let outdated = Set(plan.outdatedTranslationBatchIDs)
         for index in record.translationBatches.indices where outdated.contains(record.translationBatches[index].id) {
@@ -434,8 +439,8 @@ public extension TaskMediaItem {
         guard inputsMatchCurrentCues(batch.inputs, using: workIndex) else { throw CheckpointError.editedCue }
         let middle = batch.inputs.count / 2
         let children = [
-            TranslationBatchCheckpoint(id: UUID(), inputs: Array(batch.inputs[..<middle]), state: .pending),
-            TranslationBatchCheckpoint(id: UUID(), inputs: Array(batch.inputs[middle...]), state: .pending)
+            TranslationBatchCheckpoint(id: UUID(), mode: batch.mode, inputs: Array(batch.inputs[..<middle]), state: .pending),
+            TranslationBatchCheckpoint(id: UUID(), mode: batch.mode, inputs: Array(batch.inputs[middle...]), state: .pending)
         ]
         record.translationBatches.replaceSubrange(index...index, with: children)
         checkpoint = record

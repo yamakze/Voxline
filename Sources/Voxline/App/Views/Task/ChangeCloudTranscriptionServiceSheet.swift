@@ -82,7 +82,7 @@ struct ChangeCloudTranscriptionServiceSheet: View {
             var updated = task
             let languageCode = currentTranscription.languageMode == .specified ? currentTranscription.languageCode : nil
             var parameters = updated.parameters
-            parameters.transcription = try service.settings(languageCode: languageCode)
+            parameters.transcription = try service.settings(languageCode: languageCode, prompt: currentTranscription.prompt)
             try updated.updateParameters(parameters)
             try onCommit(updated)
             isSaving = false

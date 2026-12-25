@@ -32,6 +32,8 @@
 "词置信度无效。" = "Word confidence is invalid.";
 "转写输入必须是最多 120 秒的非空 16 kHz 单声道 Float32 PCM，且时长与参数一致。" = "Transcription requires nonempty 16 kHz mono Float32 PCM of at most 120 seconds, with matching duration and parameters.";
 "非空识别段时间无效、回退、重叠或越过实际窗口；原文保留为待校时证据。" = "A nonempty recognized segment has invalid, reversed, overlapping, or out-of-window timing. Original text is retained for timing review.";
+"完整高精度模型" = "Full-precision model for highest accuracy";
+"英文高速高精度模型" = "Fast high-accuracy English model";
 "高精度压缩模型" = "Compressed model for accuracy";
 "快速压缩模型" = "Compressed model for speed";
 "轻量模型" = "Lightweight model";

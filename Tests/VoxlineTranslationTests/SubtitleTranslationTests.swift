@@ -71,7 +71,7 @@ struct SubtitleTranslationTests {
         let request = try SubtitleTranslationRequest(inputs: cues[30..<60].map(TranslationBatchInput.init), cues: cues)
         #expect(request.contextBefore.map(\.id) == cues[28..<30].map(\.id))
         #expect(request.contextAfter.map(\.id) == cues[60..<62].map(\.id))
-        let long = try self.cues(count: 8, text: String(repeating: "中", count: 550))
+        let long = try self.cues(count: 11, text: String(repeating: "中", count: 550))
         let bounded = try SubtitleTranslationBatchPlanner.batches(cues: long, pendingIDs: long.map(\.id), targetLanguage: "zh-Hans")
         #expect(bounded.count > 1)
         for ids in bounded {
@@ -79,7 +79,7 @@ struct SubtitleTranslationTests {
             #expect(try request.payload(targetLanguage: "zh-Hans").count <= SubtitleTranslationBatchPlanner.maximumPayloadBytes)
         }
         // JSON escaping and noncontiguous selections must count the exact neighboring context.
-        let escaped = try self.cues(count: 21, text: String(repeating: "\"中👩🏽‍💻\" \\ / \n\t", count: 35))
+        let escaped = try self.cues(count: 21, text: String(repeating: "\"中👩🏽‍💻\" \\ / \n\t", count: 50))
         let pendingIDs = escaped.enumerated().filter { $0.offset.isMultiple(of: 2) }.map { $0.element.id }
         let selectedBatches = try SubtitleTranslationBatchPlanner.batches(cues: escaped, pendingIDs: pendingIDs,
             targetLanguage: "Chinese \"中文\"", batchSize: 50)
@@ -89,7 +89,7 @@ struct SubtitleTranslationTests {
             let request = try SubtitleTranslationRequest(inputs: escaped.filter { ids.contains($0.id) }.map(TranslationBatchInput.init), cues: escaped)
             #expect(try request.payload(targetLanguage: "Chinese \"中文\"").count <= SubtitleTranslationBatchPlanner.maximumPayloadBytes)
         }
-        let oversized = try self.cues(count: 1, text: String(repeating: "中", count: 5000))
+        let oversized = try self.cues(count: 1, text: String(repeating: "中", count: 6_000))
         #expect(throws: SubtitleTranslationError.requestTooLarge) {
             try SubtitleTranslationBatchPlanner.batches(cues: oversized, pendingIDs: oversized.map(\.id), targetLanguage: "zh-Hans")
         }
@@ -99,15 +99,16 @@ struct SubtitleTranslationTests {
         let sample = try cues(count: 1, text: "x")
         let base = try SubtitleTranslationRequest(inputs: sample.map(TranslationBatchInput.init), cues: sample)
         let size = try base.payload(targetLanguage: "zh").count
-        let text = String(repeating: "x", count: 12_000 - size + 1)
+        let limit = SubtitleTranslationBatchPlanner.maximumPayloadBytes
+        let text = String(repeating: "x", count: limit - size + 1)
         let lines = try cues(count: 3, text: text)
         let request = try SubtitleTranslationRequest(inputs: [TranslationBatchInput(lines[1])], cues: lines)
         let payload = try request.payload(targetLanguage: "zh")
-        #expect(payload.count == 12_000)
+        #expect(payload.count == limit)
         let body = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
         #expect((body["contextBefore"] as? [Any])?.isEmpty == true)
         #expect((body["contextAfter"] as? [Any])?.isEmpty == true)
-        #expect((body["subtitles"] as? [[String: String]])?.first?["text"] == text)
+        #expect((body["subtitles"] as? [[String: Any]])?.first?["text"] as? String == text)
     }
 
     @Test func configurableCountRespectsCapacityAndRejectsInvalidOrOversizedClientInput() async throws {
@@ -120,7 +121,7 @@ struct SubtitleTranslationTests {
         #expect(throws: DomainValidationError.invalidTranslationBatchSize) {
             try SubtitleTranslationBatchPlanner.batches(cues: cues, pendingIDs: cues.map(\.id), targetLanguage: "zh", batchSize: 0)
         }
-        let long = try self.cues(count: 8, text: String(repeating: "中", count: 550))
+        let long = try self.cues(count: 11, text: String(repeating: "中", count: 550))
         let bounded = try SubtitleTranslationBatchPlanner.batches(cues: long, pendingIDs: long.map(\.id), targetLanguage: "zh", batchSize: 100)
         #expect(bounded.count > 1)
         let input = try SubtitleTranslationRequest(inputs: cues.prefix(3).map(TranslationBatchInput.init), cues: cues)
@@ -131,7 +132,7 @@ struct SubtitleTranslationTests {
             Issue.record("Oversized input must fail before sending HTTP")
             throw URLError(.badURL)
         } }
-        let oversized = try self.cues(count: 1, text: String(repeating: "中", count: 4_000))
+        let oversized = try self.cues(count: 1, text: String(repeating: "中", count: 6_000))
         let single = try SubtitleTranslationRequest(inputs: oversized.map(TranslationBatchInput.init), cues: oversized)
         for request in [input, single] {
             await #expect(throws: SubtitleTranslationError.requestTooLarge) {
@@ -175,9 +176,10 @@ struct SubtitleTranslationTests {
             #expect(instructions.contains("Include every subtitles ID exactly once"))
             let payload = try #require(try JSONSerialization.jsonObject(with: Data(messages[1]["content"]!.utf8)) as? [String: Any])
             #expect(payload["targetLanguage"] as? String == settings.targetLanguage)
-            let subtitles = try #require(payload["subtitles"] as? [[String: String]])
+            let subtitles = try #require(payload["subtitles"] as? [[String: Any]])
             #expect(subtitles.count == 2)
-            #expect(subtitles.allSatisfy { Set($0.keys) == ["id", "text"] })
+            #expect(subtitles.allSatisfy { Set($0.keys) == ["id", "text", "durationSec"] })
+            #expect(subtitles.allSatisfy { ($0["durationSec"] as? Double) == 1.0 })
             return (200, [:], json)
         } }
         let connection = session()
@@ -221,6 +223,110 @@ struct SubtitleTranslationTests {
         await #expect(throws: SubtitleTranslationError.timeout) { try await client.translate(settings: settings, apiKey: "secret", request: input) }
         TranslationStubProtocol.handler.withLock { $0 = { _ in throw URLError(.cancelled) } }
         await #expect(throws: CancellationError.self) { try await client.translate(settings: settings, apiKey: "secret", request: input) }
+    }
+
+    @Test func reasoningTagsAreStrippedAndJSONObjectFormatBriefAndPolishPayloadWork() async throws {
+        var cues = try (0..<4).map { index -> SubtitleCue in
+            try SubtitleCue(id: UUID(), startMilliseconds: Int64(index * 2000),
+                            endMilliseconds: Int64(index * 2000 + 1500),
+                            sourceText: "Cue \(index)", speaker: index.isMultiple(of: 2) ? "Speaker 1" : "Speaker 2")
+        }
+        cues[0].translation = .succeeded(text: "前一句译文", sourceRevision: 1)
+        cues[1].translation = .succeeded(text: "需要润色的草稿", sourceRevision: 1)
+        let brief = TranslationBrief(synopsis: "Tech podcast", styleNotes: "Natural",
+                                     glossary: [.init(source: "Voxline", target: "Voxline")])
+        let polishIssues: [UUID: [SubtitleQualityIssue]] = [cues[1].id: [.highReadingSpeed(columnsPerSecond: 40)]]
+        let request = try SubtitleTranslationRequest(inputs: [TranslationBatchInput(cues[1])], cues: cues,
+                                                     brief: brief, mode: .polish, issues: polishIssues)
+        #expect(request.contextBefore.first?.translation == "前一句译文")
+        #expect(request.contextBefore.first?.speaker == "Speaker 1")
+        #expect(request.contextAfter.first?.translation == nil)
+        #expect(request.targets.first?.draft == "需要润色的草稿")
+        #expect(request.targets.first?.issues?.count == 1)
+
+        let settings = try TranslationSettings(baseURL: URL(string: "https://test.example/v1")!, modelID: "deepseek-r1",
+            targetLanguage: "zh-Hans", batchSize: 10, useJSONObjectFormat: true, enableContextBrief: true)
+        let thinkPayload = "<think>Check glossary and pacing.</think>\n" +
+            String(decoding: try JSONSerialization.data(withJSONObject: [
+                "translations": [["id": cues[1].id.uuidString, "text": "润色后的译文"]]
+            ]), as: UTF8.self)
+        let reply = try response(thinkPayload)
+
+        TranslationStubProtocol.handler.withLock { $0 = { req in
+            let bodyData = try Self.readBody(req)
+            let body = try #require(try JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+            #expect((body["response_format"] as? [String: String])?["type"] == "json_object")
+            let messages = try #require(body["messages"] as? [[String: String]])
+            #expect(messages[0]["content"]?.contains("reflection critique-and-polish") == true)
+            let userPayload = try #require(try JSONSerialization.jsonObject(with: Data(messages[1]["content"]!.utf8)) as? [String: Any])
+            #expect((userPayload["brief"] as? [String: Any])?["synopsis"] as? String == "Tech podcast")
+            let subs = try #require(userPayload["subtitles"] as? [[String: Any]])
+            #expect(subs[0]["draft"] as? String == "需要润色的草稿")
+            #expect(subs[0]["speaker"] as? String == "Speaker 2")
+            #expect((subs[0]["issues"] as? [String])?.count == 1)
+            let before = try #require(userPayload["contextBefore"] as? [[String: Any]])
+            #expect(before[0]["translation"] as? String == "前一句译文")
+            return (200, [:], reply)
+        } }
+        let connection = session()
+        defer { connection.invalidateAndCancel() }
+        let outputs = try await OpenAICompatibleTranslationClient(session: connection)
+            .translate(settings: settings, apiKey: "secret", request: request)
+        #expect(outputs == [.init(cueID: cues[1].id, text: "润色后的译文")])
+    }
+
+    @Test func generateBriefStripsThinkBlocksDeduplicatesGlossaryAndCapsEntries() async throws {
+        let cues = try (0..<3).map { index in
+            try SubtitleCue(id: UUID(), startMilliseconds: Int64(index * 1000), endMilliseconds: Int64(index * 1000 + 800),
+                            sourceText: "WhisperKit and Voxline line \(index)", speaker: "Host")
+        }
+        let settings = try TranslationSettings(baseURL: URL(string: "https://test.example/v1")!, modelID: "gpt-4o",
+            targetLanguage: "zh-Hans", useJSONObjectFormat: false, enableContextBrief: true)
+        var rawGlossary: [[String: String]] = [
+            ["source": "Voxline", "target": "Voxline"],
+            ["source": "voxline", "target": "DuplicateShouldBeDropped"],
+            ["source": "  ", "target": "Ignored"]
+        ]
+        for idx in 1...45 { rawGlossary.append(["source": "Term\(idx)", "target": "术语\(idx)"]) }
+        let briefJSON = String(decoding: try JSONSerialization.data(withJSONObject: [
+            "synopsis": "Demo of local transcription.",
+            "styleNotes": "Keep product names untranslated.",
+            "glossary": rawGlossary
+        ]), as: UTF8.self)
+        let reply = try response("<think>extracting terms</think>\n```json\n\(briefJSON)\n```")
+
+        TranslationStubProtocol.handler.withLock { $0 = { req in
+            let bodyData = try Self.readBody(req)
+            let body = try #require(try JSONSerialization.jsonObject(with: bodyData) as? [String: Any])
+            #expect(body["response_format"] == nil)
+            let messages = try #require(body["messages"] as? [[String: String]])
+            #expect(messages[1]["content"]?.contains("Host: WhisperKit") == true)
+            return (200, [:], reply)
+        } }
+        let connection = session()
+        defer { connection.invalidateAndCancel() }
+        let brief = try await OpenAICompatibleTranslationClient(session: connection)
+            .generateBrief(settings: settings, apiKey: "secret", cues: cues)
+        #expect(brief.synopsis == "Demo of local transcription.")
+        #expect(brief.styleNotes == "Keep product names untranslated.")
+        #expect(brief.glossary.count == 40)
+        #expect(brief.glossary.first == .init(source: "Voxline", target: "Voxline"))
+    }
+
+    private static func readBody(_ request: URLRequest) throws -> Data {
+        if let data = request.httpBody { return data }
+        let stream = try #require(request.httpBodyStream)
+        stream.open()
+        defer { stream.close() }
+        var data = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = stream.read(&buffer, maxLength: buffer.count)
+            guard count >= 0 else { throw URLError(.cannotDecodeRawData) }
+            if count == 0 { break }
+            data.append(contentsOf: buffer.prefix(count))
+        }
+        return data
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_TRANSLATION_SERVICE_FILE"] != nil &&

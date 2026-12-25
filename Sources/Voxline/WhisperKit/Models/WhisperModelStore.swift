@@ -172,7 +172,8 @@ public actor WhisperModelStore {
     }
 
     func transcribe(audio: TranscriptionAudio, settings: TranscriptionSettings, seeker: TranscriptionEvidenceSeeker,
-                    splitWindows: Bool, onProgress: @escaping @Sendable (VoxlineCore.TranscriptionProgress) -> Void) async throws -> [RawTranscriptionSegment] {
+                    context: TranscriptionRunContext, onProgress: @escaping @Sendable (VoxlineCore.TranscriptionProgress) -> Void)
+        async throws -> (segments: [RawTranscriptionSegment], detectedLanguage: String?) {
         guard !operating else { throw WhisperTranscriptionError.busy }
         operating = true
         defer { operating = false }
@@ -190,19 +191,23 @@ public actor WhisperModelStore {
         defer { seeker.stopProgress(); kit.segmentSeeker = previousSeeker }
         var language = settings.languageCode
         if settings.languageMode == .automatic {
-            onProgress(.detectingLanguage)
-            // The SDK transcription loop silently defaults after detection errors. This entry fails explicitly.
-            let detected = try await kit.detectLangauge(audioArray: audioArray)
-            guard Constants.languageCodes.contains(detected.language) else {
-                throw WhisperTranscriptionError.unsupportedLanguage(detected.language)
+            if let locked = context.lockedLanguage, Constants.languageCodes.contains(locked) {
+                language = locked
+            } else {
+                onProgress(.detectingLanguage)
+                // The SDK transcription loop silently defaults after detection errors. This entry fails explicitly.
+                let detected = try await kit.detectLangauge(audioArray: audioArray)
+                guard Constants.languageCodes.contains(detected.language) else {
+                    throw WhisperTranscriptionError.unsupportedLanguage(detected.language)
+                }
+                language = detected.language
             }
-            language = detected.language
         }
         try Task.checkCancellation()
         // A retry resets the decoder at fresh boundaries while keeping one source timeline and checkpoint.
         // An odd timestamp count lets WhisperKit use the exact PCM frame count for the final endpoint.
         var clips: [Float] = []
-        if splitWindows, audioArray.count >= 16_000 {
+        if context.splitWindows, audioArray.count >= 16_000 {
             clips = [0]
             let step = min(480_000, audioArray.count / 2)
             for frame in stride(from: step, through: audioArray.count - 8_000, by: step) {
@@ -210,9 +215,12 @@ public actor WhisperModelStore {
                 clips += [boundary, boundary]
             }
         }
+        let promptTokens = Self.encodedPromptTokens(settings.prompt, tokenizer: kit.tokenizer)
         let options = DecodingOptions(language: language,
             detectLanguage: false, skipSpecialTokens: true, wordTimestamps: true,
-            clipTimestamps: clips, windowClipTime: 0.02, concurrentWorkerCount: 1, chunkingStrategy: ChunkingStrategy.none)
+            clipTimestamps: clips, windowClipTime: 0.02, promptTokens: promptTokens,
+            suppressBlank: true, compressionRatioThreshold: 2.4, logProbThreshold: -1.0, noSpeechThreshold: 0.6,
+            concurrentWorkerCount: 1, chunkingStrategy: ChunkingStrategy.none)
         // Array entry bypasses the SDK incremental/VAD loader and its partial-success result merger.
         // SDK progress is dispatched in detached tasks: cancellation must belong to the caller's operation.
         let results = try await withTaskCancellationHandler {
@@ -226,8 +234,21 @@ public actor WhisperModelStore {
         seeker.stopProgress()
         try Task.checkCancellation()
         let segments = results.flatMap { $0.segments.map { TranscriptionEvidenceSeeker.raw($0, offset: seeker.sourceOffsetSeconds) } }
-        return try TranscriptionEvidenceSeeker.validatedSegments(windows: seeker.windows,
+        let validated = try TranscriptionEvidenceSeeker.validatedSegments(windows: seeker.windows,
             sourceOffsetSeconds: seeker.sourceOffsetSeconds, frameCount: audioArray.count, returnedSegments: segments)
+        let detectedLanguage = seeker.windows
+            .first(where: { !$0.skippedAsNoSpeech && !$0.segmentsBeforeAlignment.isEmpty })?.language
+        return (validated, detectedLanguage)
+    }
+
+    /// Encodes an optional task prompt within Whisper's 200-token conditioning budget.
+    static func encodedPromptTokens(_ prompt: String?, tokenizer: (any WhisperTokenizer)?) -> [Int]? {
+        guard let prompt, let tokenizer else { return nil }
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let tokens = tokenizer.encode(text: " " + trimmed)
+            .filter { $0 < tokenizer.specialTokens.specialTokenBegin }
+        return tokens.isEmpty ? nil : Array(tokens.prefix(200))
     }
 
     /// AVAudioFile may return fewer frames than requested. Read until the declared PCM length is consumed.

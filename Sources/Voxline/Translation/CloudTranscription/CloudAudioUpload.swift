@@ -1,10 +1,45 @@
 import Foundation
 import VoxlineCore
 
+enum CloudAuthorizationHeader: Sendable {
+    case bearer, token, xiAPIKey
+
+    func apply(key: String, to request: inout URLRequest) {
+        guard !key.isEmpty else { return }
+        switch self {
+        case .bearer: request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        case .token: request.setValue("Token \(key)", forHTTPHeaderField: "Authorization")
+        case .xiAPIKey: request.setValue(key, forHTTPHeaderField: "xi-api-key")
+        }
+    }
+}
+
+enum CloudPromptKeyterms {
+    static func parse(_ prompt: String?, maxCount: Int, maxLength: Int,
+                      disallowedCharacters: CharacterSet = []) -> [String] {
+        guard let prompt else { return [] }
+        let separators = CharacterSet(charactersIn: "\r\n,;，；、")
+        var seen = Set<String>()
+        var terms: [String] = []
+        for raw in prompt.components(separatedBy: separators) {
+            let cleaned = String(raw.unicodeScalars.filter { !disallowedCharacters.contains($0) })
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !cleaned.isEmpty, cleaned.count <= maxLength else { continue }
+            let key = cleaned.lowercased()
+            if seen.insert(key).inserted {
+                terms.append(cleaned)
+                if terms.count == maxCount { break }
+            }
+        }
+        return terms
+    }
+}
+
 enum CloudAudioUpload {
-    case file(URL), json(Data)
+    case file(URL), data(Data)
 
     func send(_ original: URLRequest, serviceID: UUID, session: URLSession,
+              authorization: CloudAuthorizationHeader = .bearer,
               apiKey: @Sendable () async throws -> String,
               progress: @escaping @Sendable (TranscriptionProgress) -> Void,
               wait: @Sendable (TimeInterval) async throws -> Void) async throws -> Data {
@@ -16,14 +51,14 @@ enum CloudAudioUpload {
             let key = try await apiKey()
             try Task.checkCancellation()
             var request = original
-            if !key.isEmpty { request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+            authorization.apply(key: key, to: &request)
             let delegate = AudioUploadProgress(onProgress: progress)
             let data: Data
             let response: URLResponse
             switch self {
             case .file(let url):
                 (data, response) = try await session.upload(for: request, fromFile: url, delegate: delegate)
-            case .json(let body):
+            case .data(let body):
                 (data, response) = try await session.upload(for: request, from: body, delegate: delegate)
             }
             try Task.checkCancellation()

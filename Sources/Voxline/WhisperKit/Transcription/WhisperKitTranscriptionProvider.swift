@@ -82,18 +82,15 @@ public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
     }
 
     /// Bounded input only. Local re-transcription must extract an explicit range first, preserving its source offset.
-    public func transcribe(audio: TranscriptionAudio) async throws -> TranscriptionEvidence {
-        try await transcribe(audio: audio, splitWindows: false)
-    }
-
-    public func transcribe(audio: TranscriptionAudio, splitWindows: Bool) async throws -> TranscriptionEvidence {
+    public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext = .empty) async throws -> TranscriptionEvidence {
         let seeker = TranscriptionEvidenceSeeker(sourceStartMilliseconds: audio.sourceStartMilliseconds)
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
         do {
-            let segments = try await store.transcribe(audio: audio, settings: settings, seeker: seeker, splitWindows: splitWindows, onProgress: onProgress)
+            let outcome = try await store.transcribe(audio: audio, settings: settings, seeker: seeker, context: context, onProgress: onProgress)
             try Task.checkCancellation()
             evidence.windows = seeker.windows
-            evidence.segments = segments
+            evidence.segments = outcome.segments
+            evidence.detectedLanguage = outcome.detectedLanguage
             evidence.outcome = .completed
         } catch let cause {
             evidence.windows = seeker.windows

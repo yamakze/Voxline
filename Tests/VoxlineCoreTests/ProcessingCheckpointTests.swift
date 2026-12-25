@@ -62,7 +62,7 @@ struct ProcessingCheckpointTests {
     }
     @Test func coarseCloudTimingUsesTheSameAbsoluteMillisecondEndpoint() throws {
         let settings = TranscriptionSettings(provider: .openAICompatible, modelID: "qwen3-asr-flash",
-            cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://example.test/v1")!, protocolKind: .qwenAudioChat))
+            cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://example.test/v1")!, protocolKind: .qwenDashScope))
         let audio = try TranscriptionAudio(localURL: URL(fileURLWithPath: "/unused.wav"),
             sourceStartMilliseconds: 234520, durationMilliseconds: 740)
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
@@ -285,7 +285,7 @@ struct ProcessingCheckpointTests {
         let cues = task.items[0].cues
         let completed = task.items[0].checkpoint!.chunks[0]
         let second = TranscriptionSettings(provider: .openAICompatible, modelID: "qwen3-asr-flash",
-            cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://second.example/v1")!, protocolKind: .qwenAudioChat))
+            cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://second.example/v1")!, protocolKind: .qwenDashScope))
         try task.updateParameters(.init(transcription: second))
         #expect(task.items[0].cues == cues)
         #expect(task.items[0].checkpoint!.chunks[0] == completed)

@@ -12,10 +12,10 @@ public struct CloudTranscriptionServiceConfig: Identifiable, Codable, Equatable,
         self.id = id; self.name = name; self.baseURL = baseURL; self.modelID = modelID; self.protocolKind = protocolKind
     }
 
-    public func settings(languageCode: String? = nil) throws -> TranscriptionSettings {
+    public func settings(languageCode: String? = nil, prompt: String? = nil) throws -> TranscriptionSettings {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationServiceError.emptyName }
         let settings = TranscriptionSettings(provider: .openAICompatible, modelID: modelID,
-            languageMode: languageCode == nil ? .automatic : .specified, languageCode: languageCode,
+            languageMode: languageCode == nil ? .automatic : .specified, languageCode: languageCode, prompt: prompt,
             cloud: .init(serviceID: id, baseURL: baseURL, protocolKind: protocolKind))
         try settings.validate()
         return settings

@@ -17,9 +17,9 @@ struct AudioExtractionTests {
         let extractor = AudioExtractor(directory: directory.appendingPathComponent("cache"))
         let mediaID = UUID()
         let progress = Mutex<[Double]>([])
-        let audio = try await extractor.extract(mediaURL: url, mediaID: mediaID, identity: identity) { event in
+        let audio = try await extractor.extract(mediaURL: url, mediaID: mediaID, identity: identity, onProgress: { event in
             if case .extracting(let fraction) = event { progress.withLock { $0.append(fraction) } }
-        }
+        })
         #expect(progress.withLock { $0.first == 0 && $0.last == 1 })
         #expect(!audio.reusedCache)
         #expect(audio.chunks.count == 2)
@@ -188,9 +188,9 @@ struct AudioExtractionTests {
         let audio = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity)
         try FileManager.default.removeItem(at: try #require(audio.chunks.first).localURL)
         let invalidations = Mutex<[String]>([])
-        let regenerated = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity) { event in
+        let regenerated = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity, onProgress: { event in
             if case .cacheInvalidated(let reason) = event { invalidations.withLock { $0.append(reason) } }
-        }
+        })
         #expect(!regenerated.reusedCache && invalidations.withLock { !$0.isEmpty })
         try AudioFixture.write(to: url, frameCount: 32_000)
         await #expect(throws: MediaAccessError.fileChanged) {
@@ -198,9 +198,9 @@ struct AudioExtractionTests {
         }
         let changed = try await MediaInspector.shared.inspect(url)
         let newIdentity = try changed.identity(audioTrackID: try #require(changed.audioTracks.first).id)
-        let refreshed = try await extractor.extract(mediaURL: url, mediaID: id, identity: newIdentity) { event in
+        let refreshed = try await extractor.extract(mediaURL: url, mediaID: id, identity: newIdentity, onProgress: { event in
             if case .cacheInvalidated(let reason) = event { invalidations.withLock { $0.append(reason) } }
-        }
+        })
         #expect(refreshed.chunks.first?.durationMilliseconds == 2000)
         #expect(invalidations.withLock { $0.count } == 2)
     }
@@ -219,9 +219,9 @@ struct AudioExtractionTests {
         let originalBytes = try Data(contentsOf: chunk)
         try Data(repeating: 0x41, count: 100).write(to: chunk)
         let invalidations = Mutex<[String]>([])
-        let regenerated = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity) { event in
+        let regenerated = try await extractor.extract(mediaURL: url, mediaID: id, identity: identity, onProgress: { event in
             if case .cacheInvalidated(let reason) = event { invalidations.withLock { $0.append(reason) } }
-        }
+        })
         #expect(!regenerated.reusedCache && invalidations.withLock { $0.count } == 1)
         #expect(try AVAudioFile(forReading: chunk).length == 16_000)
         #expect(try Data(contentsOf: chunk) == originalBytes)
@@ -229,9 +229,9 @@ struct AudioExtractionTests {
         try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: chunk.path)
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: chunk.path) }
         await #expect(throws: (any Error).self) {
-            try await extractor.extract(mediaURL: url, mediaID: id, identity: identity) { event in
+            try await extractor.extract(mediaURL: url, mediaID: id, identity: identity, onProgress: { event in
                 if case .cacheInvalidated(let reason) = event { invalidations.withLock { $0.append(reason) } }
-            }
+            })
         }
         #expect(invalidations.withLock { $0.count } == 1)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: chunk.path)
@@ -250,9 +250,9 @@ struct AudioExtractionTests {
         let id = UUID()
         let extractor = AudioExtractor(directory: cache)
         let task = Task {
-            try await extractor.extract(mediaURL: url, mediaID: id, identity: identity) { event in
+            try await extractor.extract(mediaURL: url, mediaID: id, identity: identity, onProgress: { event in
                 if case .extracting = event { withUnsafeCurrentTask { $0?.cancel() } }
-            }
+            })
         }
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(!FileManager.default.fileExists(atPath: cache.appendingPathComponent(id.uuidString + "/audio.json").path))

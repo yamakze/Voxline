@@ -149,12 +149,16 @@ public struct TaskConfigurationView: View {
                 session.translationModel = service.modelID
                 session.translationBatchSize = service.batchSize
                 session.translationSystemPrompt = service.systemPrompt
+                session.translationUseJSONObjectFormat = service.useJSONObjectFormat
+                session.translationEnableContextBrief = service.enableContextBrief
             }
         }
         .onChange(of: serviceStore.services) { _, services in
             if let service = services.first(where: { $0.id == session.selectedServiceID }) {
                 session.translationBatchSize = service.batchSize
                 session.translationSystemPrompt = service.systemPrompt
+                session.translationUseJSONObjectFormat = service.useJSONObjectFormat
+                session.translationEnableContextBrief = service.enableContextBrief
             }
         }
         .onChange(of: session.transcriptionProvider, initial: true) { _, newProvider in
@@ -361,6 +365,9 @@ public struct TaskConfigurationView: View {
                                 LanguagePicker(title: L("语言代码"), selection: $session.languageCode, identifiers: proto.languageIdentifiers)
                             }
                         }
+                        TextField(L("热词与语境提示"), text: $session.transcriptionPrompt,
+                                  prompt: Text(L("选填：人名、术语或简繁样例")), axis: .vertical)
+                            .lineLimit(1...3)
                     }
                 }
             }
@@ -453,7 +460,9 @@ public struct TaskConfigurationView: View {
                       empty: L("尚未配置翻译服务"), settings: $showTranslationSettings)
         TextField(L("模型"), text: $session.translationModel, prompt: Text(L("例如 gpt-4o-mini")))
         LanguagePicker(title: L("目标语言"), selection: $session.targetLanguage)
-        TranslationOptions(prompt: $session.translationSystemPrompt) {
+        TranslationOptions(prompt: $session.translationSystemPrompt,
+                           useJSONObjectFormat: $session.translationUseJSONObjectFormat,
+                           enableContextBrief: $session.translationEnableContextBrief) {
             TextField("", value: $session.translationBatchSize, format: .number)
         }
     }

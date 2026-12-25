@@ -34,18 +34,23 @@ public struct MediaIdentity: Codable, Equatable, Sendable {
 public struct TranscriptionSettings: Codable, Equatable, Sendable {
     public enum Provider: String, Codable, Sendable { case whisperKit, openAICompatible, appleSpeech }
     public enum LanguageMode: String, Codable, Sendable { case automatic, specified }
+    public static let maximumPromptBytes = 1_000
     public let provider: Provider
     public let modelID: String
     public let languageMode: LanguageMode
     public let languageCode: String?
+    public let prompt: String?
     public let cloud: CloudTranscriptionConfiguration?
 
     public init(provider: Provider = .whisperKit, modelID: String,
-                languageMode: LanguageMode = .automatic, languageCode: String? = nil, cloud: CloudTranscriptionConfiguration? = nil) {
+                languageMode: LanguageMode = .automatic, languageCode: String? = nil,
+                prompt: String? = nil, cloud: CloudTranscriptionConfiguration? = nil) {
         self.provider = provider
         self.modelID = modelID
         self.languageMode = languageMode
         self.languageCode = languageCode
+        let trimmedPrompt = prompt?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.prompt = trimmedPrompt?.isEmpty == true ? nil : trimmedPrompt
         self.cloud = cloud
     }
 
@@ -54,9 +59,15 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
         provider: .whisperKit, modelID: "openai_whisper-large-v3-v20240930_626MB", languageMode: .automatic)
 
     public func validate() throws {
+        if let prompt {
+            guard !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  prompt.utf8.count <= Self.maximumPromptBytes else {
+                throw DomainValidationError.invalidTranscriptionPrompt
+            }
+        }
         switch provider {
         case .appleSpeech:
-            guard cloud == nil, modelID == Self.appleSpeechModelID, languageMode == .specified,
+            guard cloud == nil, prompt == nil, modelID == Self.appleSpeechModelID, languageMode == .specified,
                   let languageCode, !languageCode.isEmpty,
                   languageCode == languageCode.trimmingCharacters(in: .whitespacesAndNewlines) else {
                 throw DomainValidationError.invalidAppleSpeechSettings
@@ -68,7 +79,7 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
             guard let cloud else { throw CloudTranscriptionError.invalidConfiguration }
             try cloud.validate()
             if let languageCode {
-                guard (cloud.protocolKind == .qwenAudioChat ? (2...3).contains(languageCode.count) : languageCode.count == 2), languageCode.allSatisfy({ $0.isASCII && $0.isLetter }) else {
+                guard (cloud.protocolKind == .qwenDashScope ? (2...3).contains(languageCode.count) : languageCode.count == 2), languageCode.allSatisfy({ $0.isASCII && $0.isLetter }) else {
                     throw DomainValidationError.invalidSourceLanguage
                 }
             }
@@ -87,15 +98,70 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
     }
 }
 
+public enum TranslationMode: String, Codable, Equatable, Sendable {
+    case translate, polish
+}
+
+public struct TranslationGlossaryEntry: Codable, Equatable, Hashable, Sendable, Identifiable {
+    public var id: String { source }
+    public var source: String
+    public var target: String
+
+    public init(source: String, target: String) {
+        self.source = source.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.target = target.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public func validate() throws {
+        guard !source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !target.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw DomainValidationError.invalidTranslationBrief
+        }
+    }
+}
+
+public struct TranslationBrief: Codable, Equatable, Sendable {
+    public var synopsis: String
+    public var styleNotes: String?
+    public var glossary: [TranslationGlossaryEntry]
+
+    public init(synopsis: String = "", styleNotes: String? = nil, glossary: [TranslationGlossaryEntry] = []) {
+        self.synopsis = synopsis.trimmingCharacters(in: .whitespacesAndNewlines)
+        let notes = styleNotes?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.styleNotes = notes?.isEmpty == true ? nil : notes
+        self.glossary = glossary
+    }
+
+    public var isEmpty: Bool {
+        synopsis.isEmpty && styleNotes == nil && glossary.isEmpty
+    }
+
+    public func validate() throws {
+        guard synopsis.utf8.count <= 2_000,
+              (styleNotes?.utf8.count ?? 0) <= 1_000,
+              glossary.count <= 40 else {
+            throw DomainValidationError.invalidTranslationBrief
+        }
+        var seen = Set<String>()
+        for entry in glossary {
+            try entry.validate()
+            let key = entry.source.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            guard seen.insert(key).inserted else { throw DomainValidationError.invalidTranslationBrief }
+        }
+    }
+}
+
 public struct TranslationSettings: Codable, Equatable, Sendable {
     public static let defaultBatchSize = 30
-    public static let defaultSystemPrompt = "Translate the subtitles into the targetLanguage in the user JSON. Preserve meaning, tone and readable subtitle phrasing."
+    public static let defaultSystemPrompt = "Translate the subtitles into targetLanguage in the user JSON. Keep spoken phrasing natural, concise enough to read within each cue's durationSec, consistent across neighboring lines and speakers, and faithful to any provided brief and glossary."
 
     public struct APIConfiguration: Codable, Equatable, Sendable {
         public let serviceID: UUID?
         public let baseURL: URL
         public let modelID: String
         public let systemPrompt: String
+        public let useJSONObjectFormat: Bool
+        public let enableContextBrief: Bool
     }
 
     public enum Engine: Codable, Equatable, Sendable {
@@ -113,9 +179,12 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
     }
 
     public init(baseURL: URL, modelID: String, targetLanguage: String, serviceID: UUID? = nil,
-                batchSize: Int = Self.defaultBatchSize, systemPrompt: String = Self.defaultSystemPrompt) throws {
+                batchSize: Int = Self.defaultBatchSize, systemPrompt: String = Self.defaultSystemPrompt,
+                useJSONObjectFormat: Bool = false, enableContextBrief: Bool = false) throws {
         engine = .openAICompatible(APIConfiguration(serviceID: serviceID, baseURL: baseURL,
-                                                    modelID: modelID, systemPrompt: systemPrompt))
+                                                    modelID: modelID, systemPrompt: systemPrompt,
+                                                    useJSONObjectFormat: useJSONObjectFormat,
+                                                    enableContextBrief: enableContextBrief))
         self.targetLanguage = targetLanguage
         self.batchSize = batchSize
         try validate()
@@ -157,10 +226,12 @@ public enum DomainValidationError: Error, LocalizedError, Equatable {
     case invalidMediaIdentity
     case emptyModelID
     case invalidSourceLanguage
+    case invalidTranscriptionPrompt
     case invalidAppleSpeechSettings
     case invalidTranslationSettings
     case invalidTranslationBatchSize
     case emptyTranslationSystemPrompt
+    case invalidTranslationBrief
     case invalidCue(UUID)
     case invalidTranslation(UUID)
     case sourceRevisionOverflow(UUID)
@@ -176,8 +247,10 @@ public enum DomainValidationError: Error, LocalizedError, Equatable {
         case .emptyModelID: String(localized: "转写模型不能为空。", bundle: voxlineLocalizationBundle)
         case .invalidAppleSpeechSettings: String(localized: "Apple 转写配置无效，请重新选择原文语言。", bundle: voxlineLocalizationBundle)
         case .invalidSourceLanguage: String(localized: "请选择自动识别或明确的原文语言。", bundle: voxlineLocalizationBundle)
+        case .invalidTranscriptionPrompt: String(localized: "转写提示词不能超过 1000 字节。", bundle: voxlineLocalizationBundle)
         case .invalidTranslationBatchSize: String(localized: "每批字幕数量必须是正整数。", bundle: voxlineLocalizationBundle)
         case .emptyTranslationSystemPrompt: String(localized: "系统提示词不能为空。", bundle: voxlineLocalizationBundle)
+        case .invalidTranslationBrief: String(localized: "术语表包含空条目或重复原文。", bundle: voxlineLocalizationBundle)
         case .invalidTranslationSettings: String(localized: "翻译设置无效。请检查服务地址与模型。", bundle: voxlineLocalizationBundle)
         case .invalidCue: String(localized: "字幕包含空白原文、无效时间或无效原文版本。", bundle: voxlineLocalizationBundle)
         case .invalidTranslation: String(localized: "译文内容、原文版本或错误原因无效。", bundle: voxlineLocalizationBundle)

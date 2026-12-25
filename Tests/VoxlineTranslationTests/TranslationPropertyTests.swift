@@ -17,7 +17,7 @@ private struct TranslationRNG {
 
 @Suite("Translation request property invariants")
 struct TranslationPropertyTests {
-    @Test func reorderedInputsNeverCrashAndPayloadRespects12000ByteCeiling() throws {
+    @Test func reorderedInputsNeverCrashAndPayloadRespectsByteCeiling() throws {
         var rng = TranslationRNG(seed: 0x72A0_0001)
 
         for trial in 0..<150 {
@@ -47,8 +47,8 @@ struct TranslationPropertyTests {
             let payload = try request.payload(targetLanguage: "zh-Hans")
             #expect(payload.count <= SubtitleTranslationBatchPlanner.maximumPayloadBytes, "Trial \(trial)")
             let body = try #require(try JSONSerialization.jsonObject(with: payload) as? [String: Any])
-            let subtitles = try #require(body["subtitles"] as? [[String: String]])
-            #expect(subtitles.map { $0["id"] } == inputs.map { $0.cueID.uuidString })
+            let subtitles = try #require(body["subtitles"] as? [[String: Any]])
+            #expect(subtitles.compactMap { $0["id"] as? String } == inputs.map { $0.cueID.uuidString })
         }
     }
 }

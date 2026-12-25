@@ -25,12 +25,7 @@ public actor AudioExtractor {
     public init(directory: URL? = nil) { self.directory = directory }
 
     public func extract(mediaURL: URL, mediaID: UUID, identity: MediaIdentity,
-                        onProgress: @Sendable (AudioExtractionProgress) -> Void = { _ in }) async throws -> ExtractedAudio {
-        try await extract(mediaURL: mediaURL, mediaID: mediaID, identity: identity, onChunk: nil, onProgress: onProgress)
-    }
-
-    public func extract(mediaURL: URL, mediaID: UUID, identity: MediaIdentity,
-                        onChunk: (@Sendable (TranscriptionAudio) async throws -> Void)?,
+                        onChunk: (@Sendable (TranscriptionAudio) async throws -> Void)? = nil,
                         onProgress: @Sendable (AudioExtractionProgress) -> Void = { _ in }) async throws -> ExtractedAudio {
         try Task.checkCancellation()
         // Yielding a chunk suspends this actor while its cache is still being written.
@@ -166,11 +161,46 @@ public actor AudioExtractor {
         var writer: AVAudioFile?
         var chunkStart: Int64 = 0
         var chunkFrames: Int64 = 0
+        var tailSamples: [Float] = []
         // On a long stream expose one Whisper window promptly, then amortize later provider calls.
         let firstLimit: Int64 = onChunk != nil && sourceEndFrame > 2 * Self.maximumChunkFrames
             ? 30 * 16_000 : Self.maximumChunkFrames
+        func chunkLimit() -> Int64 { records.isEmpty ? firstLimit : Self.maximumChunkFrames }
+        func pauseSearchFrames(for limit: Int64) -> Int64 { min(limit / 3, 15 * 16_000) }
+        func openWriter(at rawStart: Int64) throws {
+            // Align new chunk starts to whole-millisecond boundaries (multiples of 16 frames) so ms slicing stays sample-accurate.
+            let subMillisecondLead = Int(rawStart % 16)
+            chunkStart = rawStart - Int64(subMillisecondLead)
+            chunkFrames = 0
+            writer = try AVAudioFile(forWriting: Self.chunkURL(in: root, index: records.count),
+                                     settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            if subMillisecondLead > 0 {
+                destination.initialize(repeating: 0, count: subMillisecondLead)
+                buffer.frameLength = AVAudioFrameCount(subMillisecondLead)
+                try writer?.write(from: buffer)
+                chunkFrames += Int64(subMillisecondLead)
+            }
+        }
+        func writeSlice(_ slice: ArraySlice<Float>) throws {
+            var cursor = slice.startIndex
+            while cursor < slice.endIndex {
+                let count = min(slice.endIndex - cursor, Int(buffer.frameCapacity))
+                slice[cursor..<(cursor + count)].withUnsafeBufferPointer { src in
+                    destination.update(from: src.baseAddress!, count: count)
+                }
+                buffer.frameLength = AVAudioFrameCount(count)
+                guard let writer else { throw AudioExtractionError.invalidPCM }
+                try writer.write(from: buffer)
+                chunkFrames += Int64(count)
+                cursor += count
+            }
+        }
         // Persist a closed WAV before exposing it. Only a completed reader can promote the manifest.
-        func finishChunk() throws -> TranscriptionAudio {
+        func finishChunk(flushingTail: Bool) throws -> TranscriptionAudio {
+            if flushingTail && !tailSamples.isEmpty {
+                try writeSlice(tailSamples[...])
+                tailSamples.removeAll(keepingCapacity: true)
+            }
             writer = nil
             try checkSource()
             let chunk = AudioExtractionRecord.Chunk(sourceStartFrame: chunkStart, frameCount: chunkFrames)
@@ -179,6 +209,24 @@ public actor AudioExtractor {
             let record = AudioExtractionRecord(formatVersion: 1, identity: identity, chunks: records)
             try JSONEncoder().encode(record).write(to: partialURL, options: .atomic)
             return try chunk.audio(in: root, index: records.count - 1)
+        }
+        func finishAtPauseBoundary() throws -> TranscriptionAudio {
+            let maxPrefix = max(0, Int(chunkLimit() - chunkFrames))
+            let splitIndex = min(
+                tailSamples.withUnsafeBufferPointer { SpeechActivityDetector.findBestSplitFrame(in: $0) },
+                maxPrefix
+            )
+            let splitPrefix = tailSamples[..<splitIndex]
+            let carryover = splitIndex < tailSamples.count ? Array(tailSamples[splitIndex...]) : []
+            if !splitPrefix.isEmpty { try writeSlice(splitPrefix) }
+            let nextStart = chunkStart + chunkFrames
+            tailSamples.removeAll(keepingCapacity: true)
+            let chunk = try finishChunk(flushingTail: false)
+            if !carryover.isEmpty {
+                try openWriter(at: nextStart)
+                try writeSlice(carryover[...])
+            }
+            return chunk
         }
         onProgress(.extracting(fraction: Double(expectedFrame ?? 0) / Double(sourceEndFrame)))
         let clock = ContinuousClock()
@@ -228,13 +276,21 @@ public actor AudioExtractor {
             if let expectedFrame, packetStart > expectedFrame + 1 {
                 switch Self.resolveGap(expectedFrame: expectedFrame, packetStart: packetStart, hasOpenChunk: writer != nil) {
                 case .bridgeSilence(let gap):
-                    destination.initialize(repeating: 0, count: gap)
-                    buffer.frameLength = AVAudioFrameCount(gap)
-                    try writer?.write(from: buffer)
-                    chunkFrames += Int64(gap)
+                    if !tailSamples.isEmpty {
+                        tailSamples.append(contentsOf: repeatElement(0, count: gap))
+                        if chunkFrames + Int64(tailSamples.count) >= chunkLimit() {
+                            let chunk = try finishAtPauseBoundary()
+                            try await onChunk?(chunk)
+                        }
+                    } else {
+                        destination.initialize(repeating: 0, count: gap)
+                        buffer.frameLength = AVAudioFrameCount(gap)
+                        try writer?.write(from: buffer)
+                        chunkFrames += Int64(gap)
+                    }
                 case .splitChunk:
-                    if chunkFrames > 0 {
-                        let chunk = try finishChunk()
+                    if chunkFrames > 0 || !tailSamples.isEmpty {
+                        let chunk = try finishChunk(flushingTail: true)
                         try await onChunk?(chunk)
                     }
                 }
@@ -242,33 +298,32 @@ public actor AudioExtractor {
             var offset = 0
             while offset < playableFrames {
                 try Task.checkCancellation()
-                if writer == nil {
-                    let rawStart = packetStart + Int64(offset)
-                    // Align new chunk starts to whole-millisecond boundaries (multiples of 16 frames) so ms slicing stays sample-accurate.
-                    let subMillisecondLead = Int(rawStart % 16)
-                    chunkStart = rawStart - Int64(subMillisecondLead)
-                    writer = try AVAudioFile(forWriting: Self.chunkURL(in: root, index: records.count),
-                                             settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-                    if subMillisecondLead > 0 {
-                        destination.initialize(repeating: 0, count: subMillisecondLead)
-                        buffer.frameLength = AVAudioFrameCount(subMillisecondLead)
-                        try writer?.write(from: buffer)
-                        chunkFrames += Int64(subMillisecondLead)
-                    }
-                }
-                let limit = records.isEmpty ? firstLimit : Self.maximumChunkFrames
-                let count = min(playableFrames - offset, Int(limit - chunkFrames), Int(buffer.frameCapacity))
+                if writer == nil { try openWriter(at: packetStart + Int64(offset)) }
+                let limit = chunkLimit()
+                let searchWindow = pauseSearchFrames(for: limit)
+                let directLimit = limit - searchWindow
+                let totalInChunk = chunkFrames + Int64(tailSamples.count)
+                let count = min(playableFrames - offset, Int(limit - totalInChunk), Int(buffer.frameCapacity))
                 guard CMBlockBufferCopyDataBytes(block, atOffset: (leadingSkip + offset) * MemoryLayout<Float>.size,
                     dataLength: count * MemoryLayout<Float>.size, destination: destination) == kCMBlockBufferNoErr else {
                     throw AudioExtractionError.invalidPCM
                 }
-                buffer.frameLength = AVAudioFrameCount(count)
-                guard writer != nil else { throw AudioExtractionError.invalidPCM }
-                try writer?.write(from: buffer)
+                if chunkFrames < directLimit && tailSamples.isEmpty {
+                    let directCount = min(count, Int(directLimit - chunkFrames))
+                    buffer.frameLength = AVAudioFrameCount(directCount)
+                    guard let writer else { throw AudioExtractionError.invalidPCM }
+                    try writer.write(from: buffer)
+                    chunkFrames += Int64(directCount)
+                    if directCount < count {
+                        tailSamples.append(contentsOf: UnsafeBufferPointer(start: destination.advanced(by: directCount),
+                                                                           count: count - directCount))
+                    }
+                } else {
+                    tailSamples.append(contentsOf: UnsafeBufferPointer(start: destination, count: count))
+                }
                 offset += count
-                chunkFrames += Int64(count)
-                if chunkFrames == limit, packetStart + Int64(offset) < sourceEndFrame {
-                    let chunk = try finishChunk()
+                if chunkFrames + Int64(tailSamples.count) == limit, packetStart + Int64(offset) < sourceEndFrame {
+                    let chunk = try finishAtPauseBoundary()
                     try await onChunk?(chunk)
                 }
             }
@@ -285,7 +340,7 @@ public actor AudioExtractor {
         }
         try Task.checkCancellation()
         guard reader.status == .completed else { throw reader.error ?? AudioExtractionError.incompleteDecode }
-        let last = chunkFrames > 0 ? try finishChunk() : nil
+        let last = (chunkFrames > 0 || !tailSamples.isEmpty) ? try finishChunk(flushingTail: true) : nil
         guard !records.isEmpty else { throw AudioExtractionError.emptyAudio }
         try checkSource()
         let result = try AudioExtractionRecord(formatVersion: 1, identity: identity, chunks: records)

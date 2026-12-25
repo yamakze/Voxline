@@ -1,7 +1,22 @@
 import Foundation
 
+/// Immutable per-run hints owned by the workflow queue so providers remain stateless across chunks.
+public struct TranscriptionRunContext: Equatable, Sendable {
+    public let lockedLanguage: String?
+    public let previousText: String?
+    public let splitWindows: Bool
+
+    public static let empty = Self()
+
+    public init(lockedLanguage: String? = nil, previousText: String? = nil, splitWindows: Bool = false) {
+        self.lockedLanguage = lockedLanguage
+        self.previousText = previousText
+        self.splitWindows = splitWindows
+    }
+}
+
 public protocol TranscriptionProvider: Sendable {
-    func transcribe(audio: TranscriptionAudio) async throws -> TranscriptionEvidence
+    func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext) async throws -> TranscriptionEvidence
 }
 
 public struct TranscriptionAudio: Sendable {
@@ -27,16 +42,19 @@ public struct RawTranscriptionSegment: Codable, Equatable, Sendable {
     public let endSeconds: Double
     public let text: String
     public let words: [RawWordTiming]?
+    public let speaker: String?
     public let averageLogProbability: Double?
     public let noSpeechProbability: Double?
     public let timingSource: TranscriptionTimingSource?
 
     public init(startSeconds: Double, endSeconds: Double, text: String, words: [RawWordTiming]?,
-                averageLogProbability: Double? = nil, noSpeechProbability: Double? = nil, timingSource: TranscriptionTimingSource? = nil) {
+                speaker: String? = nil, averageLogProbability: Double? = nil,
+                noSpeechProbability: Double? = nil, timingSource: TranscriptionTimingSource? = nil) {
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
         self.text = text
         self.words = words
+        self.speaker = speaker?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.averageLogProbability = averageLogProbability
         self.noSpeechProbability = noSpeechProbability
         self.timingSource = timingSource
@@ -44,10 +62,14 @@ public struct RawTranscriptionSegment: Codable, Equatable, Sendable {
 
     public static func == (lhs: Self, rhs: Self) -> Bool {
         evidenceNumberEqual(lhs.startSeconds, rhs.startSeconds) && evidenceNumberEqual(lhs.endSeconds, rhs.endSeconds) &&
-        lhs.text == rhs.text && lhs.words == rhs.words &&
+        lhs.text == rhs.text && lhs.words == rhs.words && lhs.speaker == rhs.speaker &&
         evidenceNumberEqual(lhs.averageLogProbability, rhs.averageLogProbability) &&
         evidenceNumberEqual(lhs.noSpeechProbability, rhs.noSpeechProbability) && lhs.timingSource == rhs.timingSource
     }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 public struct RawWordTiming: Codable, Equatable, Sendable {
@@ -117,6 +139,7 @@ public struct TranscriptionEvidence: Codable, Equatable, Sendable {
     public let settings: TranscriptionSettings
     public let sourceStartMilliseconds: Int64
     public let durationMilliseconds: Int64
+    public var detectedLanguage: String?
     public var windows: [TranscriptionWindowEvidence]
     public var segments: [RawTranscriptionSegment]
     public var partialDecodedText: String?
@@ -129,6 +152,7 @@ public struct TranscriptionEvidence: Codable, Equatable, Sendable {
         self.settings = settings
         sourceStartMilliseconds = audio.sourceStartMilliseconds
         durationMilliseconds = audio.durationMilliseconds
+        detectedLanguage = nil
         windows = []
         segments = []
         partialDecodedText = nil

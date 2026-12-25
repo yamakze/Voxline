@@ -100,7 +100,7 @@ public enum SubtitleSegmenter {
                 guard segmentStart >= previousSpeechEnd else { throw SubtitleSegmentationError.invalidSegment(segmentIndex) }
                 previousSpeechEnd = segmentEnd
                 let cue = try timedCue(sourceID: sourceID, segmentIndex: segmentIndex, wordIndex: nil,
-                                       start: segmentStart, end: segmentEnd, text: raw.text)
+                                       start: segmentStart, end: segmentEnd, text: raw.text, speaker: raw.speaker)
                 entries.append(SegmentedSubtitle(cue: cue, segmentIndex: segmentIndex, wordRange: nil,
                                                  alignment: .segment, reviewReasons: [.missingWordTiming]))
                 continue
@@ -164,7 +164,7 @@ public enum SubtitleSegmenter {
                 let cueEnd = words[start..<end].reduce(words[start].endSeconds) { max($0, $1.endSeconds) }
                 let cue = try timedCue(sourceID: sourceID, segmentIndex: segmentIndex, wordIndex: start,
                                        start: words[start].startSeconds, end: cueEnd,
-                                       text: words[start..<end].map(\.text).joined())
+                                       text: words[start..<end].map(\.text).joined(), speaker: raw.speaker)
                 entries.append(SegmentedSubtitle(cue: cue, segmentIndex: segmentIndex, wordRange: start..<end,
                                                  alignment: .words, reviewReasons: []))
                 start = end
@@ -210,7 +210,7 @@ public enum SubtitleSegmenter {
 
     /// The source ID identifies an immutable transcription chunk; the first source word anchors each cue.
     private static func timedCue(sourceID: UUID, segmentIndex: Int, wordIndex: Int?,
-                                 start: Double, end: Double, text: String) throws -> SubtitleCue {
+                                 start: Double, end: Double, text: String, speaker: String?) throws -> SubtitleCue {
         guard segmentIndex <= 0xFFFFFF, wordIndex.map({ $0 < Int(UInt32.max) }) != false,
               // Tolerate up to -50 ms rounding jitter from Whisper window alignment before clamping.
               start >= -0.05, end * 1000 < Double(Int64.max) else { throw SubtitleSegmentationError.invalidRange }
@@ -227,7 +227,7 @@ public enum SubtitleSegmenter {
             throw SubtitleSegmentationError.invalidCueTiming(segmentIndex)
         }
         return try SubtitleCue(id: id, startMilliseconds: max(0, startMilliseconds), endMilliseconds: endMilliseconds,
-                               sourceText: String(trimmed))
+                               sourceText: String(trimmed), speaker: speaker)
     }
 
     @inline(__always)
@@ -265,7 +265,7 @@ public enum SubtitleSegmenter {
     }
 
     /// CJK/full-width graphemes count as two columns; this is a text budget, not font measurement.
-    static func visualWidth(_ text: String) -> Int {
+    public static func visualWidth(_ text: String) -> Int {
         text.reduce(0) { width, character in
             width + (isDoubleWidth(character) ? 2 : 1)
         }

@@ -56,10 +56,11 @@ struct ImportedSubtitleQueueTests {
 
 private actor ForbiddenRecognition: MediaTranscriptionPipeline {
     var calls = 0
-    func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
+    func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
+                        yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
         calls += 1; throw CheckpointError.incompleteWork
     }
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, context: TranscriptionRunContext,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         calls += 1; throw CheckpointError.incompleteWork
     }

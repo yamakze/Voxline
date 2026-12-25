@@ -25,6 +25,7 @@
 "正在准备转写" = "Preparing transcription";
 "正在提取音频" = "Extracting audio";
 "正在检查与提取音频" = "Checking and extracting audio";
+"正在生成全局简报与术语表" = "Generating brief and glossary";
 "正在翻译 %lld%%" = "Translating %1$lld%%";
 "正在转写 %lld%%" = "Transcribing %1$lld%%";
 "正在转写" = "Transcribing";

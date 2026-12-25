@@ -11,7 +11,8 @@ public struct TranslationServicesSettingsView: View {
         self.onBindService = onBindService
         if let api = referencedSettings?.api, let id = api.serviceID, let settings = referencedSettings {
             referencedService = .init(id: id, name: api.modelID, baseURL: api.baseURL, modelID: api.modelID,
-                                      batchSize: settings.batchSize, systemPrompt: api.systemPrompt)
+                                      batchSize: settings.batchSize, systemPrompt: api.systemPrompt,
+                                      useJSONObjectFormat: api.useJSONObjectFormat, enableContextBrief: api.enableContextBrief)
         }
     }
 

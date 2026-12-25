@@ -12,11 +12,12 @@ struct EndToEndSmokeTests {
     private struct StubTranscriptionPipeline: MediaTranscriptionPipeline {
         let base: ConfiguredMediaTranscriptionPipeline
 
-        func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
-            try await base.extract(item: item, progress: progress)
+        func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
+                            yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
+            try await base.extractBatches(item: item, progress: progress, yield: yield)
         }
 
-        func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
+        func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, context: TranscriptionRunContext,
                         progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
             progress(.decoding(tokenCount: 2))
             var evidence = TranscriptionEvidence(settings: settings, audio: audio)

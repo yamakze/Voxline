@@ -22,12 +22,14 @@ struct ProofreadingCueRow: View {
 
     let onSeek: (Int64) -> Void
     let onRetranslate: (SubtitleCue) -> Void
+    let onPolish: (SubtitleCue) -> Void
     var onSaveEdit: (() -> Void)? = nil
     let onDelete: (SubtitleCue) -> Void
 
     private var appearance: AppearanceManager { AppearanceManager.shared }
     private var isEditing: Bool { onSaveEdit != nil && session.editingSnapshot?.id == cue.id }
     private var actionsDisabled: Bool { isTaskRunning || session.editingSnapshot?.id != nil }
+    private var issues: [SubtitleQualityIssue] { session.qualityIssues[cue.id] ?? [] }
 
     var body: some View {
         let density = appearance.cueDensity
@@ -107,10 +109,33 @@ struct ProofreadingCueRow: View {
                     .focused($field, equals: .translation)
                     #endif
             } else {
-                CueLines(cue: cue, isActive: isActive, previewKind: session.previewKind,
-                         readingMode: session.readingMode)
-                    .contentShape(Rectangle())
-                    .onTapGesture { onSeek(cue.startMilliseconds) }
+                VStack(alignment: .leading, spacing: 4) {
+                    if cue.speaker != nil || !issues.isEmpty {
+                        HStack(spacing: 6) {
+                            if let speaker = cue.speaker {
+                                Text(speaker)
+                                    .font(.caption2.weight(.medium))
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(Color.secondary.opacity(0.14), in: .capsule)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if !issues.isEmpty {
+                                let tooltip = issues.map(\.summary).joined(separator: "\n")
+                                Label(L("待润色"), systemImage: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                    .foregroundStyle(.orange)
+                                    .accessibilityLabel(tooltip)
+                                    #if os(macOS)
+                                    .help(tooltip)
+                                    #endif
+                            }
+                        }
+                    }
+                    CueLines(cue: cue, isActive: isActive, previewKind: session.previewKind,
+                             readingMode: session.readingMode)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture { onSeek(cue.startMilliseconds) }
             }
         }
         #if os(macOS)
@@ -139,6 +164,9 @@ struct ProofreadingCueRow: View {
         if canRetranslate {
             Divider()
             Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { onRetranslate(cue) }.disabled(actionsDisabled)
+            if cue.hasTranslation {
+                Button(L("润色"), systemImage: "sparkles") { onPolish(cue) }.disabled(actionsDisabled)
+            }
         }
         Divider()
         Button(L("复制原文"), systemImage: "doc.on.doc") { copyText(cue.sourceText) }

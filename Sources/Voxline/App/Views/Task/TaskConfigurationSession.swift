@@ -21,6 +21,7 @@ final class TaskConfigurationSession {
     var modelID: String
     var languageMode: TranscriptionSettings.LanguageMode
     var languageCode: String
+    var transcriptionPrompt: String
     enum TranslationEngineChoice { case api, apple }
     var translationEngine: TranslationEngineChoice
     var appleSourceLanguage: String
@@ -31,6 +32,8 @@ final class TaskConfigurationSession {
     var targetLanguage: String
     var translationBatchSize: Int
     var translationSystemPrompt: String
+    var translationUseJSONObjectFormat: Bool
+    var translationEnableContextBrief: Bool
 
     var existingItems: [TaskMediaItem]
     var candidates: [ImportCandidate] = []
@@ -70,6 +73,7 @@ final class TaskConfigurationSession {
         speechLanguage = speech ? value.parameters.transcription.languageCode ?? "" : ""
         languageMode = speech ? .automatic : value.parameters.transcription.languageMode
         languageCode = speech ? "en" : value.parameters.transcription.languageCode ?? "en"
+        transcriptionPrompt = speech ? "" : value.parameters.transcription.prompt ?? ""
         if case .appleTranslation(let source) = value.parameters.translation?.engine {
             translationEngine = .apple
             appleSourceLanguage = source
@@ -85,6 +89,8 @@ final class TaskConfigurationSession {
         targetLanguage = value.parameters.translation?.targetLanguage ?? "zh-Hans"
         translationBatchSize = value.parameters.translation?.batchSize ?? TranslationSettings.defaultBatchSize
         translationSystemPrompt = value.parameters.translation?.api?.systemPrompt ?? TranslationSettings.defaultSystemPrompt
+        translationUseJSONObjectFormat = value.parameters.translation?.api?.useJSONObjectFormat ?? false
+        translationEnableContextBrief = value.parameters.translation?.api?.enableContextBrief ?? false
         existingItems = value.items
     }
 
@@ -155,7 +161,7 @@ final class TaskConfigurationSession {
             if cloudStore.isLoading || cloudStore.isSaving { return L("云端转写服务配置正在读取或保存。") }
             if let error = cloudStore.errorMessage { return error }
             guard let cloudService else { return L("开启云端转写需选择已配置的转写服务。") }
-            do { _ = try cloudService.settings(languageCode: cloudLanguage) }
+            do { _ = try cloudService.settings(languageCode: cloudLanguage, prompt: transcriptionPrompt) }
             catch { return error.localizedDescription }
         }
         if translates && translationEngine == .api {
@@ -189,13 +195,15 @@ final class TaskConfigurationSession {
                                                   languageMode: .specified, languageCode: speechLanguage)
         } else if transcriptionProvider == .whisperKit {
             transcription = TranscriptionSettings(provider: .whisperKit, modelID: modelID, languageMode: languageMode,
-                                                  languageCode: languageMode == .specified ? languageCode : nil)
+                                                  languageCode: languageMode == .specified ? languageCode : nil,
+                                                  prompt: transcriptionPrompt)
         } else if let frozenCloud {
             transcription = TranscriptionSettings(provider: .openAICompatible, modelID: originalTask.parameters.transcription.modelID,
-                                                  languageMode: languageMode, languageCode: cloudLanguage, cloud: frozenCloud)
+                                                  languageMode: languageMode, languageCode: cloudLanguage,
+                                                  prompt: transcriptionPrompt, cloud: frozenCloud)
         } else {
             guard let cloudService else { throw CloudTranscriptionError.unconfiguredService }
-            transcription = try cloudService.settings(languageCode: cloudLanguage)
+            transcription = try cloudService.settings(languageCode: cloudLanguage, prompt: transcriptionPrompt)
         }
 
         var translation: TranslationSettings?
@@ -213,7 +221,9 @@ final class TaskConfigurationSession {
                 modelID: translationModel,
                 targetLanguage: targetLanguage,
                 serviceID: serviceID,
-                batchSize: translationBatchSize, systemPrompt: translationSystemPrompt
+                batchSize: translationBatchSize, systemPrompt: translationSystemPrompt,
+                useJSONObjectFormat: translationUseJSONObjectFormat,
+                enableContextBrief: translationEnableContextBrief
             )
         }
 

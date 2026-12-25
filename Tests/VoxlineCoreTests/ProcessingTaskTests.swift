@@ -84,6 +84,9 @@ struct ProcessingTaskTests {
         #expect(throws: DomainValidationError.unsupportedVersion(8)) {
             try TaskDocumentCodec.decode(Data(#"{"formatVersion":8}"#.utf8))
         }
+        #expect(throws: DomainValidationError.unsupportedVersion(9)) {
+            try TaskDocumentCodec.decode(Data(#"{"formatVersion":9}"#.utf8))
+        }
         #expect(throws: DomainValidationError.unsupportedVersion(99)) {
             try TaskDocumentCodec.decode(Data(#"{"formatVersion":99,"unknown":true}"#.utf8))
         }

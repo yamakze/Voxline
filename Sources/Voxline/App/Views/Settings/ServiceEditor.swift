@@ -4,6 +4,8 @@ import VoxlineTranslation
 
 struct TranslationOptions<BatchSize: View>: View {
     @Binding var prompt: String
+    @Binding var useJSONObjectFormat: Bool
+    @Binding var enableContextBrief: Bool
     @ViewBuilder let batchSize: () -> BatchSize
     @State private var expanded = false
 
@@ -16,6 +18,8 @@ struct TranslationOptions<BatchSize: View>: View {
                     .keyboardType(.numberPad)
                     #endif
             }
+            Toggle(L("译前生成全局简报与术语表"), isOn: $enableContextBrief)
+            Toggle(L("强制 JSON 对象输出"), isOn: $useJSONObjectFormat)
             LabeledContent(L("系统提示词")) {
                 VStack(alignment: .trailing, spacing: 4) {
                     BorderedTextEditor(text: $prompt, minHeight: 75, font: .callout)
@@ -31,11 +35,17 @@ private extension CloudTranscriptionProtocol {
     var preset: (url: String, model: String, nameHint: String, modelHint: String) {
         switch self {
         case .audioTranscriptions:
-            ("https://api.openai.com/v1", "whisper-1", L("例如 OpenAI / 自建 Whisper"), L("例如 whisper-1 / 自建模型名"))
+            ("https://api.openai.com/v1", "whisper-1", L("例如 OpenAI / Groq / 自建 Whisper"), L("例如 whisper-1 / whisper-large-v3-turbo"))
+        case .openAIDiarize:
+            ("https://api.openai.com/v1", "gpt-4o-transcribe-diarize", L("例如 OpenAI 说话人转写"), L("例如 gpt-4o-transcribe-diarize"))
+        case .deepgram:
+            ("https://api.deepgram.com/v1", "nova-3", L("例如 Deepgram"), L("例如 nova-3"))
+        case .elevenLabs:
+            ("https://api.elevenlabs.io/v1", "scribe_v2", L("例如 ElevenLabs"), L("例如 scribe_v2"))
         case .geminiAudioChat:
             ("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-flash", L("例如 Google Gemini"), L("例如 gemini-2.5-flash"))
-        case .qwenAudioChat:
-            ("https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen3-asr-flash", L("例如 阿里百炼 / 通义千问"), L("例如 qwen3-asr-flash"))
+        case .qwenDashScope:
+            ("https://dashscope.aliyuncs.com/api/v1", "qwen3-asr-flash", L("例如 阿里百炼 / 通义千问"), L("例如 qwen3-asr-flash"))
         }
     }
 }
@@ -56,6 +66,8 @@ struct ServiceEditor: View {
     @State private var model: String
     @State private var batchSize = String(TranslationSettings.defaultBatchSize)
     @State private var prompt = TranslationSettings.defaultSystemPrompt
+    @State private var useJSONObjectFormat = false
+    @State private var enableContextBrief = false
     @State private var key = ""
     @State private var loadingKey: Bool
     @State private var keyReadFailed = false
@@ -83,6 +95,8 @@ struct ServiceEditor: View {
             if let service {
                 _batchSize = State(initialValue: String(service.batchSize))
                 _prompt = State(initialValue: service.systemPrompt)
+                _useJSONObjectFormat = State(initialValue: service.useJSONObjectFormat)
+                _enableContextBrief = State(initialValue: service.enableContextBrief)
             }
             _loadingKey = State(initialValue: TranslationServiceStore.shared.services.contains { $0.id == service?.id })
         }
@@ -98,7 +112,7 @@ struct ServiceEditor: View {
 
     var body: some View {
         ModalSheetScaffold(title: title, icon: speech ? "waveform" : "character.book.closed",
-                           width: speech ? 480 : 500, minHeight: speech ? 400 : 480, maxHeight: speech ? nil : 620) {
+                           width: speech ? 480 : 500, minHeight: speech ? 400 : 480, maxHeight: speech ? nil : 660) {
             Form {
                 Section(L("服务接入")) {
                     if speech {
@@ -110,7 +124,7 @@ struct ServiceEditor: View {
                             if address.isEmpty || address == old.preset.url { address = new.preset.url }
                         }
                     }
-                    TextField(L("名称"), text: $name, prompt: Text(speech ? protocolKind.preset.nameHint : L("例如 OpenAI / DeepSeek")))
+                    TextField(L("名称"), text: $name, prompt: Text(speech ? protocolKind.preset.nameHint : L("例如 OpenAI / DeepSeek / Ollama")))
                     TextField(speech ? L("API 根地址") : L("接口地址"), text: $address, prompt: Text(protocolKind.preset.url))
                         #if os(iOS)
                         .keyboardType(.URL)
@@ -119,7 +133,10 @@ struct ServiceEditor: View {
                     if loadingKey { ProgressView(L("正在读取密钥…")) }
                     else { PasswordVisibilityField(L("API 密钥（选填）"), text: $key) }
                     if keyReadFailed { Button(L("重新读取密钥")) { Task { await loadKey() } } }
-                    if !speech { TranslationOptions(prompt: $prompt) { TextField("", text: $batchSize) } }
+                    if !speech {
+                        TranslationOptions(prompt: $prompt, useJSONObjectFormat: $useJSONObjectFormat,
+                                           enableContextBrief: $enableContextBrief) { TextField("", text: $batchSize) }
+                    }
                 }
                 #if os(iOS)
                 if !speech { Section { HStack { connectionControls } } }
@@ -197,7 +214,9 @@ struct ServiceEditor: View {
             throw DomainValidationError.invalidTranslationBatchSize
         }
         let config = TranslationServiceConfig(id: id, name: name.trimmingCharacters(in: .whitespacesAndNewlines),
-            baseURL: try baseURL, modelID: model.trimmingCharacters(in: .whitespacesAndNewlines), batchSize: size, systemPrompt: prompt)
+            baseURL: try baseURL, modelID: model.trimmingCharacters(in: .whitespacesAndNewlines),
+            batchSize: size, systemPrompt: prompt,
+            useJSONObjectFormat: useJSONObjectFormat, enableContextBrief: enableContextBrief)
         try config.validate()
         return config
     }

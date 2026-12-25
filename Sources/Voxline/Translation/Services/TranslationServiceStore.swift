@@ -9,16 +9,40 @@ public struct TranslationServiceConfig: Identifiable, Codable, Equatable, Sendab
     public var modelID: String
     public var batchSize: Int
     public var systemPrompt: String
+    public var useJSONObjectFormat: Bool
+    public var enableContextBrief: Bool
 
     public init(id: UUID = UUID(), name: String, baseURL: URL, modelID: String,
-                batchSize: Int = TranslationSettings.defaultBatchSize, systemPrompt: String = TranslationSettings.defaultSystemPrompt) {
+                batchSize: Int = TranslationSettings.defaultBatchSize,
+                systemPrompt: String = TranslationSettings.defaultSystemPrompt,
+                useJSONObjectFormat: Bool = false, enableContextBrief: Bool = false) {
         self.id = id; self.name = name; self.baseURL = baseURL; self.modelID = modelID
         self.batchSize = batchSize; self.systemPrompt = systemPrompt
+        self.useJSONObjectFormat = useJSONObjectFormat
+        self.enableContextBrief = enableContextBrief
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, baseURL, modelID, batchSize, systemPrompt, useJSONObjectFormat, enableContextBrief
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(UUID.self, forKey: .id)
+        name = try values.decode(String.self, forKey: .name)
+        baseURL = try values.decode(URL.self, forKey: .baseURL)
+        modelID = try values.decode(String.self, forKey: .modelID)
+        batchSize = try values.decode(Int.self, forKey: .batchSize)
+        systemPrompt = try values.decode(String.self, forKey: .systemPrompt)
+        useJSONObjectFormat = try values.decodeIfPresent(Bool.self, forKey: .useJSONObjectFormat) ?? false
+        enableContextBrief = try values.decodeIfPresent(Bool.self, forKey: .enableContextBrief) ?? false
     }
 
     public func validate() throws {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw TranslationServiceError.emptyName }
-        _ = try TranslationSettings(baseURL: baseURL, modelID: modelID, targetLanguage: "zh-Hans", serviceID: id, batchSize: batchSize, systemPrompt: systemPrompt)
+        _ = try TranslationSettings(baseURL: baseURL, modelID: modelID, targetLanguage: "zh-Hans", serviceID: id,
+                                    batchSize: batchSize, systemPrompt: systemPrompt,
+                                    useJSONObjectFormat: useJSONObjectFormat, enableContextBrief: enableContextBrief)
     }
 }
 
@@ -62,7 +86,8 @@ public final class TranslationServiceStore: ServiceStore<TranslationServiceConfi
         isTesting = true
         defer { isTesting = false }
         let settings = try TranslationSettings(baseURL: service.baseURL, modelID: service.modelID, targetLanguage: "zh-Hans",
-                                               serviceID: service.id, batchSize: service.batchSize, systemPrompt: service.systemPrompt)
+                                               serviceID: service.id, batchSize: service.batchSize, systemPrompt: service.systemPrompt,
+                                               useJSONObjectFormat: service.useJSONObjectFormat, enableContextBrief: service.enableContextBrief)
         let cue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 1000, sourceText: "Connection check.")
         let input = try SubtitleTranslationRequest(inputs: [.init(cue)], cues: [cue])
         _ = try await OpenAICompatibleTranslationClient().translate(settings: settings, apiKey: apiKey, request: input)

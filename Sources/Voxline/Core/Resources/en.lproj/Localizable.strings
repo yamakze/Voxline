@@ -50,7 +50,8 @@
 "本设备未配置任务所用的转写服务。" = "Set up this task’s transcription service on this device.";
 "每批字幕数量必须是正整数。" = "The number of subtitles per batch must be a positive integer.";
 "没有可恢复的处理成果。" = "No saved processing results are available.";
-"百炼音频聊天" = "Bailian Audio Chat";
+"OpenAI 说话人转写" = "OpenAI Diarized Transcription";
+"百炼原生转写" = "Bailian Native ASR";
 "目标文件已存在。" = "The target file already exists.";
 "目标语言已改变，需要确认清除现有译文；原文、时间与转写成果保持。" = "Confirm that you want to delete existing translations. Changing the target language keeps the original subtitles, timing, and transcripts.";
 "第 %lld 个原始段不能生成有效的毫秒字幕时间，需人工校时。" = "Original segment %1$lld cannot produce valid millisecond timing. Adjust timing manually.";
@@ -83,7 +84,7 @@
 "转写模型不能为空。" = "The transcription model cannot be empty.";
 "转写音频超过当前服务的上传限制。" = "Audio exceeds the service upload limit.";
 "部分失败" = "Partial failure";
-"音频聊天需要不超过 8 秒的语音块。" = "Audio chat requires no more than 8 seconds of voice blocks.";
+"语音块不能超过 20 秒。" = "Speech chunks cannot exceed 20 seconds.";
 "项目包含重复的字幕 ID。" = "The project contains duplicate subtitle IDs.";
 
 "待翻译" = "Translation pending";
@@ -102,3 +103,9 @@
 "当前已有字幕，请确认替换。" = "Subtitles already exist. Confirm replacement.";
 "字幕开始时间顺序错误。" = "Subtitle start times are out of order.";
 "Apple 转写配置无效，请重新选择原文语言。" = "Invalid Apple Speech settings. Select the source language again.";
+"转写提示词不能超过 1000 字节。" = "Transcription prompt cannot exceed 1,000 bytes.";
+"术语表包含空条目或重复原文。" = "Glossary contains empty or duplicate source terms.";
+"译文相对时长偏长，建议精简表达。" = "Translation is dense for its display duration.";
+"术语“%@”未按术语表译为“%@”。" = "Term “%1$@” was not translated as “%2$@”.";
+"译文与原文相同，可能未翻译。" = "Translation matches source text and may be untranslated.";
+"译文包含疑似模型标签或格式残留。" = "Translation contains stray model tags or formatting.";

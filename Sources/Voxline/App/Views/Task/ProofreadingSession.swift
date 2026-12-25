@@ -9,13 +9,17 @@ final class ProofreadingSession {
     var previewKind: SRTOutputKind
     var searchQuery = ""
     private(set) var visibleCues: [SubtitleCue] = []
-    enum Filter { case all, pending, failed }
+    enum Filter { case all, pending, failed, flagged }
     var filter = Filter.all { didSet { filterTranscriptRows() } }
     private(set) var pendingCount = 0
     private(set) var failedCount = 0
+    private(set) var qualityIssues: [UUID: [SubtitleQualityIssue]] = [:]
+    var flaggedCount: Int { qualityIssues.count }
+    var flaggedCues: [SubtitleCue] { allCues.filter { qualityIssues[$0.id] != nil } }
     var hasUntranslatedCues: Bool { pendingCount + failedCount > 0 }
     var readingMode = false
     private var allCues: [SubtitleCue] = []
+    private var currentBrief: TranslationBrief?
     @ObservationIgnored private var positions: [UUID: Int] = [:]
     var errorMessage: String?
     var editingSnapshot: SubtitleCue?
@@ -26,6 +30,7 @@ final class ProofreadingSession {
     var sheet: ProofreadingSheet?
     var confirmingSpeechRecognition = false
     var retranslatingCues: [SubtitleCue]?
+    var polishingCues: [SubtitleCue]?
     private var lastEdit: (before: TaskMediaItem, after: TaskMediaItem)?
 
     init(previewKind: SRTOutputKind) {
@@ -34,12 +39,13 @@ final class ProofreadingSession {
 
     convenience init(item: TaskMediaItem?) {
         self.init(previewKind: item?.cues.contains(where: \.hasTranslation) == true ? .bilingual : .source)
-        updateSubtitles(item?.cues ?? [])
+        updateSubtitles(item?.cues ?? [], brief: item?.translationBrief)
     }
 
-    func updateSubtitles(_ cues: [SubtitleCue]) {
-        guard allCues != cues else { return }
+    func updateSubtitles(_ cues: [SubtitleCue], brief: TranslationBrief? = nil) {
+        guard allCues != cues || currentBrief != brief else { return }
         allCues = cues
+        currentBrief = brief
         var pending = 0, failed = 0
         positions.removeAll(keepingCapacity: true)
         positions.reserveCapacity(cues.count)
@@ -53,6 +59,7 @@ final class ProofreadingSession {
         }
         pendingCount = pending
         failedCount = failed
+        qualityIssues = SubtitleQualityInspector.inspect(cues: cues, brief: brief)
         filterTranscriptRows()
     }
 
@@ -70,9 +77,11 @@ final class ProofreadingSession {
     private func filterTranscriptRows() {
         if searchQuery.isEmpty && filter == .all { visibleCues = allCues; return }
         visibleCues = allCues.filter { cue in
-            switch (filter, cue.translation) {
-            case (.all, _), (.pending, .pending), (.failed, .failed): break
-            default: return false
+            switch filter {
+            case .all: break
+            case .pending: guard case .pending = cue.translation else { return false }
+            case .failed: guard case .failed = cue.translation else { return false }
+            case .flagged: guard qualityIssues[cue.id] != nil else { return false }
             }
             if searchQuery.isEmpty { return true }
             if cue.sourceText.localizedCaseInsensitiveContains(searchQuery) { return true }
@@ -107,9 +116,9 @@ final class ProofreadingSession {
         selectedCueIDs.removeAll()
     }
 
-    func retranslate(_ cues: [SubtitleCue], taskID: UUID, mediaID: UUID, queue: TaskProcessingQueue) {
+    func retranslate(_ cues: [SubtitleCue], taskID: UUID, mediaID: UUID, queue: TaskProcessingQueue, mode: TranslationMode = .translate) {
         do {
-            try queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: cues.map(\.id))
+            try queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: cues.map(\.id), mode: mode)
             endSelection()
         } catch { errorMessage = error.localizedDescription }
     }
@@ -152,7 +161,7 @@ final class ProofreadingSession {
     /// Also records commands whose checkpoint/source mutation was saved by the task library.
     func recordSavedChange(_ updated: TaskMediaItem, comparedTo original: TaskMediaItem) {
         if updated != original { lastEdit = (original, updated) }
-        updateSubtitles(updated.cues)
+        updateSubtitles(updated.cues, brief: updated.translationBrief)
         if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(updated.cues.map(\.id)) }
         errorMessage = nil
     }
@@ -164,7 +173,7 @@ final class ProofreadingSession {
     func undo(in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
         guard editingSnapshot == nil, let edit = lastEdit, edit.after == item else { throw CheckpointError.editedCue }
         try onCommit(edit.before, item)
-        updateSubtitles(edit.before.cues)
+        updateSubtitles(edit.before.cues, brief: edit.before.translationBrief)
         lastEdit = nil
         if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(edit.before.cues.map(\.id)) }
         errorMessage = nil

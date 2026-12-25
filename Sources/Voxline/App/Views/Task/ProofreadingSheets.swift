@@ -4,7 +4,7 @@ import VoxlineMedia
 import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
-    case original, translation, unmatched, offset, embedding, burnIn
+    case original, translation, unmatched, offset, embedding, burnIn, brief
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -15,10 +15,11 @@ enum ProofreadingSheet: Identifiable {
         case .offset: 3
         case .embedding: 4
         case .burnIn: 5
-        case .insertion: 6
-        case .timing: 7
-        case .splitting: 8
-        case .merging: 9
+        case .brief: 6
+        case .insertion: 7
+        case .timing: 8
+        case .splitting: 9
+        case .merging: 10
         }
     }
 }
@@ -38,8 +39,9 @@ struct ProofreadingSheets: ViewModifier {
             .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
                 await playback.loadMedia(for: item)
             }
-            .onChange(of: item.cues) { _, cues in session.updateSubtitles(cues); playback.updateSubtitles(cues) }
-            .onAppear { session.updateSubtitles(item.cues) }
+            .onChange(of: item.cues) { _, cues in session.updateSubtitles(cues, brief: item.translationBrief); playback.updateSubtitles(cues) }
+            .onChange(of: item.translationBrief) { _, brief in session.updateSubtitles(item.cues, brief: brief) }
+            .onAppear { session.updateSubtitles(item.cues, brief: item.translationBrief) }
             .task(id: session.searchQuery) { await session.refreshSearchResults() }
             .onDisappear { playback.releaseMedia() }
             .sheet(item: $session.sheet) { sheet in
@@ -60,6 +62,10 @@ struct ProofreadingSheets: ViewModifier {
                     }
                 case .embedding: SubtitleEmbeddingSheet(item: item, task: library.task(for: taskID))
                 case .burnIn: SubtitleBurnInSheet(item: item)
+                case .brief:
+                    TranslationBriefSheet(initialBrief: item.translationBrief) { brief in
+                        try edit { $0.translationBrief = brief }
+                    }
                 case .insertion(let time):
                     InsertSubtitleSheet(initialStartSeconds: time) { cue in try edit { try $0.insertSubtitle(cue) } }
                 case .timing(let cue):
@@ -94,6 +100,14 @@ struct ProofreadingSheets: ViewModifier {
                 titleVisibility: .visible, presenting: session.retranslatingCues) { selected in
                 Button(L("重译")) { session.retranslate(selected, taskID: taskID, mediaID: item.id, queue: queue) }
                 Button(L("取消"), role: .cancel) {}
+            }
+            .confirmationDialog(L("润色所选字幕？"),
+                isPresented: Binding(get: { session.polishingCues != nil }, set: { if !$0 { session.polishingCues = nil } }),
+                titleVisibility: .visible, presenting: session.polishingCues) { selected in
+                Button(L("润色")) { session.retranslate(selected, taskID: taskID, mediaID: item.id, queue: queue, mode: .polish) }
+                Button(L("取消"), role: .cancel) {}
+            } message: { selected in
+                Text(L("将结合上下文、时长与术语表对 \(selected.count) 句译文进行审校润色。"))
             }
     }
 

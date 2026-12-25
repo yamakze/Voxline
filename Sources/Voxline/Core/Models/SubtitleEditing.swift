@@ -44,9 +44,9 @@ public extension TaskMediaItem {
             throw DomainValidationError.invalidCue(original.id)
         }
         var first = try SubtitleCue(id: UUID(), startMilliseconds: original.startMilliseconds,
-            endMilliseconds: atMilliseconds, sourceText: firstSourceText)
+            endMilliseconds: atMilliseconds, sourceText: firstSourceText, speaker: original.speaker)
         var second = try SubtitleCue(id: UUID(), startMilliseconds: atMilliseconds,
-            endMilliseconds: original.endMilliseconds, sourceText: secondSourceText)
+            endMilliseconds: original.endMilliseconds, sourceText: secondSourceText, speaker: original.speaker)
         if !firstTranslationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             first.translation = .succeeded(text: firstTranslationText, sourceRevision: first.sourceRevision)
         }
@@ -66,8 +66,11 @@ public extension TaskMediaItem {
             throw SubtitleEditingError.nonAdjacentSelection
         }
         guard Array(cues[index..<(index + originals.count)]) == originals else { throw CheckpointError.editedCue }
+        let speakers = Set(originals.compactMap(\.speaker))
+        let sharedSpeaker = speakers.count == 1 && originals.allSatisfy { $0.speaker != nil } ? speakers.first : nil
         var merged = try SubtitleCue(id: UUID(), startMilliseconds: originals[0].startMilliseconds,
-            endMilliseconds: originals.reduce(originals[0].endMilliseconds) { max($0, $1.endMilliseconds) }, sourceText: sourceText)
+            endMilliseconds: originals.reduce(originals[0].endMilliseconds) { max($0, $1.endMilliseconds) },
+            sourceText: sourceText, speaker: sharedSpeaker)
         if !translationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             merged.translation = .succeeded(text: translationText, sourceRevision: merged.sourceRevision)
         }

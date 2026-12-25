@@ -14,6 +14,10 @@ enum WhisperModels {
     }
 
     static let all: [Model] = [
+        Model(descriptor: WhisperModelDescriptor(id: "openai_whisper-large-v3",
+            name: "Whisper Large v3 Full", description: String(localized: "完整高精度模型", bundle: voxlineLocalizationBundle),
+            expectedSizeMB: 2950, isBaseline: false),
+            tokenizerRepository: "openai/whisper-large-v3", tokenizerRevision: "06f233fe06e710322aca913c1bc4249a0d71fce1"),
         Model(descriptor: WhisperModelDescriptor(id: "openai_whisper-large-v3_947MB",
             name: "Whisper Large v3", description: String(localized: "高精度压缩模型", bundle: voxlineLocalizationBundle),
             expectedSizeMB: 948, isBaseline: false),
@@ -21,6 +25,10 @@ enum WhisperModels {
         Model(descriptor: WhisperModelDescriptor(id: TranscriptionSettings.whisperKitBaseline.modelID,
             name: "Whisper Turbo", description: String(localized: "快速压缩模型", bundle: voxlineLocalizationBundle),
             expectedSizeMB: 627, isBaseline: true),
+            tokenizerRepository: "openai/whisper-large-v3", tokenizerRevision: "06f233fe06e710322aca913c1bc4249a0d71fce1"),
+        Model(descriptor: WhisperModelDescriptor(id: "distil-whisper_distil-large-v3",
+            name: "Distil Whisper Large v3", description: String(localized: "英文高速高精度模型", bundle: voxlineLocalizationBundle),
+            expectedSizeMB: 1500, isBaseline: false),
             tokenizerRepository: "openai/whisper-large-v3", tokenizerRevision: "06f233fe06e710322aca913c1bc4249a0d71fce1"),
         Model(descriptor: WhisperModelDescriptor(id: "openai_whisper-base",
             name: "Whisper Base", description: String(localized: "轻量模型", bundle: voxlineLocalizationBundle),

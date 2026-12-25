@@ -7,22 +7,17 @@ import VoxlineTranslation
 /// External operations of a media run. Checkpoints remain owned by the queue.
 public protocol MediaTranscriptionPipeline: Sendable {
     func prewarm(_ settings: TranscriptionSettings) async
-    func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio]
     func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
                         yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws
     func recoverRecognition(_ evidence: TranscriptionEvidence) throws -> TranscriptionEvidence?
     func speechChunks(from audio: [TranscriptionAudio], settings: TranscriptionSettings) async throws -> [TranscriptionAudio]
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+                    context: TranscriptionRunContext,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence
 }
 
 public extension MediaTranscriptionPipeline {
     func prewarm(_ settings: TranscriptionSettings) async {}
-
-    func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
-                        yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
-        try await yield(extract(item: item, progress: progress))
-    }
 
     func recoverRecognition(_ evidence: TranscriptionEvidence) throws -> TranscriptionEvidence? {
         // Apple supplies final timestamps directly. A failed chunk has no separate
@@ -57,27 +52,18 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
         try? await modelStore.load(modelID: settings.modelID)
     }
 
-    public func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
-        try await extract(item: item, progress: progress, onChunk: nil)
-    }
-
     public func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
                                yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
-        _ = try await extract(item: item, progress: progress, onChunk: { try await yield([$0]) })
-    }
-
-    private func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
-                         onChunk: (@Sendable (TranscriptionAudio) async throws -> Void)?) async throws -> [TranscriptionAudio] {
         guard let media = item.media else { throw TaskValidationError.unassociatedMedia(item.id) }
         guard let bookmark = try await mediaStore.resolve(mediaID: item.id, identity: media) else {
             throw QueueError.unavailable(String(localized: "找不到本机媒体文件，请在详情中重新关联。", bundle: voxlineLocalizationBundle))
         }
         // Extraction verifies the selected track and content before reusing or producing PCM.
-        let result = try await extractor.extract(mediaURL: bookmark.url, mediaID: item.id, identity: media, onChunk: onChunk, onProgress: progress)
+        _ = try await extractor.extract(mediaURL: bookmark.url, mediaID: item.id, identity: media,
+                                        onChunk: { try await yield([$0]) }, onProgress: progress)
         if bookmark.isStale, !bookmark.isCloudOriginal {
             try? await mediaStore.save(mediaID: item.id, identity: media, url: bookmark.url)
         }
-        return result.chunks
     }
 
     public func speechChunks(from audio: [TranscriptionAudio], settings: TranscriptionSettings) async throws -> [TranscriptionAudio] {
@@ -85,8 +71,9 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
         return try audio.flatMap { try SpeechAudioChunker.chunks(from: $0) }
     }
 
-    public func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
-                    progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
+    public func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings,
+                           context: TranscriptionRunContext,
+                           progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         let provider: any TranscriptionProvider
         switch settings.provider {
         case .appleSpeech:
@@ -96,28 +83,40 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
             let key: @Sendable () async throws -> String = {
                 try await CloudTranscriptionServiceStore.shared.apiKey(for: settings)
             }
-            if settings.cloud?.protocolKind.usesSpeechChunks == true {
-                provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: key,
-                    padShortAudio: { try TranscriptionAudioUpload.paddedToOneSecond($0) },
+            let flacEncoder: @Sendable (TranscriptionAudio) throws -> CloudEncodedAudio = {
+                CloudEncodedAudio(data: try TranscriptionAudioUpload.flac($0), filename: "audio.flac", contentType: "audio/flac")
+            }
+            guard let kind = settings.cloud?.protocolKind else { throw CloudTranscriptionError.invalidConfiguration }
+            switch kind {
+            case .audioTranscriptions, .openAIDiarize:
+                provider = try OpenAITranscriptionProvider(settings: settings, apiKey: key, encodeAudio: flacEncoder,
                     evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
-            } else {
-                provider = try OpenAITranscriptionProvider(settings: settings, apiKey: key,
-                    pcm16: { try TranscriptionAudioUpload.pcm16($0) },
+            case .deepgram:
+                provider = try DeepgramTranscriptionProvider(settings: settings, apiKey: key, encodeAudio: flacEncoder,
+                    evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
+            case .elevenLabs:
+                provider = try ElevenLabsTranscriptionProvider(settings: settings, apiKey: key, encodeAudio: flacEncoder,
+                    evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
+            case .geminiAudioChat, .qwenDashScope:
+                provider = try AudioChatTranscriptionProvider(settings: settings, apiKey: key,
+                    padShortAudio: { try TranscriptionAudioUpload.pcm16($0, minimumDurationMilliseconds: 1_000) },
                     evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
             }
         case .whisperKit:
             let local = try WhisperKitTranscriptionProvider(settings: settings, store: modelStore,
                 evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
-            if retrying { return try await local.transcribe(audio: audio, splitWindows: true) }
-            do { return try await local.transcribe(audio: audio) }
+            if context.splitWindows { return try await local.transcribe(audio: audio, context: context) }
+            do { return try await local.transcribe(audio: audio, context: context) }
             catch let failure as TranscriptionFailure {
                 guard !failure.isCancelled, failure.storageError == nil,
                       case .invalidTiming = failure.cause as? WhisperTranscriptionError else { throw failure }
                 try Task.checkCancellation()
-                return try await local.transcribe(audio: audio, splitWindows: true)
+                let splitContext = TranscriptionRunContext(lockedLanguage: context.lockedLanguage,
+                                                           previousText: context.previousText, splitWindows: true)
+                return try await local.transcribe(audio: audio, context: splitContext)
             }
         }
-        return try await provider.transcribe(audio: audio)
+        return try await provider.transcribe(audio: audio, context: context)
     }
 }
 

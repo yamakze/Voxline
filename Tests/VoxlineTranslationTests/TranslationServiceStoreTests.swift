@@ -171,6 +171,34 @@ struct TranslationServiceStoreTests {
         #expect(try String(contentsOf: url, encoding: .utf8) == "broken")
     }
 
+    @Test func jsonObjectFormatAndContextBriefPersistAndDefaultFalseForLegacyEntries() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("services.json")
+        let vault = TestCredentialVault()
+        let store = TranslationServiceStore(storageURL: url, vault: vault, autoLoad: false)
+        var configured = service()
+        configured.useJSONObjectFormat = true
+        configured.enableContextBrief = true
+        try await store.addOrUpdate(configured, apiKey: "key")
+        let reopened = TranslationServiceStore(storageURL: url, vault: vault, autoLoad: false)
+        await reopened.load()
+        #expect(reopened.services.first?.useJSONObjectFormat == true)
+        #expect(reopened.services.first?.enableContextBrief == true)
+
+        // Existing user files missing the two new flags still decode cleanly with defaults = false.
+        let legacyJSON = """
+        [{"id":"\(configured.id.uuidString)","name":"Legacy","baseURL":"https://test.example/v1","modelID":"m","batchSize":20,"systemPrompt":"Prompt"}]
+        """
+        try Data(legacyJSON.utf8).write(to: url)
+        let migrated = TranslationServiceStore(storageURL: url, vault: vault, autoLoad: false)
+        await migrated.load()
+        #expect(migrated.errorMessage == nil)
+        #expect(migrated.services.first?.useJSONObjectFormat == false)
+        #expect(migrated.services.first?.enableContextBrief == false)
+    }
+
     @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_KEYCHAIN_TEST"] == "1"))
     func realKeychainRoundTripKeepsCredentialOutOfMetadata() async throws {
         let vault = KeychainTranslationCredentialVault(service: "dev.voxline.tests.\(UUID().uuidString)")

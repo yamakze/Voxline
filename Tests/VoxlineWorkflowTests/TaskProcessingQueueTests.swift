@@ -30,7 +30,7 @@ struct TaskProcessingQueueTests {
         try queue.start(taskID: task.id)
         await queue.waitUntilIdle()
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
-        #expect(saved.formatVersion == 9)
+        #expect(saved.formatVersion == ProcessingTask.currentFormatVersion)
         #expect(saved.items[0].cues.count == 1)
         #expect(saved.items[0].checkpoint?.extractionComplete == false)
         #expect(!saved.items[0].hasSourceSubtitles)
@@ -294,7 +294,7 @@ struct TaskProcessingQueueTests {
                                             sourceStartMilliseconds: 0, durationMilliseconds: 1000)
         do {
             _ = try await ConfiguredMediaTranscriptionPipeline().transcribe(mediaID: UUID(), audio: input,
-                settings: settings, retrying: true, progress: { _ in })
+                settings: settings, context: .init(splitWindows: true), progress: { _ in })
             Issue.record("Unexpected transcription for an unsupported locale")
         } catch let failure as TranscriptionFailure {
             #expect(failure.cause as? AppleSpeechError == .unavailable)
@@ -309,7 +309,7 @@ struct TaskProcessingQueueTests {
         let (directory, library, initial) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }
         let config = CloudTranscriptionServiceConfig(name: "Qwen", baseURL: URL(string: "https://asr.example/v1")!,
-            modelID: "qwen3-asr-flash", protocolKind: .qwenAudioChat)
+            modelID: "qwen3-asr-flash", protocolKind: .qwenDashScope)
         let parameters = TaskParameters(transcription: try config.settings())
         var task = initial
         try task.updateParameters(parameters)
@@ -1229,6 +1229,86 @@ struct TaskProcessingQueueTests {
         #expect(saved.items[0].status == (cancel ? .cancelled : .failed(reason: CheckpointError.editedCue.localizedDescription)))
     }
 
+    @Test func queueLocksDetectedLanguageAfterSpeechAndPassesGeminiPreviousTail() async throws {
+        let (directory, library, _) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let media = try MediaIdentity(fileName: "talk.wav", byteCount: 42, fingerprint: String(repeating: "a", count: 64),
+            durationMilliseconds: 6_000, audioTrackID: 1)
+
+        // 1) Local WhisperKit sequential path: silent chunk 0 cannot lock language; spoken chunk 1 locks "ja" for chunk 2.
+        let localTask = ProcessingTask(items: [.init(title: "Local", kind: .audio, source: .associated(media))],
+            parameters: .init(transcription: .whisperKitBaseline))
+        try library.save(localTask)
+        let localPipeline = ControlledPipeline(chunkCount: 3, silentFirstChunk: true, detectedLanguage: "ja")
+        let localQueue = TaskProcessingQueue(library: library, pipeline: localPipeline, translationPipeline: TranslationNotExpected())
+        try localQueue.start(taskID: localTask.id)
+        await localQueue.waitUntilIdle()
+        let localContexts = await localPipeline.contextsUsed
+        #expect(localContexts.count == 3)
+        #expect(localContexts[0].lockedLanguage == nil && localContexts[0].previousText == nil)
+        #expect(localContexts[1].lockedLanguage == nil && localContexts[1].previousText == nil)
+        #expect(localContexts[2].lockedLanguage == "ja" && localContexts[2].previousText == nil)
+        #expect(library.task(for: localTask.id)?.status == .completed)
+
+        // 2) Gemini cloud path: starts with previousText == nil (never empty string), and passes committed tail to later waves.
+        let geminiTask = ProcessingTask(items: [.init(title: "Gemini", kind: .audio, source: .associated(media))],
+            parameters: .init(transcription: .init(provider: .openAICompatible, modelID: "gemini-2.5-flash",
+                languageMode: .automatic,
+                cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://asr.example/v1")!, protocolKind: .geminiAudioChat))))
+        try library.save(geminiTask)
+        let geminiPipeline = ControlledPipeline(streamBlocks: true, chunkCount: 6, silentFirstChunk: true, detectedLanguage: "ja")
+        let geminiQueue = TaskProcessingQueue(library: library, pipeline: geminiPipeline, translationPipeline: TranslationNotExpected())
+        try geminiQueue.start(taskID: geminiTask.id)
+        await geminiQueue.waitUntilIdle()
+        let geminiContexts = await geminiPipeline.contextsUsed
+        #expect(geminiContexts.count == 6)
+        #expect(geminiContexts[0].previousText == nil)
+        #expect(geminiContexts.contains { $0.previousText?.contains("Keep.") == true })
+        #expect(geminiContexts.contains { $0.lockedLanguage == "ja" })
+        #expect(library.task(for: geminiTask.id)?.status == .completed)
+    }
+
+    @Test func contextBriefPrepassPersistsOnceAndPolishModePassesDraftAndQualityIssues() async throws {
+        let (directory, library, initial) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var task = initial
+        var parameters = task.parameters
+        parameters.translation = try TranslationSettings(baseURL: URL(string: "https://test.example/v1")!,
+            modelID: "model", targetLanguage: "zh-Hans", serviceID: UUID(), batchSize: 10, enableContextBrief: true)
+        try task.updateParameters(parameters)
+        try library.save(task)
+
+        let brief = TranslationBrief(synopsis: "Engineering walkthrough", styleNotes: "Concise",
+                                     glossary: [.init(source: "Keep", target: "保留")])
+        let translation = ControlledTranslationPipeline(generatedBrief: brief, outputText: "错误的初稿文本")
+        let queue = TaskProcessingQueue(library: library, pipeline: ControlledPipeline(), translationPipeline: translation)
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+
+        let afterFirstPass = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+        #expect(afterFirstPass.status == .completed)
+        #expect(afterFirstPass.items[0].translationBrief == brief)
+        #expect(await translation.briefCalls == 1)
+        #expect(await translation.briefsUsed == [brief])
+        #expect(await translation.modesUsed == [.translate])
+
+        // Polish pass inspects local quality issues (glossary mismatch "Keep" -> "保留") and passes draft + issues.
+        let cueIDs = afterFirstPass.items[0].cues.map(\.id)
+        let polishPipeline = ControlledTranslationPipeline(generatedBrief: brief, outputText: "保留。")
+        let polishQueue = TaskProcessingQueue(library: library, pipeline: ControlledPipeline(), translationPipeline: polishPipeline)
+        try polishQueue.startRetranslation(taskID: task.id, mediaID: afterFirstPass.items[0].id, cueIDs: cueIDs, mode: .polish)
+        await polishQueue.waitUntilIdle()
+
+        let polished = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+        #expect(polished.status == .completed)
+        #expect(await polishPipeline.briefCalls == 0)
+        #expect(await polishPipeline.modesUsed == [.polish])
+        #expect(await polishPipeline.draftsUsed.first == ["错误的初稿文本", "错误的初稿文本"])
+        let reportedIssues = await polishPipeline.issuesUsed.first ?? []
+        #expect(reportedIssues.allSatisfy { $0.contains(where: { $0.contains("保留") }) })
+        #expect(polished.items[0].cues.allSatisfy { $0.translation == .succeeded(text: "保留。", sourceRevision: 1) })
+    }
+
     private func translatedFixture() async throws -> (URL, TaskLibrary, ProcessingTask, ControlledPipeline) {
         let (directory, library, initial) = try fixture()
         var task = initial
@@ -1329,12 +1409,16 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
     private let chunkCount: Int
     private let rejection: Int?
     private let retainCloudRecognitionOnFailure: Bool
+    private let silentFirstChunk: Bool
+    private let detectedLanguage: String?
     private(set) var events: [String] = []
     private(set) var settingsUsed: [TranscriptionSettings] = []
+    private(set) var contextsUsed: [TranscriptionRunContext] = []
 
     init(failFirstChunkOf: UUID? = nil, holdFirstDecode: Bool = false, holdStartMilliseconds: Int64? = nil,
          cuesPerChunk: Int = 1, audioURL: URL? = nil, retainCloudRecognitionOnFailure: Bool = false, interruptExtraction: Bool = false,
-         streamBlocks: Bool = false, chunkCount: Int = 2, rejection: Int? = nil) {
+         streamBlocks: Bool = false, chunkCount: Int = 2, rejection: Int? = nil,
+         silentFirstChunk: Bool = false, detectedLanguage: String? = nil) {
         self.chunkCount = chunkCount
         self.rejection = rejection
         self.streamBlocks = streamBlocks
@@ -1344,11 +1428,13 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
         self.cuesPerChunk = cuesPerChunk
         self.audioURL = audioURL
         self.retainCloudRecognitionOnFailure = retainCloudRecognitionOnFailure
+        self.silentFirstChunk = silentFirstChunk
+        self.detectedLanguage = detectedLanguage
     }
 
     func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
                         yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
-        let audio = try await extract(item: item, progress: progress)
+        let audio = try extractAudio(item: item)
         if interruptExtraction {
             interruptExtraction = false
             try await yield([audio[0]])
@@ -1371,7 +1457,7 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
         held = nil
     }
 
-    func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
+    private func extractAudio(item: TaskMediaItem) throws -> [TranscriptionAudio] {
         events.append("extract:\(item.id)")
         if let audioURL {
             let audio = try TranscriptionAudio(localURL: audioURL, sourceStartMilliseconds: 0, durationMilliseconds: 20_000)
@@ -1391,11 +1477,12 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
         return try await ConfiguredMediaTranscriptionPipeline().speechChunks(from: audio, settings: settings)
     }
 
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, context: TranscriptionRunContext,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         let id = mediaID.uuidString
         events.append("decode:\(id):\(audio.sourceStartMilliseconds)")
         settingsUsed.append(settings)
+        contextsUsed.append(context)
         if holdStart == audio.sourceStartMilliseconds {
             holdStart = nil
             await withCheckedContinuation { continuation in
@@ -1406,8 +1493,14 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
         }
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
         let start = Double(audio.sourceStartMilliseconds) / 1000
-        evidence.segments = (0..<cuesPerChunk).map { index in
-            .init(startSeconds: start + Double(index) * 0.12, endSeconds: start + Double(index) * 0.12 + min(0.08, Double(audio.durationMilliseconds) / 1000), text: "Keep.", words: nil)
+        if silentFirstChunk && audio.sourceStartMilliseconds == 0 {
+            evidence.segments = []
+            evidence.detectedLanguage = "en"
+        } else {
+            evidence.segments = (0..<cuesPerChunk).map { index in
+                .init(startSeconds: start + Double(index) * 0.12, endSeconds: start + Double(index) * 0.12 + min(0.08, Double(audio.durationMilliseconds) / 1000), text: "Keep.", words: nil)
+            }
+            evidence.detectedLanguage = detectedLanguage
         }
         evidence.outcome = .completed
         if failingMedia?.uuidString == id && audio.sourceStartMilliseconds == 0 {
@@ -1435,12 +1528,21 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
     private var holdFirst: Bool
     private var held: CheckedContinuation<Void, Never>?
     private var observer: CheckedContinuation<Void, Never>?
+    private let generatedBrief: TranslationBrief?
+    private let outputText: String
     private(set) var requests: [[UUID]] = []
     private(set) var contextAfter: [UUID] = []
     private(set) var settingsUsed: [TranslationSettings] = []
-    init(failCall: Int? = nil, holdFirstCall: Bool = false, errors: [Int: SubtitleTranslationError] = [:], concurrent: Bool = false) {
+    private(set) var briefCalls = 0
+    private(set) var briefsUsed: [TranslationBrief?] = []
+    private(set) var modesUsed: [TranslationMode] = []
+    private(set) var draftsUsed: [[String?]] = []
+    private(set) var issuesUsed: [[[String]]] = []
+    init(failCall: Int? = nil, holdFirstCall: Bool = false, errors: [Int: SubtitleTranslationError] = [:],
+         concurrent: Bool = false, generatedBrief: TranslationBrief? = nil, outputText: String = "Test-only translation") {
         supportsConcurrentRequests = concurrent
         self.failCall = failCall; holdFirst = holdFirstCall; self.errors = errors
+        self.generatedBrief = generatedBrief; self.outputText = outputText
     }
     var isHoldingRequest: Bool { held != nil }
 
@@ -1449,10 +1551,18 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
         await withCheckedContinuation { observer = $0 }
     }
     func releaseRequest() { held?.resume(); held = nil }
+    func generateBrief(settings: TranslationSettings, cues: [SubtitleCue]) async throws -> TranslationBrief? {
+        briefCalls += 1
+        return generatedBrief
+    }
     func translate(settings: TranslationSettings, request: SubtitleTranslationRequest) async throws -> [TranslationBatchOutput] {
         settingsUsed.append(settings)
         contextAfter = request.contextAfter.map(\.id)
         requests.append(request.inputs.map(\.cueID))
+        briefsUsed.append(request.brief)
+        modesUsed.append(request.mode)
+        draftsUsed.append(request.targets.map(\.draft))
+        issuesUsed.append(request.targets.map { $0.issues ?? [] })
         let call = requests.count
         if holdFirst {
             holdFirst = false
@@ -1460,7 +1570,7 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
         }
         if let error = errors[call] { throw error }
         if failCall == call { throw SubtitleTranslationError.httpFailure(400) }
-        return request.inputs.map { .init(cueID: $0.cueID, text: "Test-only translation") }
+        return request.inputs.map { .init(cueID: $0.cueID, text: outputText) }
     }
 }
 
@@ -1506,16 +1616,18 @@ private actor SavedRangesPipeline: MediaTranscriptionPipeline {
         self.cache = cache
         live = model.map { ConfiguredMediaTranscriptionPipeline(modelStore: WhisperModelStore(directory: $0), evidenceDirectory: diagnostics) }
     }
-    func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] {
-        try ranges.enumerated().map { index, range in
+    func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
+                        yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {
+        let chunks = try ranges.enumerated().map { index, range in
             let url = cache?.appendingPathComponent(String(format: "%06d.wav", index)) ?? URL(fileURLWithPath: "/unused.wav")
-            return try .init(localURL: url, sourceStartMilliseconds: range.sourceStartMilliseconds, durationMilliseconds: range.durationMilliseconds)
+            return try TranscriptionAudio(localURL: url, sourceStartMilliseconds: range.sourceStartMilliseconds, durationMilliseconds: range.durationMilliseconds)
         }
+        try await yield(chunks)
     }
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, context: TranscriptionRunContext,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         requests.append(audio.sourceStartMilliseconds)
         guard cache != nil, let live else { throw QueueError.unavailable("Saved recognition must not request inference") }
-        return try await live.transcribe(mediaID: mediaID, audio: audio, settings: settings, retrying: retrying, progress: progress)
+        return try await live.transcribe(mediaID: mediaID, audio: audio, settings: settings, context: context, progress: progress)
     }
 }

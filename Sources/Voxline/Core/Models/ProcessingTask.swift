@@ -1,7 +1,7 @@
 import Foundation
 
 public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
-    public static let currentFormatVersion = 9
+    public static let currentFormatVersion = 10
     public let formatVersion: Int
     public let id: UUID
     public var title: String
@@ -63,6 +63,9 @@ public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
                 for cueIndex in updated.items[index].cues.indices {
                     updated.items[index].cues[cueIndex].translation = .pending
                 }
+            }
+            if targetChanged {
+                updated.items[index].translationBrief = nil
             }
             guard var checkpoint = updated.items[index].checkpoint else { continue }
             checkpoint.parameters = parameters
@@ -177,18 +180,20 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
     }
     public var status: TaskMediaStatus
     public var cues: [SubtitleCue]
+    public var translationBrief: TranslationBrief?
     public internal(set) var checkpoint: MediaProcessingCheckpoint?
     public internal(set) var importedSubtitleOrigin: ImportedSubtitleOrigin?
     public internal(set) var unmatchedTranslationEntries: [SubtitleImportEntry]?
 
     public init(id: UUID = UUID(), title: String, kind: TaskMediaKind, source: TaskMediaSource,
-                status: TaskMediaStatus = .pending, cues: [SubtitleCue] = []) {
+                status: TaskMediaStatus = .pending, cues: [SubtitleCue] = [], translationBrief: TranslationBrief? = nil) {
         self.id = id
         self.title = title
         self.kind = kind
         self.source = source
         self.status = status
         self.cues = cues
+        self.translationBrief = translationBrief
     }
 
     public init(from decoder: any Decoder, configuration: TaskParameters) throws {
@@ -199,6 +204,7 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
         source = try values.decode(TaskMediaSource.self, forKey: .source)
         status = try values.decode(TaskMediaStatus.self, forKey: .status)
         cues = try values.decode([SubtitleCue].self, forKey: .cues)
+        translationBrief = try values.decodeIfPresent(TranslationBrief.self, forKey: .translationBrief)
         checkpoint = try values.decodeIfPresent(MediaProcessingCheckpoint.self, forKey: .checkpoint, configuration: configuration)
         importedSubtitleOrigin = try values.decodeIfPresent(ImportedSubtitleOrigin.self, forKey: .importedSubtitleOrigin)
         unmatchedTranslationEntries = try values.decodeIfPresent([SubtitleImportEntry].self, forKey: .unmatchedTranslationEntries)
@@ -293,6 +299,7 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
             }
         }
         if importedSubtitleOrigin != nil, checkpoint == nil { throw CheckpointError.missingCheckpoint }
+        try translationBrief?.validate()
         try SubtitleCue.validateTimeline(cues, within: nil)
         try checkpoint?.validate(media: media, cues: cues, status: status, subtitleOrigin: importedSubtitleOrigin)
         switch status {
@@ -360,6 +367,7 @@ public extension ProcessingTask {
         guard !items.contains(where: { if case .running = $0.status { true } else { false } }) else { throw CheckpointError.workRunning }
         var updated = self
         updated.items[index].cues = []
+        updated.items[index].translationBrief = nil
         updated.items[index].checkpoint = nil
         updated.items[index].importedSubtitleOrigin = nil
         updated.items[index].unmatchedTranslationEntries = nil

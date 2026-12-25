@@ -57,7 +57,7 @@ public struct AppleSpeechProvider: TranscriptionProvider {
                                  attributeOptions: [.audioTimeRange, .transcriptionConfidence])
     }
 
-    public func transcribe(audio: TranscriptionAudio) async throws -> TranscriptionEvidence {
+    public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext) async throws -> TranscriptionEvidence {
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
         do {
             try Task.checkCancellation()

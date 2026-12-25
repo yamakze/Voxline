@@ -9,20 +9,46 @@ public struct CloudTranscriptionResult: Codable, Equatable, Sendable {
     public let text: String
     public let segments: [Segment]?
     public let timingSource: TranscriptionTimingSource
+
+    public struct Word: Codable, Equatable, Sendable {
+        public let text: String
+        public let start: Double
+        public let end: Double
+        public let probability: Double?
+
+        public init(text: String, start: Double, end: Double, probability: Double? = nil) {
+            self.text = text
+            self.start = start
+            self.end = end
+            self.probability = probability
+        }
+    }
+
     public struct Segment: Codable, Equatable, Sendable {
         public let start: Double
         public let end: Double
         public let text: String
+        public let words: [Word]?
+        public let speaker: String?
         public let averageLogProbability: Double?
         public let noSpeechProbability: Double?
-        public init(start: Double, end: Double, text: String,
+
+        public init(start: Double, end: Double, text: String, words: [Word]? = nil, speaker: String? = nil,
                     averageLogProbability: Double? = nil, noSpeechProbability: Double? = nil) {
-            self.start = start; self.end = end; self.text = text
-            self.averageLogProbability = averageLogProbability; self.noSpeechProbability = noSpeechProbability
+            self.start = start
+            self.end = end
+            self.text = text
+            self.words = words
+            self.speaker = speaker
+            self.averageLogProbability = averageLogProbability
+            self.noSpeechProbability = noSpeechProbability
         }
     }
+
     public init(text: String, segments: [Segment]?, timingSource: TranscriptionTimingSource) {
-        self.text = text; self.segments = segments; self.timingSource = timingSource
+        self.text = text
+        self.segments = segments
+        self.timingSource = timingSource
     }
 }
 
@@ -35,6 +61,7 @@ public enum CloudTranscriptionAlignment {
             throw TranscriptionInputError.invalidAudio
         }
         let offset = Double(evidence.sourceStartMilliseconds) / 1000
+        let durationSeconds = Double(evidence.durationMilliseconds) / 1000
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let audioRangeSegments: [RawTranscriptionSegment] = text.isEmpty ? [] : [.init(
             startSeconds: offset, endSeconds: Double(rangeEnd) / 1000,
@@ -47,10 +74,13 @@ public enum CloudTranscriptionAlignment {
                 throw CloudTranscriptionError.invalidResponse
             }
             // Model annotations are advisory: keep the full transcript if their words disagree.
-            evidence.segments = matchesTranscript ? segments.map {
-                .init(startSeconds: offset + $0.start, endSeconds: offset + $0.end, text: $0.text,
-                      words: nil, averageLogProbability: $0.averageLogProbability,
-                      noSpeechProbability: $0.noSpeechProbability, timingSource: result.timingSource)
+            evidence.segments = matchesTranscript ? segments.map { segment in
+                let mappedWords = validatedWords(segment.words, matching: segment.text, offset: offset,
+                                                 lower: offset, upper: offset + durationSeconds)
+                return .init(startSeconds: offset + segment.start, endSeconds: offset + segment.end,
+                             text: segment.text, words: mappedWords, speaker: segment.speaker,
+                             averageLogProbability: segment.averageLogProbability,
+                             noSpeechProbability: segment.noSpeechProbability, timingSource: result.timingSource)
             } : audioRangeSegments
         } else {
             guard result.timingSource != .service else { throw CloudTranscriptionError.invalidResponse }
@@ -72,7 +102,44 @@ public enum CloudTranscriptionAlignment {
                 _ = try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: rangeEnd)
             default: throw error
             }
+        } catch let error as SubtitleSegmentationError where result.timingSource == .service && evidence.segments.contains(where: { $0.words != nil }) {
+            // If service-level word timings overlap or drift slightly across adjacent segments, retain valid segment timings.
+            if case .invalidWords = error {
+                evidence.segments = evidence.segments.map {
+                    .init(startSeconds: $0.startSeconds, endSeconds: $0.endSeconds, text: $0.text, words: nil,
+                          speaker: $0.speaker, averageLogProbability: $0.averageLogProbability,
+                          noSpeechProbability: $0.noSpeechProbability, timingSource: $0.timingSource)
+                }
+                _ = try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: rangeEnd)
+            } else {
+                throw error
+            }
         }
         return evidence
+    }
+
+    private static func validatedWords(_ words: [CloudTranscriptionResult.Word]?, matching segmentText: String,
+                                       offset: Double, lower: Double, upper: Double) -> [RawWordTiming]? {
+        guard let words, !words.isEmpty else { return nil }
+        let wordText = words.map(\.text).joined().precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
+        let expectedText = segmentText.precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
+        guard wordText == expectedText else { return nil }
+        var previousEnd = lower - 0.05
+        var result: [RawWordTiming] = []
+        result.reserveCapacity(words.count)
+        for word in words {
+            let start = offset + word.start
+            let end = offset + word.end
+            let probability = word.probability ?? 1.0
+            guard start.isFinite, end.isFinite, probability.isFinite, (0...1).contains(probability),
+                  start >= lower - 0.05, end <= upper + 0.05, end >= start, start >= previousEnd - 0.05 else {
+                return nil
+            }
+            let clampedStart = max(lower, previousEnd, start)
+            let clampedEnd = min(upper, max(clampedStart, end))
+            previousEnd = clampedEnd
+            result.append(RawWordTiming(text: word.text, startSeconds: clampedStart, endSeconds: clampedEnd, probability: probability))
+        }
+        return result
     }
 }

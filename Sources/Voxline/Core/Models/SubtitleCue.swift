@@ -6,14 +6,17 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable {
     public var endMilliseconds: Int64
     public private(set) var sourceText: String
     public private(set) var sourceRevision: UInt64
+    public var speaker: String?
     public var translation: CueTranslation
 
-    public init(id: UUID, startMilliseconds: Int64, endMilliseconds: Int64, sourceText: String) throws {
+    public init(id: UUID, startMilliseconds: Int64, endMilliseconds: Int64, sourceText: String, speaker: String? = nil) throws {
         self.id = id
         self.startMilliseconds = startMilliseconds
         self.endMilliseconds = endMilliseconds
         self.sourceText = sourceText
         sourceRevision = 1
+        let trimmedSpeaker = speaker?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.speaker = trimmedSpeaker?.isEmpty == true ? nil : trimmedSpeaker
         translation = .pending
         try validate()
     }
@@ -48,7 +51,8 @@ public struct SubtitleCue: Codable, Equatable, Identifiable, Sendable {
 
     public func validate() throws {
         guard startMilliseconds >= 0, endMilliseconds > startMilliseconds, sourceRevision > 0,
-              Self.hasNonWhitespace(sourceText) else {
+              Self.hasNonWhitespace(sourceText),
+              speaker.map(Self.hasNonWhitespace) != false else {
             throw DomainValidationError.invalidCue(id)
         }
         try translation.validate(cueID: id, sourceRevision: sourceRevision)

@@ -6,8 +6,9 @@ import Testing
 @testable import VoxlineWorkflow
 
 private struct NoopTranscriptionPipeline: MediaTranscriptionPipeline {
-    func extract(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void) async throws -> [TranscriptionAudio] { [] }
-    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, retrying: Bool,
+    func extractBatches(item: TaskMediaItem, progress: @escaping @Sendable (AudioExtractionProgress) -> Void,
+                        yield: @escaping @Sendable ([TranscriptionAudio]) async throws -> Void) async throws {}
+    func transcribe(mediaID: UUID, audio: TranscriptionAudio, settings: TranscriptionSettings, context: TranscriptionRunContext,
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         throw CocoaError(.userCancelled)
     }

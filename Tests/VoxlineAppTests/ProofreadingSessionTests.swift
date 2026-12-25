@@ -205,4 +205,26 @@ struct ProofreadingSessionTests {
         #expect(TaskLibrary(tasksDirectory: root).task(for: task.id)?.items.first == edited)
     }
 
+    @Test func flaggedFilterTracksQualityIssuesAcrossBriefUpdatesAndManualFixes() throws {
+        var first = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 2000, sourceText: "Use Voxline today.")
+        first.translation = .succeeded(text: "今天使用声线。", sourceRevision: 1)
+        var second = try SubtitleCue(id: UUID(), startMilliseconds: 2000, endMilliseconds: 4000, sourceText: "All good.")
+        second.translation = .succeeded(text: "一切正常。", sourceRevision: 1)
+        let brief = TranslationBrief(synopsis: "App demo", glossary: [.init(source: "Voxline", target: "Voxline")])
+        var item = TaskMediaItem(title: "Demo", kind: .audio, source: .unassociated, cues: [first, second])
+        let session = ProofreadingSession(item: item)
+        session.filter = .flagged
+        #expect(session.flaggedCount == 0 && session.visibleCues.isEmpty)
+
+        item.translationBrief = brief
+        session.updateSubtitles(item.cues, brief: item.translationBrief)
+        #expect(session.flaggedCount == 1)
+        #expect(session.visibleCues == [first])
+
+        session.beginEditing(first)
+        session.translationDraft = "今天使用 Voxline。"
+        try session.saveEditing(in: item) { updated, _ in item = updated }
+        #expect(session.flaggedCount == 0)
+        #expect(session.visibleCues.isEmpty)
+    }
 }
