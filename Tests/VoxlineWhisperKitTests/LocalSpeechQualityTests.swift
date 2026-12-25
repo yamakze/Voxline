@@ -1,4 +1,5 @@
 import AVFoundation
+import Accelerate
 import Foundation
 import Testing
 import VoxlineCore
@@ -26,6 +27,25 @@ private func edits(_ expected: [String], _ actual: [String]) -> Int {
         }
     }
     return row[actual.count]
+}
+
+// Experimental upward compression. Interpolate gain between 0.5 s blocks,
+// with one block of lookahead and release to avoid clipping speech onsets.
+private func levelSpeech(_ pcm: inout [Float]) {
+    let block = 8_000
+    let peaks = stride(from: 0, to: pcm.count, by: block).map { start in
+        vDSP.maximumMagnitude(pcm[start..<min(start + block, pcm.count)])
+    }
+    var gain: Float = 1
+    for i in peaks.indices {
+        let peak = peaks[max(0, i - 1)...min(i + 1, peaks.count - 1)].max()!
+        let next: Float = peak < 0.001 ? 1 : min(32, max(1, 0.15 / peak))
+        let start = i * block
+        for j in start..<min(start + block, pcm.count) {
+            pcm[j] *= gain + (next - gain) * Float(j - start) / Float(block)
+        }
+        gain = next
+    }
 }
 
 @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_QUALITY"] == "1"))
@@ -63,6 +83,7 @@ func localSpeechQuality() async throws {
                 pcm[i] += Float(0.04 * sin(2 * .pi * frequency * phase) * sin(2 * .pi * phase))
             }
         }
+        if env["VOXLINE_LEVEL_SPEECH"] == "1" { levelSpeech(&pcm) }
         let url = temp.appendingPathComponent(label + ".wav")
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pcm.count)))
         buffer.frameLength = buffer.frameCapacity
@@ -84,5 +105,5 @@ func localSpeechQuality() async throws {
     }
     let elapsed = start.duration(to: .now).components
     let wall = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
-    print("QUALITY model=\(model) audioSeconds=\(seconds) elapsed=\(wall) RTF=\(wall / seconds)")
+    print("QUALITY leveling=\(env["VOXLINE_LEVEL_SPEECH"] == "1") model=\(model) audioSeconds=\(seconds) elapsed=\(wall) RTF=\(wall / seconds)")
 }
