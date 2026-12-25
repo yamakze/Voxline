@@ -74,7 +74,7 @@ jobs:
           echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
       - name: Cache SwiftPM dependencies or build
         if: inputs.cache-mode != 'off'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ inputs.cache-mode == 'dependencies' && env.SWIFTPM_DEPS || '.build' }}
           key: mac-${{ inputs.cache-mode || 'build' }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Package.resolved') }}
