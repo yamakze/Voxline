@@ -110,11 +110,13 @@ public struct MediaDetailProofreadingView: View {
                 Divider()
                 Button(L("整体时间偏移…"), systemImage: "clock") { session.sheet = .offset }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil)
-                Button(L("术语与简报…"), systemImage: "book.pages") { session.sheet = .brief }
-                    .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil)
+                if item.supportsRevision {
+                    Button(L("术语与简报…"), systemImage: "book.pages") { session.sheet = .brief }
+                        .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil)
+                }
                 Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
-                if session.flaggedCount > 0 {
+                if item.supportsRevision && session.flaggedCount > 0 {
                     Button(L("润色待审字幕 (\(session.flaggedCount))…"), systemImage: "sparkles") { session.polishingCues = session.flaggedCues }
                         .disabled(session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
                 }
@@ -326,7 +328,7 @@ public struct MediaDetailProofreadingView: View {
                                     canRetranslate: canRetranslate, isTaskRunning: queue.taskID == taskID,
                                     onSeek: { _ in workspaceFocused = true; selectCue(cue) },
                                     onRetranslate: { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue) },
-                                    onPolish: { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue, mode: .polish) },
+                                    onPolish: item.supportsRevision ? { session.retranslate([$0], taskID: taskID, mediaID: item.id, queue: queue, mode: .polish) } : nil,
                                     onSaveEdit: { saveEdit() },
                                     onDelete: { session.delete([$0], in: item, onCommit: onCommit) }
                                 )

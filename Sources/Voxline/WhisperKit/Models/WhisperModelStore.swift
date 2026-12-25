@@ -173,7 +173,7 @@ public actor WhisperModelStore {
 
     func transcribe(audio: TranscriptionAudio, settings: TranscriptionSettings, seeker: TranscriptionEvidenceSeeker,
                     context: TranscriptionRunContext, onProgress: @escaping @Sendable (VoxlineCore.TranscriptionProgress) -> Void)
-        async throws -> (segments: [RawTranscriptionSegment], detectedLanguage: String?) {
+        async throws -> [RawTranscriptionSegment] {
         guard !operating else { throw WhisperTranscriptionError.busy }
         operating = true
         defer { operating = false }
@@ -234,11 +234,8 @@ public actor WhisperModelStore {
         seeker.stopProgress()
         try Task.checkCancellation()
         let segments = results.flatMap { $0.segments.map { TranscriptionEvidenceSeeker.raw($0, offset: seeker.sourceOffsetSeconds) } }
-        let validated = try TranscriptionEvidenceSeeker.validatedSegments(windows: seeker.windows,
+        return try TranscriptionEvidenceSeeker.validatedSegments(windows: seeker.windows,
             sourceOffsetSeconds: seeker.sourceOffsetSeconds, frameCount: audioArray.count, returnedSegments: segments)
-        let detectedLanguage = seeker.windows
-            .first(where: { !$0.skippedAsNoSpeech && !$0.segmentsBeforeAlignment.isEmpty })?.language
-        return (validated, detectedLanguage)
     }
 
     /// Encodes an optional task prompt within Whisper's 200-token conditioning budget.

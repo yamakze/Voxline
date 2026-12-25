@@ -53,11 +53,7 @@ public struct DeepgramTranscriptionProvider: TranscriptionProvider {
             let segments = Self.buildSegments(utterances: parsed.results.utterances, alternative: alternative)
             let transcript = segments.isEmpty ? fullText : segments.map(\.text).joined(separator: " ")
             evidence.cloudResult = .init(text: transcript, segments: segments, timingSource: .service)
-            try Task.checkCancellation()
-            evidence = try CloudTranscriptionAlignment.completedEvidence(from: evidence)
-            CloudTranscriptionEvidence.recordCompleted(evidence, to: evidenceDirectory)
-            onProgress(.completed(segmentCount: evidence.segments.count))
-            return evidence
+            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
         } catch {
             throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }

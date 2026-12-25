@@ -2,13 +2,18 @@ import Foundation
 import OSLog
 import VoxlineCore
 
-/// Shared serialization boundary for device-local evidence from both cloud protocols.
+/// Shared serialization boundary for device-local evidence from cloud protocols.
 enum CloudTranscriptionEvidence {
     private static let logger = Logger(subsystem: "dev.voxline.app", category: "TranscriptionDiagnostics")
 
-    static func recordCompleted(_ evidence: TranscriptionEvidence, to directory: URL) {
-        do { _ = try write(evidence, to: directory) }
+    static func completed(_ evidence: TranscriptionEvidence, directory: URL,
+                          progress: @Sendable (TranscriptionProgress) -> Void) throws -> TranscriptionEvidence {
+        try Task.checkCancellation()
+        let result = try CloudTranscriptionAlignment.completedEvidence(from: evidence)
+        do { _ = try write(result, to: directory) }
         catch { logger.error("Completed transcription diagnostics unavailable: \(error.localizedDescription)") }
+        progress(.completed(segmentCount: result.segments.count))
+        return result
     }
 
     static func recordResponse(_ data: Data, to directory: URL) {

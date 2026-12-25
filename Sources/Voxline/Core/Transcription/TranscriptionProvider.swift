@@ -3,14 +3,12 @@ import Foundation
 /// Immutable per-run hints owned by the workflow queue so providers remain stateless across chunks.
 public struct TranscriptionRunContext: Equatable, Sendable {
     public let lockedLanguage: String?
-    public let previousText: String?
     public let splitWindows: Bool
 
     public static let empty = Self()
 
-    public init(lockedLanguage: String? = nil, previousText: String? = nil, splitWindows: Bool = false) {
+    public init(lockedLanguage: String? = nil, splitWindows: Bool = false) {
         self.lockedLanguage = lockedLanguage
-        self.previousText = previousText
         self.splitWindows = splitWindows
     }
 }

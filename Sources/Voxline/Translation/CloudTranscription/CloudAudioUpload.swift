@@ -35,6 +35,31 @@ enum CloudPromptKeyterms {
     }
 }
 
+public struct CloudEncodedAudio: Sendable {
+    public let data: Data
+    public let filename: String
+    public let contentType: String
+
+    public init(data: Data, filename: String, contentType: String) {
+        self.data = data
+        self.filename = filename
+        self.contentType = contentType
+    }
+
+    func writeMultipart(fields: [(String, String)], to url: URL, boundary: String) throws {
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
+        let output = try FileHandle(forWritingTo: url)
+        // File handles close before URLSession reads or cleanup removes the temporary body.
+        defer { output.closeFile() }
+        for (name, value) in fields {
+            try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
+        }
+        try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(filename)\"\r\nContent-Type: \(contentType)\r\n\r\n".utf8))
+        try output.write(contentsOf: data)
+        try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+    }
+}
+
 enum CloudAudioUpload {
     case file(URL), data(Data)
 

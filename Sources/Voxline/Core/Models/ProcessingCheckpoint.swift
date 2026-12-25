@@ -128,6 +128,7 @@ extension MediaProcessingCheckpoint: DecodableWithConfiguration {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         media = try values.decode(MediaIdentity.self, forKey: .media)
         parameters = configuration
+        lockedLanguage = try values.decodeIfPresent(String.self, forKey: .lockedLanguage)
         extractionComplete = try values.decode(Bool.self, forKey: .extractionComplete)
         chunks = try values.decode([TranscriptionChunkCheckpoint].self, forKey: .chunks)
         translationBatches = try values.decode([TranslationBatchCheckpoint].self, forKey: .translationBatches)
@@ -135,11 +136,12 @@ extension MediaProcessingCheckpoint: DecodableWithConfiguration {
 }
 
 public struct MediaProcessingCheckpoint: Encodable, Equatable, Sendable {
-    private enum CodingKeys: CodingKey { case media, extractionComplete, chunks, translationBatches }
+    private enum CodingKeys: CodingKey { case media, extractionComplete, chunks, translationBatches, lockedLanguage }
 
     public let media: MediaIdentity
     public internal(set) var parameters: TaskParameters
     // A committed prefix cannot stand for the full source.
+    public internal(set) var lockedLanguage: String?
     public internal(set) var extractionComplete = true
     public var transcriptionSettled: Bool { extractionComplete && chunks.allSatisfy(\.isSettled) }
     public internal(set) var chunks: [TranscriptionChunkCheckpoint]
@@ -185,7 +187,8 @@ public struct MediaProcessingCheckpoint: Encodable, Equatable, Sendable {
         var batchIDs = Set<UUID>()
         var activeIDs = Set<UUID>()
         for batch in translationBatches {
-            guard parameters.translation != nil, hasSource, batchIDs.insert(batch.id).inserted,
+            guard let translation = parameters.translation, batch.mode != .polish || translation.supportsRevision,
+                  hasSource, batchIDs.insert(batch.id).inserted,
                   batch.isCompleted || !batch.inputs.isEmpty,
                   Set(batch.inputs.map(\.cueID)).count == batch.inputs.count else { throw CheckpointError.invalidRecord }
             for input in batch.inputs {
@@ -357,6 +360,10 @@ public extension TaskMediaItem {
         let incoming = result.cues
         let subtitled = incoming.map(\.sourceText).joined().precomposedStringWithCanonicalMapping.filter { !$0.isWhitespace }
         guard recognized == subtitled else { throw CheckpointError.invalidRecord }
+        if record.parameters.transcription.provider == .whisperKit,
+           record.parameters.transcription.languageMode == .automatic, record.lockedLanguage == nil, !incoming.isEmpty {
+            record.lockedLanguage = result.evidence.detectedLanguage
+        }
         var updated = self
         let previousStart = updated.cues.last?.startMilliseconds
         updated.cues.append(contentsOf: incoming)
@@ -401,6 +408,9 @@ public extension TaskMediaItem {
                                             _ planBatches: (MediaRecoveryPlan) throws -> [[UUID]]) throws -> [UUID] {
         var record = try requiredCheckpoint()
         guard record.parameters.translation != nil else { throw CheckpointError.incompleteWork }
+        guard mode != .polish || record.parameters.translation?.supportsRevision == true else {
+            throw CheckpointError.incompatibleContext
+        }
         let positions = try cuePositions()
         let (plan, reserved) = recoveryPlan(record, positions: positions)
         let cueIDBatches = try planBatches(plan)

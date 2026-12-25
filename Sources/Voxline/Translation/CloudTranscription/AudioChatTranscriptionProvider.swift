@@ -43,7 +43,7 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
                 guard size <= 2_000_000 else { throw CloudTranscriptionError.uploadTooLarge }
                 let audioData = cloud.protocolKind == .qwenDashScope && audio.durationMilliseconds < 1000
                     ? try padShortAudio(audio) : try Data(contentsOf: audio.localURL)
-                let payload = try requestBody(audioData: audioData, duration: Double(audio.durationMilliseconds) / 1000, context: context)
+                let payload = try requestBody(audioData: audioData, duration: Double(audio.durationMilliseconds) / 1000)
                 let endpoint = Self.endpointURL(baseURL: cloud.baseURL, protocolKind: cloud.protocolKind)
                 var request = URLRequest(url: endpoint)
                 request.httpMethod = "POST"; request.timeoutInterval = 300
@@ -69,11 +69,7 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
                     evidence.cloudResult = parsed.result
                 }
             }
-            try Task.checkCancellation()
-            evidence = try CloudTranscriptionAlignment.completedEvidence(from: evidence)
-            CloudTranscriptionEvidence.recordCompleted(evidence, to: evidenceDirectory)
-            onProgress(.completed(segmentCount: evidence.segments.count))
-            return evidence
+            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
         } catch {
             throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
@@ -91,7 +87,7 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
         }
     }
 
-    func requestBody(audioData: Data, duration: Double, context: TranscriptionRunContext = .empty) throws -> Data {
+    func requestBody(audioData: Data, duration: Double) throws -> Data {
         guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
         let base64 = audioData.base64EncodedString()
         if cloud.protocolKind == .geminiAudioChat {
@@ -104,9 +100,6 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
             ]
             if let prompt = settings.prompt {
                 parts.append("Vocabulary and style hint: \(prompt)")
-            }
-            if let previous = context.previousText?.trimmingCharacters(in: .whitespacesAndNewlines), !previous.isEmpty {
-                parts.append("Previous context (read-only continuity hint; never repeat it): \(previous)")
             }
             payload["messages"] = [["role": "user", "content": [
                 ["type": "text", "text": parts.joined(separator: " ")],
@@ -147,12 +140,12 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
                 messages.append(["role": "system", "content": [["text": prompt]]])
             }
             messages.append(["role": "user", "content": [["audio": "data:audio/wav;base64,\(base64)"]]])
-            var asrOptions: [String: Any] = ["enable_itn": true, "enable_words": true]
+            var asrOptions: [String: Any] = ["enable_itn": true]
             if let language = settings.languageCode { asrOptions["language"] = language }
             let payload: [String: Any] = [
                 "model": settings.modelID,
                 "input": ["messages": messages],
-                "parameters": ["asr_options": asrOptions]
+                "parameters": ["result_format": "message", "asr_options": asrOptions]
             ]
             return try JSONSerialization.data(withJSONObject: payload, options: .withoutEscapingSlashes)
         }
@@ -160,21 +153,7 @@ public struct AudioChatTranscriptionProvider: TranscriptionProvider {
 
     private static func parseDashScopeResponse(_ data: Data) throws -> (text: String, language: String?, result: CloudTranscriptionResult) {
         let response = try JSONDecoder().decode(DashScopeResponse.self, from: data)
-        if let sentences = response.output.sentences ?? response.output.results?.first?.sentences, !sentences.isEmpty {
-            let mapped = sentences.compactMap { sentence -> CloudTranscriptionResult.Segment? in
-                guard !sentence.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                let words = sentence.words?.map {
-                    CloudTranscriptionResult.Word(text: $0.text + ($0.punctuation ?? ""),
-                        start: Double($0.begin_time) / 1000.0, end: Double($0.end_time) / 1000.0)
-                }
-                return CloudTranscriptionResult.Segment(start: Double(sentence.begin_time) / 1000.0,
-                    end: Double(sentence.end_time) / 1000.0, text: sentence.text, words: words)
-            }
-            let text = mapped.map(\.text).joined()
-            let language = response.output.choices?.first?.message.annotations?.first(where: { $0.language != nil })?.language
-            return (text, language, .init(text: text, segments: mapped, timingSource: .service))
-        }
-        guard let choices = response.output.choices, choices.count == 1, let choice = choices.first else {
+        guard response.output.choices.count == 1, let choice = response.output.choices.first else {
             throw CloudTranscriptionError.invalidResponse
         }
         let text = choice.message.content.compactMap(\.text).joined()
@@ -198,9 +177,7 @@ private struct ChatResponse: Decodable {
 private struct DashScopeResponse: Decodable {
     let output: Output
     struct Output: Decodable {
-        let choices: [Choice]?
-        let sentences: [Sentence]?
-        let results: [ResultEntry]?
+        let choices: [Choice]
     }
     struct Choice: Decodable {
         let finish_reason: String?
@@ -211,19 +188,6 @@ private struct DashScopeResponse: Decodable {
         }
         struct ContentPart: Decodable { let text: String? }
         struct Annotation: Decodable { let language: String? }
-    }
-    struct ResultEntry: Decodable { let sentences: [Sentence]? }
-    struct Sentence: Decodable {
-        let begin_time: Int
-        let end_time: Int
-        let text: String
-        let words: [Word]?
-        struct Word: Decodable {
-            let begin_time: Int
-            let end_time: Int
-            let text: String
-            let punctuation: String?
-        }
     }
 }
 

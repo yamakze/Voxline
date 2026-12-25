@@ -46,6 +46,10 @@ public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
     }
 
     /// Only full input coverage can be realigned; partial decoding never becomes a completed result.
+    private static func speechLanguage(in windows: [TranscriptionWindowEvidence]) -> String? {
+        windows.first { !$0.skippedAsNoSpeech && !$0.segmentsBeforeAlignment.isEmpty }?.language
+    }
+
     public static func recoverCompletedEvidence(_ original: TranscriptionEvidence) throws -> TranscriptionEvidence {
         guard hasCompleteRecognition(original) else {
             throw WhisperTranscriptionError.invalidAlignment(String(localized: "没有完整的本地识别结果可恢复。", bundle: voxlineLocalizationBundle))
@@ -77,6 +81,7 @@ public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
         evidence.segments = try TranscriptionEvidenceSeeker.validatedSegments(windows: evidence.windows,
             sourceOffsetSeconds: offset, frameCount: frameCount, returnedSegments: recovered)
         evidence.outcome = .completed
+        evidence.detectedLanguage = speechLanguage(in: evidence.windows)
         evidence.failureReason = nil
         return evidence
     }
@@ -86,11 +91,11 @@ public struct WhisperKitTranscriptionProvider: TranscriptionProvider {
         let seeker = TranscriptionEvidenceSeeker(sourceStartMilliseconds: audio.sourceStartMilliseconds)
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
         do {
-            let outcome = try await store.transcribe(audio: audio, settings: settings, seeker: seeker, context: context, onProgress: onProgress)
+            let segments = try await store.transcribe(audio: audio, settings: settings, seeker: seeker, context: context, onProgress: onProgress)
             try Task.checkCancellation()
             evidence.windows = seeker.windows
-            evidence.segments = outcome.segments
-            evidence.detectedLanguage = outcome.detectedLanguage
+            evidence.segments = segments
+            evidence.detectedLanguage = Self.speechLanguage(in: evidence.windows)
             evidence.outcome = .completed
         } catch let cause {
             evidence.windows = seeker.windows

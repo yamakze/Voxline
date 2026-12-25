@@ -61,11 +61,7 @@ public struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
             let segments = Self.groupSegments(from: parsed.words)
             let transcript = segments.isEmpty ? parsed.text : segments.map(\.text).joined()
             evidence.cloudResult = .init(text: transcript, segments: segments, timingSource: .service)
-            try Task.checkCancellation()
-            evidence = try CloudTranscriptionAlignment.completedEvidence(from: evidence)
-            CloudTranscriptionEvidence.recordCompleted(evidence, to: evidenceDirectory)
-            onProgress(.completed(segmentCount: evidence.segments.count))
-            return evidence
+            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
         } catch {
             var reason = error.localizedDescription
             if let uploadURL {
@@ -77,9 +73,6 @@ public struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
     }
 
     func writeMultipart(encoded: CloudEncodedAudio, to url: URL, boundary: String) throws {
-        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        let output = try FileHandle(forWritingTo: url)
-        defer { output.closeFile() }
         var fields: [(String, String)] = [
             ("model_id", settings.modelID),
             ("diarize", "true"),
@@ -90,12 +83,7 @@ public struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
                                               disallowedCharacters: Self.disallowedKeytermChars) {
             fields.append(("keyterms", term))
         }
-        for (name, value) in fields {
-            try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
-        }
-        try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(encoded.filename)\"\r\nContent-Type: \(encoded.contentType)\r\n\r\n".utf8))
-        try output.write(contentsOf: encoded.data)
-        try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+        try encoded.writeMultipart(fields: fields, to: url, boundary: boundary)
     }
 
     private static func groupSegments(from tokens: [ElevenLabsResponse.Word]?) -> [CloudTranscriptionResult.Segment] {

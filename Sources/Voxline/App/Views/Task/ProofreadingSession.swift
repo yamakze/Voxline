@@ -19,6 +19,7 @@ final class ProofreadingSession {
     var hasUntranslatedCues: Bool { pendingCount + failedCount > 0 }
     var readingMode = false
     private var allCues: [SubtitleCue] = []
+    @ObservationIgnored private var inspector = SubtitleQualityInspector(glossary: [])
     private var currentBrief: TranslationBrief?
     @ObservationIgnored private var positions: [UUID: Int] = [:]
     var errorMessage: String?
@@ -44,12 +45,19 @@ final class ProofreadingSession {
 
     func updateSubtitles(_ cues: [SubtitleCue], brief: TranslationBrief? = nil) {
         guard allCues != cues || currentBrief != brief else { return }
-        allCues = cues
-        currentBrief = brief
+        let glossaryChanged = currentBrief?.glossary != brief?.glossary
+        if glossaryChanged { inspector = SubtitleQualityInspector(glossary: brief?.glossary ?? []) }
+        var flagged: [UUID: [SubtitleQualityIssue]] = [:]
         var pending = 0, failed = 0
         positions.removeAll(keepingCapacity: true)
         positions.reserveCapacity(cues.count)
         for (index, cue) in cues.enumerated() {
+            if !glossaryChanged, allCues.indices.contains(index), allCues[index] == cue {
+                flagged[cue.id] = qualityIssues[cue.id]
+            } else {
+                let issues = inspector.inspect(cue)
+                if !issues.isEmpty { flagged[cue.id] = issues }
+            }
             positions[cue.id] = index
             switch cue.translation {
             case .pending: pending += 1
@@ -59,7 +67,9 @@ final class ProofreadingSession {
         }
         pendingCount = pending
         failedCount = failed
-        qualityIssues = SubtitleQualityInspector.inspect(cues: cues, brief: brief)
+        allCues = cues
+        currentBrief = brief
+        qualityIssues = flagged
         filterTranscriptRows()
     }
 

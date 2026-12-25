@@ -166,7 +166,16 @@ public struct OpenAICompatibleTranslationClient: Sendable {
         guard let rawContent = choice.message.content else {
             throw SubtitleTranslationError.invalidTranslationResult
         }
-        let content = stripReasoningBlocks(rawContent).trimmingCharacters(in: .whitespacesAndNewlines)
+        if let root = (try? JSONSerialization.jsonObject(with: Data(rawContent.utf8))) as? [String: Any] {
+            return root
+        }
+        var content = rawContent.trimmingCharacters(in: .whitespacesAndNewlines)
+        while content.range(of: "<think>", options: [.anchored, .caseInsensitive]) != nil {
+            guard let end = content.range(of: "</think>", options: .caseInsensitive) else {
+                throw SubtitleTranslationError.invalidTranslationResult
+            }
+            content = content[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard !content.isEmpty else { throw SubtitleTranslationError.invalidTranslationResult }
         // Both direct and fenced JSON parse failures normalize to .invalidTranslationResult so the queue triggers retry/split recovery.
         if let root = (try? JSONSerialization.jsonObject(with: Data(content.utf8))) as? [String: Any] {
@@ -185,15 +194,6 @@ public struct OpenAICompatibleTranslationClient: Sendable {
             throw SubtitleTranslationError.invalidTranslationResult
         }
         return root
-    }
-
-    /// Strips `<think>...</think>` reasoning blocks emitted by reasoning models before parsing JSON.
-    static func stripReasoningBlocks(_ text: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: #"<think>[\s\S]*?</think>"#, options: [.caseInsensitive]) else {
-            return text
-        }
-        let range = NSRange(text.startIndex..., in: text)
-        return regex.stringByReplacingMatches(in: text, options: [], range: range, withTemplate: "")
     }
 
     private static func sampleCuesForBrief(_ cues: [SubtitleCue], maxCount: Int, maxBytes: Int) -> [String] {

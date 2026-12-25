@@ -34,42 +34,51 @@ public enum SubtitleQualityIssue: Equatable, Hashable, Sendable {
 }
 
 /// Zero-token deterministic QA over committed subtitle translations.
-public enum SubtitleQualityInspector {
+public struct SubtitleQualityInspector: Sendable {
     /// Visual-column budget per second (34 columns/s ≈ 17 CJK chars/s or 34 Latin chars/s).
     public static let maximumColumnsPerSecond = 34.0
 
-    public static func inspect(cues: [SubtitleCue], brief: TranslationBrief?) -> [UUID: [SubtitleQualityIssue]] {
-        let glossary = brief?.glossary ?? []
-        var flagged: [UUID: [SubtitleQualityIssue]] = [:]
-        for cue in cues {
-            let issues = inspect(cue: cue, glossary: glossary)
-            if !issues.isEmpty { flagged[cue.id] = issues }
+    private let terms: [(entry: TranslationGlossaryEntry, pattern: NSRegularExpression?)]
+
+    public init(glossary: [TranslationGlossaryEntry]) {
+        terms = glossary.map { entry in
+            let term = entry.source.trimmingCharacters(in: .whitespacesAndNewlines)
+            let asciiWord = term.unicodeScalars.allSatisfy {
+                $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == " " || $0 == "-" || $0 == "_")
+            }
+            guard asciiWord else { return (entry, nil) }
+            // Only escaped literals occur between the fixed word boundaries.
+            let literal = NSRegularExpression.escapedPattern(for: term)
+            return (entry, try! NSRegularExpression(pattern: "\\b\(literal)\\b", options: .caseInsensitive))
         }
-        return flagged
     }
 
-    public static func inspect(cue: SubtitleCue, glossary: [TranslationGlossaryEntry]) -> [SubtitleQualityIssue] {
+    public func inspect(_ cue: SubtitleCue) -> [SubtitleQualityIssue] {
         guard case .succeeded(let rawTranslation, _) = cue.translation else { return [] }
         let translation = rawTranslation.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !translation.isEmpty else { return [] }
         var issues: [SubtitleQualityIssue] = []
 
-        if hasMalformedArtifacts(translation) {
+        if Self.hasMalformedArtifacts(translation) {
             issues.append(.malformedOutput)
         }
 
         let source = cue.sourceText.trimmingCharacters(in: .whitespacesAndNewlines)
-        if isLikelyUntranslated(source: source, translation: translation) {
+        if Self.isLikelyUntranslated(source: source, translation: translation) {
             issues.append(.untranslated)
         }
 
         let durationSeconds = max(0.8, Double(cue.endMilliseconds - cue.startMilliseconds) / 1000.0)
         let columnsPerSecond = Double(SubtitleSegmenter.visualWidth(translation)) / durationSeconds
-        if columnsPerSecond > maximumColumnsPerSecond {
+        if columnsPerSecond > Self.maximumColumnsPerSecond {
             issues.append(.highReadingSpeed(columnsPerSecond: columnsPerSecond))
         }
 
-        for entry in glossary where containsTerm(entry.source, in: source) {
+        let range = NSRange(source.startIndex..., in: source)
+        for (entry, pattern) in terms {
+            if let pattern {
+                guard pattern.firstMatch(in: source, range: range) != nil else { continue }
+            } else if !source.localizedCaseInsensitiveContains(entry.source) { continue }
             if !translation.localizedCaseInsensitiveContains(entry.target) {
                 issues.append(.missingGlossaryTerm(source: entry.source, expected: entry.target))
             }
@@ -88,19 +97,5 @@ public enum SubtitleQualityInspector {
         guard source.caseInsensitiveCompare(translation) == .orderedSame else { return false }
         let letterCount = source.unicodeScalars.count(where: { CharacterSet.letters.contains($0) })
         return letterCount >= 4
-    }
-
-    private static func containsTerm(_ term: String, in text: String) -> Bool {
-        let trimmed = term.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return false }
-        let asciiWord = trimmed.unicodeScalars.allSatisfy { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == " " || $0 == "-" || $0 == "_") }
-        if !asciiWord {
-            return text.localizedCaseInsensitiveContains(trimmed)
-        }
-        let escaped = NSRegularExpression.escapedPattern(for: trimmed)
-        guard let regex = try? NSRegularExpression(pattern: "\\b\(escaped)\\b", options: [.caseInsensitive]) else {
-            return text.localizedCaseInsensitiveContains(trimmed)
-        }
-        return regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 }

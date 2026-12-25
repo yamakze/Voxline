@@ -87,7 +87,7 @@ struct TaskProcessingQueueTests {
         try task.updateParameters(parameters)
         try library.save(task)
         let id = task.items[0].id
-        let pipeline = ControlledPipeline(failFirstChunkOf: id)
+        let pipeline = ControlledPipeline(failFirstChunkOf: id, detectedLanguage: "ja")
         let queue = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: ControlledTranslationPipeline())
         try queue.start(taskID: task.id)
         await queue.waitUntilIdle()
@@ -106,6 +106,7 @@ struct TaskProcessingQueueTests {
         try retry.retryTranscription(taskID: task.id, mediaID: id, chunk: gap)
         await retry.waitUntilIdle()
         let restored = try TaskDocumentCodec.decode(Data(contentsOf: reopened.defaultURL(for: task.id))).items[0]
+        #expect(await pipeline.contextsUsed.last?.lockedLanguage == "ja")
         #expect(restored.hasCompletedTranscription && restored.status == .completed)
         #expect(restored.cues.count == 2 && restored.cues.last == item.cues.last)
         #expect(await pipeline.events.filter { $0.hasPrefix("decode:") } == ["decode:\(id):0", "decode:\(id):2000", "decode:\(id):0"])
@@ -816,6 +817,12 @@ struct TaskProcessingQueueTests {
         #expect(library.task(for: task.id)?.status == .completed)
         #expect(await audio.settingsUsed.count == 2)
         #expect(await translation.requests.count == (fail ? 5 : 4))
+        let completed = try #require(library.task(for: task.id)?.items.first)
+        #expect(!completed.supportsRevision)
+        #expect(throws: CheckpointError.incompatibleContext) {
+            try queue.startRetranslation(taskID: task.id, mediaID: completed.id, cueIDs: completed.cues.map(\.id), mode: .polish)
+        }
+        #expect(library.task(for: task.id)?.items.first == completed)
     }
 
     @Test func normalTranslationAndRetranslationUsePersistedCountAndPrompt() async throws {
@@ -1229,7 +1236,7 @@ struct TaskProcessingQueueTests {
         #expect(saved.items[0].status == (cancel ? .cancelled : .failed(reason: CheckpointError.editedCue.localizedDescription)))
     }
 
-    @Test func queueLocksDetectedLanguageAfterSpeechAndPassesGeminiPreviousTail() async throws {
+    @Test func queuePersistsWhisperLanguageAfterSpeechOnly() async throws {
         let (directory, library, _) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }
         let media = try MediaIdentity(fileName: "talk.wav", byteCount: 42, fingerprint: String(repeating: "a", count: 64),
@@ -1245,27 +1252,14 @@ struct TaskProcessingQueueTests {
         await localQueue.waitUntilIdle()
         let localContexts = await localPipeline.contextsUsed
         #expect(localContexts.count == 3)
-        #expect(localContexts[0].lockedLanguage == nil && localContexts[0].previousText == nil)
-        #expect(localContexts[1].lockedLanguage == nil && localContexts[1].previousText == nil)
-        #expect(localContexts[2].lockedLanguage == "ja" && localContexts[2].previousText == nil)
+        #expect(localContexts[0].lockedLanguage == nil)
+        #expect(localContexts[1].lockedLanguage == nil)
+        #expect(localContexts[2].lockedLanguage == "ja")
         #expect(library.task(for: localTask.id)?.status == .completed)
 
-        // 2) Gemini cloud path: starts with previousText == nil (never empty string), and passes committed tail to later waves.
-        let geminiTask = ProcessingTask(items: [.init(title: "Gemini", kind: .audio, source: .associated(media))],
-            parameters: .init(transcription: .init(provider: .openAICompatible, modelID: "gemini-2.5-flash",
-                languageMode: .automatic,
-                cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://asr.example/v1")!, protocolKind: .geminiAudioChat))))
-        try library.save(geminiTask)
-        let geminiPipeline = ControlledPipeline(streamBlocks: true, chunkCount: 6, silentFirstChunk: true, detectedLanguage: "ja")
-        let geminiQueue = TaskProcessingQueue(library: library, pipeline: geminiPipeline, translationPipeline: TranslationNotExpected())
-        try geminiQueue.start(taskID: geminiTask.id)
-        await geminiQueue.waitUntilIdle()
-        let geminiContexts = await geminiPipeline.contextsUsed
-        #expect(geminiContexts.count == 6)
-        #expect(geminiContexts[0].previousText == nil)
-        #expect(geminiContexts.contains { $0.previousText?.contains("Keep.") == true })
-        #expect(geminiContexts.contains { $0.lockedLanguage == "ja" })
-        #expect(library.task(for: geminiTask.id)?.status == .completed)
+        let saved = try #require(library.task(for: localTask.id))
+        let restored = try JSONDecoder().decode(ProcessingTask.self, from: JSONEncoder().encode(saved))
+        #expect(restored.items.first?.checkpoint?.lockedLanguage == "ja")
     }
 
     @Test func contextBriefPrepassPersistsOnceAndPolishModePassesDraftAndQualityIssues() async throws {

@@ -173,6 +173,8 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
     public let targetLanguage: String
     public let batchSize: Int
 
+    public var supportsRevision: Bool { api != nil }
+
     public var api: APIConfiguration? {
         if case .openAICompatible(let configuration) = engine { return configuration }
         return nil

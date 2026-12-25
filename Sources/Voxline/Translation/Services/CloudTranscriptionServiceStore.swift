@@ -33,6 +33,26 @@ public final class CloudTranscriptionServiceStore: ServiceStore<CloudTranscripti
                    loadError: { String(localized: "转写服务读取失败：\($0.localizedDescription)", bundle: voxlineLocalizationBundle) })
     }
 
+    // Rewrite only the service file. Credentials are keyed by the unchanged service UUID.
+    nonisolated override class func migratedConfiguration(_ data: Data) throws -> Data? {
+        guard data.range(of: Data("qwenAudioChat".utf8)) != nil,
+              var services = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
+        var changed = false
+        for index in services.indices where services[index]["protocolKind"] as? String == "qwenAudioChat" {
+            guard let address = services[index]["baseURL"] as? String,
+                  var url = URLComponents(string: address) else { throw CloudTranscriptionError.invalidConfiguration }
+            let oldPath = "/compatible-mode/v1"
+            if url.path.hasSuffix(oldPath + "/") { url.path.removeLast() }
+            if url.path.hasSuffix(oldPath) {
+                url.path = String(url.path.dropLast(oldPath.count)) + "/api/v1"
+                services[index]["baseURL"] = url.string
+            }
+            services[index]["protocolKind"] = CloudTranscriptionProtocol.qwenDashScope.rawValue
+            changed = true
+        }
+        return changed ? try JSONSerialization.data(withJSONObject: services, options: [.sortedKeys]) : nil
+    }
+
     public func apiKey(for settings: TranscriptionSettings) async throws -> String {
         try settings.validate()
         guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }

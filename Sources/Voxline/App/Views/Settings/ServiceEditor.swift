@@ -36,8 +36,6 @@ private extension CloudTranscriptionProtocol {
         switch self {
         case .audioTranscriptions:
             ("https://api.openai.com/v1", "whisper-1", L("例如 OpenAI / Groq / 自建 Whisper"), L("例如 whisper-1 / whisper-large-v3-turbo"))
-        case .openAIDiarize:
-            ("https://api.openai.com/v1", "gpt-4o-transcribe-diarize", L("例如 OpenAI 说话人转写"), L("例如 gpt-4o-transcribe-diarize"))
         case .deepgram:
             ("https://api.deepgram.com/v1", "nova-3", L("例如 Deepgram"), L("例如 nova-3"))
         case .elevenLabs:

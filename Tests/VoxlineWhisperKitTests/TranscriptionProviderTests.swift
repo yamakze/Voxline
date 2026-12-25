@@ -261,6 +261,7 @@ struct TranscriptionProviderTests {
         evidence.segments = [spaced] + aligned
         let recovered = try WhisperKitTranscriptionProvider.recoverCompletedEvidence(evidence)
         #expect(recovered.outcome == .completed)
+        #expect(recovered.detectedLanguage == "ko")
         #expect(recovered.windows.last?.segmentsBeforeAlignment == original)
         #expect(recovered.windows.last?.alignedSegments == aligned)
         #expect(recovered.segments.count == 2)

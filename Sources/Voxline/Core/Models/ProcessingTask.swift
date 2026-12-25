@@ -68,6 +68,7 @@ public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
                 updated.items[index].translationBrief = nil
             }
             guard var checkpoint = updated.items[index].checkpoint else { continue }
+            if checkpoint.parameters.transcription != parameters.transcription { checkpoint.lockedLanguage = nil }
             checkpoint.parameters = parameters
             if translationChanged { checkpoint.translationBatches = [] }
             updated.items[index].checkpoint = checkpoint
@@ -246,6 +247,8 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
     public var hasSourceSubtitles: Bool {
         checkpoint?.transcriptionSettled == true
     }
+
+    public var supportsRevision: Bool { checkpoint?.parameters.translation?.supportsRevision == true }
 
     public var canRetranslate: Bool {
         checkpoint?.parameters.translation != nil && hasSourceSubtitles

@@ -87,6 +87,8 @@ public enum SubtitleSegmenter {
                 excluded.append(segmentIndex)
                 continue
             }
+            // Speaker labels are local to one recognition request within this media.
+            let speaker = raw.speaker.map { "chunk-\(evidence.sourceStartMilliseconds):\($0)" }
             // A decoder may timestamp a tail segment to the end of its padded window.
             // Keep its text and intersect with actual input; raw evidence remains unchanged.
             guard raw.startSeconds.isFinite, raw.endSeconds.isFinite,
@@ -100,7 +102,7 @@ public enum SubtitleSegmenter {
                 guard segmentStart >= previousSpeechEnd else { throw SubtitleSegmentationError.invalidSegment(segmentIndex) }
                 previousSpeechEnd = segmentEnd
                 let cue = try timedCue(sourceID: sourceID, segmentIndex: segmentIndex, wordIndex: nil,
-                                       start: segmentStart, end: segmentEnd, text: raw.text, speaker: raw.speaker)
+                                       start: segmentStart, end: segmentEnd, text: raw.text, speaker: speaker)
                 entries.append(SegmentedSubtitle(cue: cue, segmentIndex: segmentIndex, wordRange: nil,
                                                  alignment: .segment, reviewReasons: [.missingWordTiming]))
                 continue
@@ -164,7 +166,7 @@ public enum SubtitleSegmenter {
                 let cueEnd = words[start..<end].reduce(words[start].endSeconds) { max($0, $1.endSeconds) }
                 let cue = try timedCue(sourceID: sourceID, segmentIndex: segmentIndex, wordIndex: start,
                                        start: words[start].startSeconds, end: cueEnd,
-                                       text: words[start..<end].map(\.text).joined(), speaker: raw.speaker)
+                                       text: words[start..<end].map(\.text).joined(), speaker: speaker)
                 entries.append(SegmentedSubtitle(cue: cue, segmentIndex: segmentIndex, wordRange: start..<end,
                                                  alignment: .words, reviewReasons: []))
                 start = end

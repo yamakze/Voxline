@@ -22,7 +22,7 @@ struct ProofreadingCueRow: View {
 
     let onSeek: (Int64) -> Void
     let onRetranslate: (SubtitleCue) -> Void
-    let onPolish: (SubtitleCue) -> Void
+    let onPolish: ((SubtitleCue) -> Void)?
     var onSaveEdit: (() -> Void)? = nil
     let onDelete: (SubtitleCue) -> Void
 
@@ -164,7 +164,7 @@ struct ProofreadingCueRow: View {
         if canRetranslate {
             Divider()
             Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { onRetranslate(cue) }.disabled(actionsDisabled)
-            if cue.hasTranslation {
+            if let onPolish, cue.hasTranslation {
                 Button(L("润色"), systemImage: "sparkles") { onPolish(cue) }.disabled(actionsDisabled)
             }
         }

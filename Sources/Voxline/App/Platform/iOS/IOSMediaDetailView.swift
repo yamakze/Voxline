@@ -224,7 +224,7 @@ struct IOSMediaDetailView: View {
                         canRetranslate: canRetranslate, isTaskRunning: library.queue.taskID == taskID,
                         onSeek: { followsPlayback = true; playback.seek(toMilliseconds: $0) },
                         onRetranslate: { session.retranslate([$0], taskID: taskID, mediaID: mediaID, queue: library.queue) },
-                        onPolish: { session.retranslate([$0], taskID: taskID, mediaID: mediaID, queue: library.queue, mode: .polish) },
+                        onPolish: item.supportsRevision ? { session.retranslate([$0], taskID: taskID, mediaID: mediaID, queue: library.queue, mode: .polish) } : nil,
                         onDelete: { session.delete([$0], in: item, onCommit: commit) }
                     )
                     .id(cue.id)
@@ -304,11 +304,13 @@ struct IOSMediaDetailView: View {
                 if !item.cues.isEmpty {
                     Button(L("重译全部字幕"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = item.cues }.disabled(library.queue.taskID != nil)
                 }
-                if session.flaggedCount > 0 {
+                if item.supportsRevision && session.flaggedCount > 0 {
                     Button(L("润色待审字幕 (\(session.flaggedCount))"), systemImage: "sparkles") { session.polishingCues = session.flaggedCues }.disabled(library.queue.taskID != nil)
                 }
             }
-            Button(L("术语与简报"), systemImage: "book.pages") { session.sheet = .brief }.disabled(library.queue.taskID == taskID)
+            if item.supportsRevision {
+                Button(L("术语与简报"), systemImage: "book.pages") { session.sheet = .brief }.disabled(library.queue.taskID == taskID)
+            }
             Divider()
             Button(L("重新关联媒体"), systemImage: "paperclip") { importingMedia = true }
             if item.kind == .video {

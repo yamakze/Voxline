@@ -148,7 +148,6 @@ public final class TaskProcessingQueue {
             throw QueueError.unavailable(String(localized: "请先完成本次任务的转写，再重译字幕。", bundle: voxlineLocalizationBundle))
         }
         guard checkpoint.parameters == task.parameters else { throw CheckpointError.incompatibleContext }
-        let issues = mode == .polish ? SubtitleQualityInspector.inspect(cues: item.cues, brief: item.translationBrief) : [:]
         let batchIDs = try updateMedia(taskID: taskID, mediaID: mediaID) { current in
             try current.prepareTranslationBatches(mode: mode) { recovery in
                 guard recovery.translationBatchIDs.isEmpty else {
@@ -159,7 +158,7 @@ public final class TaskProcessingQueue {
                       selected.isSubset(of: Set(item.cues.map(\.id))) else { throw QueueError.noWork }
                 return try SubtitleTranslationBatchPlanner.batches(cues: item.cues, pendingIDs: cueIDs,
                     targetLanguage: settings.targetLanguage, batchSize: settings.batchSize,
-                    brief: item.translationBrief, mode: mode, issues: issues)
+                    brief: item.translationBrief, mode: mode)
             }
         }
         beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: [mediaID], translationBatchIDs: batchIDs)
@@ -307,17 +306,6 @@ public final class TaskProcessingQueue {
         let parallelTranslation = cloud && !awaitingBrief && parameters.translation?.api != nil && translationPipeline.supportsConcurrentRequests
         var translating = 0
         var nextCueCount = 0
-        var lockedLanguage: String?
-        let initialTail = library.task(for: taskID)?.items.first(where: { $0.id == mediaID })?.cues.suffix(2)
-            .map(\.sourceText).joined(separator: " ")
-        var previousTail: String? = initialTail?.isEmpty == false ? initialTail : nil
-
-        func runContext() -> TranscriptionRunContext {
-            TranscriptionRunContext(
-                lockedLanguage: parameters.transcription.languageMode == .automatic ? lockedLanguage : nil,
-                previousText: parameters.transcription.cloud?.protocolKind == .geminiAudioChat ? previousTail : nil
-            )
-        }
 
         func canContinueAfterTranslation() throws -> Bool {
             let status = try currentItem(taskID, mediaID).status
@@ -347,8 +335,7 @@ public final class TaskProcessingQueue {
                     while let (chunk, input) = pending.first, let result = replies.removeValue(forKey: chunk.id) {
                         pending.removeFirst()
                         guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
-                            chunk: chunk, input: input, response: result, lockedLanguage: &lockedLanguage,
-                            previousTail: &previousTail, failedRanges: &failedRanges) else { return false }
+                            chunk: chunk, input: input, response: result, failedRanges: &failedRanges) else { return false }
                         progressID = pending.first?.0.id
                     }
                 }
@@ -404,8 +391,7 @@ public final class TaskProcessingQueue {
             }
             if let target {
                 guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
-                                          chunk: target, input: audio[0], response: nil, lockedLanguage: &lockedLanguage,
-                                          previousTail: &previousTail, failedRanges: &failedRanges) else { return }
+                                          chunk: target, input: audio[0], response: nil, failedRanges: &failedRanges) else { return }
                 continue
             }
             let ranges = audio.map { TranscriptionChunkRange(sourceStartMilliseconds: $0.sourceStartMilliseconds,
@@ -424,20 +410,18 @@ public final class TaskProcessingQueue {
                         // Recovery must consult saved recognition before starting a paid request.
                         guard try await drain(&group, all: true),
                               try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
-                                  chunk: chunk, input: input, response: nil, lockedLanguage: &lockedLanguage,
-                                  previousTail: &previousTail, failedRanges: &failedRanges),
+                                  chunk: chunk, input: input, response: nil, failedRanges: &failedRanges),
                               !transcriptionBlocked else { return }
                     default:
                         if pending.isEmpty { progressID = chunk.id }
                         let report = progressReporter(chunk.id, input: input, media: media)
-                        let context = runContext()
                         pending.append((chunk, input))
                         inFlight += 1
                         group.addTask { [pipeline] in
                             do {
                                 try Task.checkCancellation()
                                 let evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input,
-                                    settings: parameters.transcription, context: context, progress: report)
+                                    settings: parameters.transcription, context: .empty, progress: report)
                                 return .speech(chunk.id, .success(evidence))
                             } catch { return .speech(chunk.id, .failure(error)) }
                         }
@@ -458,7 +442,7 @@ public final class TaskProcessingQueue {
                     return
                 }
                 if !ids.isEmpty {
-                    let context = runContext()
+                    let context = TranscriptionRunContext(lockedLanguage: record.lockedLanguage)
                     async let next = prefetchLocal(work.first, input: audio[0], mediaID: mediaID, settings: parameters.transcription, context: context)
                     try await translateBatches(taskID: taskID, mediaID: mediaID, settings: settings, batchIDs: ids)
                     progressText = String(localized: "正在转写", bundle: voxlineLocalizationBundle)
@@ -470,7 +454,7 @@ public final class TaskProcessingQueue {
             for (position, chunk) in work.enumerated() {
                 guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
                     chunk: chunk, input: audio[position], response: position == 0 ? prefetched : nil,
-                    lockedLanguage: &lockedLanguage, previousTail: &previousTail, failedRanges: &failedRanges) else { return }
+                    failedRanges: &failedRanges) else { return }
             }
         }
         guard try await drain(&group, all: true) else { return }
@@ -538,15 +522,15 @@ public final class TaskProcessingQueue {
 
     private func recognize(taskID: UUID, mediaID: UUID, media: MediaIdentity, settings: TranscriptionSettings,
                            chunk: TranscriptionChunkCheckpoint, input: TranscriptionAudio,
-                           response: Result<TranscriptionEvidence, Error>?, lockedLanguage: inout String?,
-                           previousTail: inout String?, failedRanges: inout [TranscriptionChunkRange]) async throws -> Bool {
+                           response: Result<TranscriptionEvidence, Error>?,
+                           failedRanges: inout [TranscriptionChunkRange]) async throws -> Bool {
         let chunkID = chunk.id
         if Task.isCancelled {
             try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
             return false
         }
-        guard let index = library.task(for: taskID)?.items.first(where: { $0.id == mediaID })?.checkpoint?.chunks
-                .firstIndex(where: { $0.id == chunkID }), chunk.range.sourceStartMilliseconds == input.sourceStartMilliseconds,
+        guard let record = library.task(for: taskID)?.items.first(where: { $0.id == mediaID })?.checkpoint,
+              let index = record.chunks.firstIndex(where: { $0.id == chunkID }), chunk.range.sourceStartMilliseconds == input.sourceStartMilliseconds,
               chunk.range.durationMilliseconds == input.durationMilliseconds else { throw CheckpointError.unknownWork }
         let savedRecognition: TranscriptionEvidence?
         switch chunk.state {
@@ -576,8 +560,7 @@ public final class TaskProcessingQueue {
                 evidence = try response.get()
             } else {
                 let context = TranscriptionRunContext(
-                    lockedLanguage: settings.languageMode == .automatic ? lockedLanguage : nil,
-                    previousText: settings.cloud?.protocolKind == .geminiAudioChat ? previousTail : nil,
+                    lockedLanguage: record.lockedLanguage,
                     splitWindows: savedRecognition != nil || chunkID == forcedChunkID
                 )
                 evidence = try await pipeline.transcribe(mediaID: mediaID, audio: input, settings: settings,
@@ -631,16 +614,7 @@ public final class TaskProcessingQueue {
                 try item.commitTranscriptionChunk(chunkID, result: result, at: index)
                 return true
             }
-            if committed {
-                if lockedLanguage == nil, let detected = evidence.detectedLanguage, !evidence.segments.isEmpty {
-                    lockedLanguage = detected
-                }
-                if let current = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }), !current.cues.isEmpty {
-                    previousTail = current.cues.suffix(2).map(\.sourceText).joined(separator: " ")
-                }
-            } else {
-                failedRanges.append(chunk.range)
-            }
+            if !committed { failedRanges.append(chunk.range) }
         } catch let error as DomainValidationError {
             try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { item in
                 let id = try sourceID(in: &item)
@@ -731,9 +705,8 @@ public final class TaskProcessingQueue {
             throw CheckpointError.unknownWork
         }
         let batch = batches[position]
-        let issues = batch.mode == .polish ? SubtitleQualityInspector.inspect(cues: item.cues, brief: item.translationBrief) : [:]
         return try SubtitleTranslationRequest(inputs: batch.inputs, cues: item.cues,
-            brief: item.translationBrief, mode: batch.mode, issues: issues,
+            brief: item.translationBrief, mode: batch.mode,
             cuePosition: { index.cuePosition($0, in: item.cues) })
     }
 

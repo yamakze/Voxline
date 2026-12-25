@@ -17,48 +17,45 @@ struct QualityAndBriefTests {
 
         var dense = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 1000, sourceText: "Short source.")
         dense.translation = .succeeded(text: String(repeating: "译", count: 20), sourceRevision: 1) // 40 cols/s > 34
-        let denseIssues = SubtitleQualityInspector.inspect(cue: dense, glossary: brief.glossary)
+        let denseIssues = SubtitleQualityInspector(glossary: brief.glossary).inspect(dense)
         #expect(denseIssues.contains { if case .highReadingSpeed = $0 { return true }; return false })
 
         // ASCII glossary matching must respect word boundaries: "wait" and "air" must not trigger "AI".
         var safeBoundary = try SubtitleCue(id: UUID(), startMilliseconds: 1000, endMilliseconds: 3000, sourceText: "Please wait in fresh air.")
         safeBoundary.translation = .succeeded(text: "请在户外稍等。", sourceRevision: 1)
-        #expect(SubtitleQualityInspector.inspect(cue: safeBoundary, glossary: brief.glossary).isEmpty)
+        #expect(SubtitleQualityInspector(glossary: brief.glossary).inspect(safeBoundary).isEmpty)
 
         var missedASCII = try SubtitleCue(id: UUID(), startMilliseconds: 3000, endMilliseconds: 5000, sourceText: "Use AI to build Voxline.")
         missedASCII.translation = .succeeded(text: "用机器智能构建 Voxline。", sourceRevision: 1)
-        #expect(SubtitleQualityInspector.inspect(cue: missedASCII, glossary: brief.glossary) == [
+        #expect(SubtitleQualityInspector(glossary: brief.glossary).inspect(missedASCII) == [
             .missingGlossaryTerm(source: "AI", expected: "人工智能")
         ])
 
         var missedCJK = try SubtitleCue(id: UUID(), startMilliseconds: 5000, endMilliseconds: 7000, sourceText: "运行大模型推理。")
         missedCJK.translation = .succeeded(text: "Run neural inference.", sourceRevision: 1)
-        #expect(SubtitleQualityInspector.inspect(cue: missedCJK, glossary: brief.glossary) == [
+        #expect(SubtitleQualityInspector(glossary: brief.glossary).inspect(missedCJK) == [
             .missingGlossaryTerm(source: "大模型", expected: "Large Model")
         ])
 
         var untranslated = try SubtitleCue(id: UUID(), startMilliseconds: 7000, endMilliseconds: 9000, sourceText: "Hello world.")
         untranslated.translation = .succeeded(text: "hello world.", sourceRevision: 1)
-        #expect(SubtitleQualityInspector.inspect(cue: untranslated, glossary: []) == [.untranslated])
+        #expect(SubtitleQualityInspector(glossary: []).inspect(untranslated) == [.untranslated])
 
         // Short interjections or numbers (< 4 letters) must not false-positive as untranslated.
         var okCue = try SubtitleCue(id: UUID(), startMilliseconds: 9000, endMilliseconds: 10000, sourceText: "OK!")
         okCue.translation = .succeeded(text: "OK!", sourceRevision: 1)
-        #expect(SubtitleQualityInspector.inspect(cue: okCue, glossary: []).isEmpty)
+        #expect(SubtitleQualityInspector(glossary: []).inspect(okCue).isEmpty)
 
         var malformed = try SubtitleCue(id: UUID(), startMilliseconds: 10000, endMilliseconds: 12000, sourceText: "Next line.")
         malformed.translation = .succeeded(text: "<think>reason</think>下一句。", sourceRevision: 1)
-        #expect(SubtitleQualityInspector.inspect(cue: malformed, glossary: []) == [.malformedOutput])
-
-        let flagged = SubtitleQualityInspector.inspect(cues: [dense, safeBoundary, missedASCII, untranslated, malformed], brief: brief)
-        #expect(Set(flagged.keys) == Set([dense.id, missedASCII.id, untranslated.id, malformed.id]))
+        #expect(SubtitleQualityInspector(glossary: []).inspect(malformed) == [.malformedOutput])
     }
 
     @Test func speakerPropagatesThroughSegmenterSplitMergeAndDocumentRoundTrip() throws {
         let media = try MediaIdentity(fileName: "interview.wav", byteCount: 256,
             fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 10_000, audioTrackID: 1)
-        let settings = TranscriptionSettings(provider: .openAICompatible, modelID: "gpt-4o-transcribe-diarize",
-            cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://asr.example/v1")!, protocolKind: .openAIDiarize))
+        let settings = TranscriptionSettings(provider: .openAICompatible, modelID: "nova-3",
+            cloud: .init(serviceID: UUID(), baseURL: URL(string: "https://asr.example/v1")!, protocolKind: .deepgram))
         let audio = try TranscriptionAudio(localURL: URL(fileURLWithPath: "/unused.wav"),
             sourceStartMilliseconds: 0, durationMilliseconds: 6_000)
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
@@ -68,17 +65,17 @@ struct QualityAndBriefTests {
         ], timingSource: .service)
         let completed = try CloudTranscriptionAlignment.completedEvidence(from: evidence)
         let segmented = try SubtitleSegmenter.segment(completed, sourceID: UUID(), mediaDurationMilliseconds: 10_000)
-        #expect(segmented.cues.map(\.speaker) == ["Speaker 1", "Speaker 2"])
+        #expect(segmented.cues.map(\.speaker) == ["chunk-0:Speaker 1", "chunk-0:Speaker 2"])
 
         var item = TaskMediaItem(title: "Interview", kind: .audio, source: .associated(media), cues: segmented.cues)
         let first = item.cues[0]
         try item.splitSubtitle(comparedTo: first, atMilliseconds: 1200,
             firstSourceText: "First", secondSourceText: "speaker.", firstTranslationText: "", secondTranslationText: "")
-        #expect(item.cues.prefix(2).map(\.speaker) == ["Speaker 1", "Speaker 1"])
+        #expect(item.cues.prefix(2).map(\.speaker) == ["chunk-0:Speaker 1", "chunk-0:Speaker 1"])
 
         // Merging two cues with the same speaker preserves it.
         try item.mergeSubtitles(comparedTo: Array(item.cues.prefix(2)), sourceText: "First speaker.", translationText: "")
-        #expect(item.cues.map(\.speaker) == ["Speaker 1", "Speaker 2"])
+        #expect(item.cues.map(\.speaker) == ["chunk-0:Speaker 1", "chunk-0:Speaker 2"])
 
         // Merging two cues with distinct speakers clears the ambiguous speaker label.
         try item.mergeSubtitles(comparedTo: item.cues, sourceText: "First speaker. Second speaker.", translationText: "")

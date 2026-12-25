@@ -88,7 +88,7 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
             }
             guard let kind = settings.cloud?.protocolKind else { throw CloudTranscriptionError.invalidConfiguration }
             switch kind {
-            case .audioTranscriptions, .openAIDiarize:
+            case .audioTranscriptions:
                 provider = try OpenAITranscriptionProvider(settings: settings, apiKey: key, encodeAudio: flacEncoder,
                     evidenceDirectory: evidenceDirectory, mediaID: mediaID, onProgress: progress)
             case .deepgram:
@@ -112,7 +112,7 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
                       case .invalidTiming = failure.cause as? WhisperTranscriptionError else { throw failure }
                 try Task.checkCancellation()
                 let splitContext = TranscriptionRunContext(lockedLanguage: context.lockedLanguage,
-                                                           previousText: context.previousText, splitWindows: true)
+                                                           splitWindows: true)
                 return try await local.transcribe(audio: audio, context: splitContext)
             }
         }

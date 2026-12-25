@@ -27,30 +27,34 @@ public class ServiceStore<Config: Identifiable & Codable & Sendable> where Confi
         if autoLoad { initialLoad = Task { await self.load() } }
     }
 
+    nonisolated class func migratedConfiguration(_ data: Data) throws -> Data? { nil }
+
     public func load() async {
         guard !isLoading, !isSaving else { errorMessage = TranslationServiceError.busy.localizedDescription; return }
         credentialRevision = UUID()
         isLoading = true
         defer { isLoading = false }
         do {
-            let loaded: [Config] = try await Task.detached(priority: .utility) { [storageURL] in
+            let (loaded, migration): ([Config], Data?) = try await Task.detached(priority: .utility) { [storageURL] in
                 let data: Data
                 do {
                     data = try Data(contentsOf: storageURL)
                 } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                    return []
+                    return ([], nil)
                 }
-                let decoded = try JSONDecoder().decode([Config].self, from: data)
+                let migration = try Self.migratedConfiguration(data)
+                let decoded = try JSONDecoder().decode([Config].self, from: migration ?? data)
                 guard Set(decoded.map(\.id)).count == decoded.count else {
                     throw TranslationServiceError.duplicateService
                 }
-                return decoded
+                return (decoded, migration)
             }.value
             var presence: [UUID: Bool] = [:]
             for service in loaded {
                 try validate(service)
                 presence[service.id] = try await vault.contains(serviceID: service.id)
             }
+            if let migration { try migration.write(to: storageURL, options: .atomic) }
             services = loaded
             credentialPresence = presence
             errorMessage = nil

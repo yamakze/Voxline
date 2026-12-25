@@ -1,19 +1,7 @@
 import Foundation
 import VoxlineCore
 
-public struct CloudEncodedAudio: Sendable {
-    public let data: Data
-    public let filename: String
-    public let contentType: String
-
-    public init(data: Data, filename: String, contentType: String) {
-        self.data = data
-        self.filename = filename
-        self.contentType = contentType
-    }
-}
-
-/// Audio Transcriptions protocol supporting verbose_json (word + segment timestamps) and diarized_json (speaker segments).
+/// Audio Transcriptions protocol supporting verbose_json (word + segment timestamps).
 public struct OpenAITranscriptionProvider: TranscriptionProvider {
     private let settings: TranscriptionSettings
     private let encodeAudio: @Sendable (TranscriptionAudio) throws -> CloudEncodedAudio
@@ -28,8 +16,7 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
                 onProgress: @escaping @Sendable (TranscriptionProgress) -> Void = { _ in }) throws {
         try settings.validate()
         guard settings.provider == .openAICompatible,
-              let kind = settings.cloud?.protocolKind,
-              kind == .audioTranscriptions || kind == .openAIDiarize else {
+              settings.cloud?.protocolKind == .audioTranscriptions else {
             throw CloudTranscriptionError.invalidConfiguration
         }
         self.encodeAudio = encodeAudio
@@ -71,11 +58,7 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
             evidence.detectedLanguage = result.language
             let mappedSegments = Self.buildSegments(from: result)
             evidence.cloudResult = .init(text: result.text, segments: mappedSegments, timingSource: .service)
-            try Task.checkCancellation()
-            evidence = try CloudTranscriptionAlignment.completedEvidence(from: evidence)
-            CloudTranscriptionEvidence.recordCompleted(evidence, to: evidenceDirectory)
-            onProgress(.completed(segmentCount: evidence.segments.count))
-            return evidence
+            return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
         } catch {
             var reason = error.localizedDescription
             if let uploadURL {
@@ -87,28 +70,12 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
     }
 
     func writeMultipart(encoded: CloudEncodedAudio, to url: URL, boundary: String) throws {
-        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
-        let output = try FileHandle(forWritingTo: url)
-        // File handles close before URLSession reads or cleanup removes the temporary body.
-        defer { output.closeFile() }
-        let isDiarize = settings.cloud?.protocolKind == .openAIDiarize
-        var fields: [(String, String)] = [("model", settings.modelID)]
-        if isDiarize {
-            fields.append(("response_format", "diarized_json"))
-        } else {
-            fields.append(("response_format", "verbose_json"))
-            fields.append(("timestamp_granularities[]", "segment"))
-            fields.append(("timestamp_granularities[]", "word"))
-            fields.append(("temperature", "0"))
-        }
+        var fields = [("model", settings.modelID), ("response_format", "verbose_json"),
+                      ("timestamp_granularities[]", "segment"), ("timestamp_granularities[]", "word"),
+                      ("temperature", "0")]
         if let language = settings.languageCode { fields.append(("language", language)) }
         if let prompt = settings.prompt { fields.append(("prompt", prompt)) }
-        for (name, value) in fields {
-            try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".utf8))
-        }
-        try output.write(contentsOf: Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"\(encoded.filename)\"\r\nContent-Type: \(encoded.contentType)\r\n\r\n".utf8))
-        try output.write(contentsOf: encoded.data)
-        try output.write(contentsOf: Data("\r\n--\(boundary)--\r\n".utf8))
+        try encoded.writeMultipart(fields: fields, to: url, boundary: boundary)
     }
 
     private static func buildSegments(from response: TranscriptionResponse) -> [CloudTranscriptionResult.Segment] {

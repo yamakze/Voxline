@@ -32,13 +32,14 @@ struct SubtitleTranslationTests {
 
     @Test func completeIDsRejectMissingDuplicateExtraBlankButAllowExtraFields() throws {
         let cues = try cues(count: 2)
-        let valid = cues.map { ["id": $0.id.uuidString, "text": "放下它。保留符号 ``` 。"] }
+        let valid = cues.map { ["id": $0.id.uuidString, "text": "保留 <think>示例</think> 和 ``` 。"] }
         func parse(_ values: [[String: String]], rootExtra: Bool = false) throws -> [TranslationBatchOutput] {
             var root: [String: Any] = ["translations": values]
             if rootExtra { root["timestamps"] = [] }
             let content = String(data: try JSONSerialization.data(withJSONObject: root), encoding: .utf8)!
             return try OpenAICompatibleTranslationClient.parseResponse(response(content), expectedIDs: cues.map(\.id))
         }
+        #expect(try parse(valid).first?.text == valid.first?["text"])
         #expect(try parse(valid.reversed()).map(\.cueID) == cues.reversed().map(\.id))
         for invalid in [Array(valid.dropLast()), [valid[0], valid[0]], valid + [["id": UUID().uuidString, "text": "多余"]],
                         [valid[0], ["id": cues[1].id.uuidString, "text": " "]]] {
@@ -102,6 +103,8 @@ struct SubtitleTranslationTests {
         let limit = SubtitleTranslationBatchPlanner.maximumPayloadBytes
         let text = String(repeating: "x", count: limit - size + 1)
         let lines = try cues(count: 3, text: text)
+        #expect(try SubtitleTranslationBatchPlanner.batches(cues: lines, pendingIDs: [lines[1].id],
+                                                            targetLanguage: "zh") == [[lines[1].id]])
         let request = try SubtitleTranslationRequest(inputs: [TranslationBatchInput(lines[1])], cues: lines)
         let payload = try request.payload(targetLanguage: "zh")
         #expect(payload.count == limit)
@@ -234,10 +237,9 @@ struct SubtitleTranslationTests {
         cues[0].translation = .succeeded(text: "前一句译文", sourceRevision: 1)
         cues[1].translation = .succeeded(text: "需要润色的草稿", sourceRevision: 1)
         let brief = TranslationBrief(synopsis: "Tech podcast", styleNotes: "Natural",
-                                     glossary: [.init(source: "Voxline", target: "Voxline")])
-        let polishIssues: [UUID: [SubtitleQualityIssue]] = [cues[1].id: [.highReadingSpeed(columnsPerSecond: 40)]]
+                                     glossary: [.init(source: "Cue", target: "字幕")])
         let request = try SubtitleTranslationRequest(inputs: [TranslationBatchInput(cues[1])], cues: cues,
-                                                     brief: brief, mode: .polish, issues: polishIssues)
+                                                     brief: brief, mode: .polish)
         #expect(request.contextBefore.first?.translation == "前一句译文")
         #expect(request.contextBefore.first?.speaker == "Speaker 1")
         #expect(request.contextAfter.first?.translation == nil)

@@ -4,7 +4,7 @@ import Testing
 import VoxlineCore
 import VoxlineMedia
 
-@Suite("Speech-band VAD, pause-aware extraction, and lossless FLAC upload")
+@Suite("Silence trimming, pause-aware extraction, and lossless FLAC upload")
 struct SpeechActivityDetectorTests {
     /// Generates harmonic voice-like energy in the 312–3406 Hz speech band.
     private static func speechSample(at sampleIndex: Int, amplitude: Float = 0.25) -> Float {
@@ -15,7 +15,7 @@ struct SpeechActivityDetectorTests {
         return amplitude * (f1 + f2 + f3) / 2.0
     }
 
-    @Test func speechChunksDetectSpeechBandRejectSilenceAndSplitAtPauses() throws {
+    @Test func speechChunksPreserveQuietSpeechRejectSilenceAndSplitAtPauses() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -32,7 +32,7 @@ struct SpeechActivityDetectorTests {
             let speaking = (second >= 1.0 && second < 2.0)
                 || (second >= 4.0 && second < 16.0)
                 || (second >= 16.3 && second < 25.5)
-            samples[index] = speaking ? Self.speechSample(at: index) : 0
+            samples[index] = speaking ? Self.speechSample(at: index, amplitude: second < 2 ? 0.002 : 0.25) : 0
         }
         try autoreleasepool {
             let file = try AVAudioFile(forWriting: url, settings: format.settings)

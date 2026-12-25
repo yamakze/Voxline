@@ -53,10 +53,8 @@
 "例如 Google Gemini" = "e.g. Google Gemini";
 "例如 OpenAI / DeepSeek / Ollama" = "e.g. OpenAI / DeepSeek / Ollama";
 "例如 OpenAI / Groq / 自建 Whisper" = "e.g. OpenAI / Groq / self-hosted Whisper";
-"例如 OpenAI 说话人转写" = "e.g. OpenAI Diarized";
 "例如 Deepgram" = "e.g. Deepgram";
 "例如 ElevenLabs" = "e.g. ElevenLabs";
-"例如 gpt-4o-transcribe-diarize" = "e.g. gpt-4o-transcribe-diarize";
 "例如 nova-3" = "e.g. nova-3";
 "例如 scribe_v2" = "e.g. scribe_v2";
 "例如 gemini-2.5-flash" = "e.g. gemini-2.5-flash";

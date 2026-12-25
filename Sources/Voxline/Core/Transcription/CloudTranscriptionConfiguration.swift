@@ -1,7 +1,7 @@
 import Foundation
 
 public enum CloudTranscriptionProtocol: String, Codable, CaseIterable, Sendable {
-    case audioTranscriptions, openAIDiarize, deepgram, elevenLabs, geminiAudioChat, qwenDashScope
+    case audioTranscriptions, deepgram, elevenLabs, geminiAudioChat, qwenDashScope
 
     public static let maxSpeechChunkMilliseconds: Int64 = 20_000
 
@@ -21,7 +21,6 @@ public enum CloudTranscriptionProtocol: String, Codable, CaseIterable, Sendable 
     public var label: String {
         switch self {
         case .audioTranscriptions: "Audio Transcriptions"
-        case .openAIDiarize: String(localized: "OpenAI 说话人转写", bundle: voxlineLocalizationBundle)
         case .deepgram: "Deepgram Nova"
         case .elevenLabs: "ElevenLabs Scribe"
         case .geminiAudioChat: String(localized: "Gemini 音频聊天", bundle: voxlineLocalizationBundle)

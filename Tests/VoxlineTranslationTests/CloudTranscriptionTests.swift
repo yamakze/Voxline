@@ -8,6 +8,32 @@ import VoxlineMedia
 
 @Suite("Cloud transcription protocol", .serialized)
 struct CloudTranscriptionTests {
+    @MainActor @Test func migratesQwenOnceWithoutChangingOtherServicesOrCredentials() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let vault = TestCredentialVault()
+        let id = UUID()
+        let other = UUID()
+        try await vault.write("test-key", serviceID: id)
+        let json = """
+        [{"id":"\(id)","name":"Qwen","modelID":"qwen3-asr-flash","protocolKind":"qwenAudioChat",
+          "baseURL":"https://dashscope.aliyuncs.com/compatible-mode/v1/"},
+         {"id":"\(other)","name":"Other","modelID":"whisper-1","protocolKind":"audioTranscriptions",
+          "baseURL":"https://other.example/v1"}]
+        """
+        try Data(json.utf8).write(to: url)
+        let store = CloudTranscriptionServiceStore(storageURL: url, vault: vault, autoLoad: false)
+        await store.load()
+        #expect(store.errorMessage == nil)
+        let saved = try Data(contentsOf: url)
+        let services = try JSONDecoder().decode([CloudTranscriptionServiceConfig].self, from: saved)
+        #expect(services.map(\.id) == [id, other])
+        #expect(services.map(\.protocolKind) == [.qwenDashScope, .audioTranscriptions])
+        #expect(services.map(\.baseURL.absoluteString) == ["https://dashscope.aliyuncs.com/api/v1", "https://other.example/v1"])
+        #expect(try await store.apiKey(for: services[0].settings()) == "test-key")
+        #expect(try CloudTranscriptionServiceStore.migratedConfiguration(saved) == nil)
+    }
+
     @MainActor @Test func throttledUploadsRecoverGraduallyWithinTheirServiceLimit() {
         let scope = CloudRequestScope()
         let id = UUID()
@@ -346,7 +372,8 @@ struct CloudTranscriptionTests {
         let asrOptions = try #require(parameters["asr_options"] as? [String: Any])
         #expect(asrOptions["language"] as? String == "en")
         #expect(asrOptions["enable_itn"] as? Bool == true)
-        #expect(asrOptions["enable_words"] as? Bool == true)
+        #expect(parameters["result_format"] as? String == "message")
+        #expect(asrOptions["enable_words"] == nil)
         ASRStubProtocol.response.withLock { $0 = (200, Data(#"{"output":{"choices":[{"finish_reason":"stop","message":{"content":[{"text":"你好。"}]}}]}}"#.utf8)) }
         ASRStubProtocol.statuses.withLock { $0 = [429, 503] }
         defer { ASRStubProtocol.statuses.withLock { $0 = [] } }
@@ -503,7 +530,7 @@ struct CloudTranscriptionTests {
         #expect(try TaskDocumentCodec.decode(TaskDocumentCodec.encode(task)).parameters.transcription == frozen)
     }
 
-    @Test func openAIWordAlignmentPreservesPunctuationPromptAndDiarizeSpeaker() async throws {
+    @Test func openAIWordAlignmentPreservesPunctuationPrompt() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -533,22 +560,6 @@ struct CloudTranscriptionTests {
         let segmented = try SubtitleSegmenter.segment(verboseEvidence, sourceID: UUID(), mediaDurationMilliseconds: 14_000)
         #expect(segmented.entries.allSatisfy { $0.alignment == .words })
         #expect(segmented.cues.map(\.sourceText).joined(separator: " ") == "Hello, world! Welcome.")
-
-        // 2) openAIDiarize sends diarized_json and propagates speaker into SubtitleCue.
-        let diarizeSettings = try CloudTranscriptionServiceConfig(name: "Diarize", baseURL: URL(string: "https://asr.example/v1")!,
-            modelID: "gpt-4o-transcribe-diarize", protocolKind: .openAIDiarize).settings(languageCode: "en")
-        let diarizeProvider = try OpenAITranscriptionProvider(settings: diarizeSettings, apiKey: { "k" },
-            encodeAudio: rawEncoder(), session: session, evidenceDirectory: root)
-        let diarizeBody = root.appendingPathComponent("diarize.multipart")
-        try diarizeProvider.writeMultipart(encoded: rawEncoder()(audio), to: diarizeBody, boundary: "d")
-        let diarizeText = String(decoding: try Data(contentsOf: diarizeBody), as: UTF8.self)
-        #expect(diarizeText.contains("name=\"response_format\"\r\n\r\ndiarized_json"))
-        #expect(!diarizeText.contains("timestamp_granularities"))
-        let diarizeResponse = #"{"text":"Hi there. Hello!","segments":[{"start":0.2,"end":1.2,"text":"Hi there.","speaker":"Speaker A"},{"start":1.5,"end":2.8,"text":"Hello!","speaker":"Speaker B"}]}"#
-        ASRStubProtocol.response.withLock { $0 = (200, Data(diarizeResponse.utf8)) }
-        let diarizeEvidence = try await diarizeProvider.transcribe(audio: audio)
-        let diarizeCues = try SubtitleSegmenter.segment(diarizeEvidence, sourceID: UUID(), mediaDurationMilliseconds: 14_000).cues
-        #expect(diarizeCues.map(\.speaker) == ["Speaker A", "Speaker B"])
     }
 
     @Test func deepgramContractBuildsQueryTokenAuthAndParsesUtterancesAndFallback() async throws {
@@ -597,7 +608,7 @@ struct CloudTranscriptionTests {
 
         #expect(evidence.detectedLanguage == "en")
         let cues = try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: 9_000).cues
-        #expect(cues.map(\.speaker) == ["Speaker 1", "Speaker 2"])
+        #expect(cues.map(\.speaker) == ["chunk-5000:Speaker 1", "chunk-5000:Speaker 2"])
         #expect(cues.first?.startMilliseconds == 5_200)
 
         // Fallback when utterances is absent: parses channels[0].alternatives[0].
@@ -659,56 +670,21 @@ struct CloudTranscriptionTests {
         #expect(evidence.detectedLanguage == "en")
         let cues = try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: 7_000).cues
         #expect(cues.map(\.sourceText) == ["Hello world.", "Next turn."])
-        #expect(cues.map(\.speaker) == ["Speaker 1", "Speaker 2"])
+        #expect(cues.map(\.speaker) == ["chunk-2000:Speaker 1", "chunk-2000:Speaker 2"])
     }
 
-    @Test func geminiContextAndDashScopeWordTimestampsWorkEndToEnd() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("speech.wav")
-        try Data("RIFF".utf8).write(to: url)
-        let audio = try TranscriptionAudio(localURL: url, sourceStartMilliseconds: 10_000, durationMilliseconds: 4_000)
-        let session = session()
-        defer { session.invalidateAndCancel() }
-
-        // Gemini prompt + read-only previousText continuity hint.
+    @Test func geminiIncludesVocabularyHint() throws {
         let geminiSettings = try CloudTranscriptionServiceConfig(name: "Gemini", baseURL: URL(string: "https://asr.example/v1")!,
             modelID: "gemini-2.5-flash", protocolKind: .geminiAudioChat).settings(languageCode: "en", prompt: "Voxline")
         let geminiProvider = try AudioChatTranscriptionProvider(settings: geminiSettings, apiKey: { "k" },
-            padShortAudio: padShortAudio(), session: session, evidenceDirectory: root)
+            padShortAudio: padShortAudio(), session: .shared)
         let body = try #require(JSONSerialization.jsonObject(with: geminiProvider.requestBody(
-            audioData: Data("RIFF".utf8), duration: 4,
-            context: .init(previousText: "Previous sentence."))) as? [String: Any])
+            audioData: Data("RIFF".utf8), duration: 4)) as? [String: Any])
         let messages = try #require(body["messages"] as? [[String: Any]])
         let contentParts = try #require(messages.first?["content"] as? [[String: Any]])
         let textPrompt = try #require(contentParts.first?["text"] as? String)
         #expect(textPrompt.contains("Vocabulary and style hint: Voxline"))
-        #expect(textPrompt.contains("Previous context (read-only continuity hint; never repeat it): Previous sentence."))
 
-        // DashScope native sentences + millisecond words + annotations language.
-        let dashSettings = try CloudTranscriptionServiceConfig(name: "Qwen", baseURL: URL(string: "https://dashscope.example/api/v1")!,
-            modelID: "qwen3-asr-flash", protocolKind: .qwenDashScope).settings()
-        let dashProvider = try AudioChatTranscriptionProvider(settings: dashSettings, apiKey: { "k" },
-            padShortAudio: padShortAudio(), session: session, evidenceDirectory: root)
-        let dashResponse = """
-        {"output":{
-          "choices":[{"finish_reason":"stop","message":{"content":[{"text":"你好，世界。"}],"annotations":[{"language":"zh"}]}}],
-          "sentences":[{"begin_time":200,"end_time":1800,"text":"你好，世界。","words":[
-            {"begin_time":200,"end_time":900,"text":"你好","punctuation":"，"},
-            {"begin_time":900,"end_time":1800,"text":"世界","punctuation":"。"}
-          ]}]
-        }}
-        """
-        ASRStubProtocol.response.withLock { $0 = (200, Data(dashResponse.utf8)) }
-        let dashEvidence = try await dashProvider.transcribe(audio: audio)
-        #expect(dashEvidence.detectedLanguage == "zh")
-        #expect(dashEvidence.segments.first?.timingSource == .service)
-        #expect(dashEvidence.segments.first?.words?.map(\.text) == ["你好，", "世界。"])
-        let cues = try SubtitleSegmenter.segment(dashEvidence, sourceID: UUID(), mediaDurationMilliseconds: 14_000).cues
-        #expect(cues.first?.startMilliseconds == 10_200)
-        #expect(cues.first?.endMilliseconds == 11_800)
-        #expect(cues.first?.sourceText == "你好，世界。")
     }
 }
 
