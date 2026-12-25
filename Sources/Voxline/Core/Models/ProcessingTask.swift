@@ -248,6 +248,15 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
         checkpoint?.transcriptionSettled == true
     }
 
+    public var effectiveBrief: TranslationBrief? {
+        guard let settings = checkpoint?.parameters.translation, settings.supportsRevision else { return nil }
+        return translationBrief ?? settings.initialBrief()
+    }
+
+    public var needsContextBrief: Bool {
+        checkpoint?.parameters.translation?.api?.enableContextBrief == true && translationBrief == nil
+    }
+
     public var supportsRevision: Bool { checkpoint?.parameters.translation?.supportsRevision == true }
 
     public var canRetranslate: Bool {
@@ -391,6 +400,7 @@ public extension ProcessingTask {
         var updated = self
         let sorted = entries.sorted { $0.startMilliseconds < $1.startMilliseconds }
         updated.items[index].cues = try SubtitleCue.clampedToMedia(sorted.map { try $0.cue() }, media: media)
+        updated.items[index].translationBrief = nil
         updated.items[index].importedSubtitleOrigin = origin
         updated.items[index].unmatchedTranslationEntries = nil
         updated.items[index].checkpoint = .init(media: media, parameters: parameters, chunks: [], translationBatches: [])

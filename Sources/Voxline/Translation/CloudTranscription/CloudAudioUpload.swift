@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import VoxlineCore
 
 enum CloudAuthorizationHeader: Sendable {
@@ -62,6 +63,28 @@ public struct CloudEncodedAudio: Sendable {
 
 enum CloudAudioUpload {
     case file(URL), data(Data)
+
+    static func sendMultipart(to url: URL, serviceID: UUID, session: URLSession,
+                              authorization: CloudAuthorizationHeader = .bearer,
+                              apiKey: @Sendable () async throws -> String,
+                              progress: @escaping @Sendable (TranscriptionProgress) -> Void,
+                              wait: @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) },
+                              write: (URL, String) throws -> Void) async throws -> Data {
+        let boundary = "Voxline-\(UUID().uuidString)"
+        let body = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).multipart")
+        defer {
+            // Cleanup failures must not discard a paid response or obscure the original transport error.
+            do { try FileManager.default.removeItem(at: body) }
+            catch let error as CocoaError where error.code == .fileNoSuchFile { /* Body creation failed. */ }
+            catch { Logger(subsystem: "dev.voxline.app", category: "CloudUpload").error("Multipart cleanup failed: \(error)") }
+        }
+        try write(body, boundary)
+        var request = URLRequest(url: url, timeoutInterval: 300)
+        request.httpMethod = "POST"
+        request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
+        return try await CloudAudioUpload.file(body).send(request, serviceID: serviceID, session: session,
+            authorization: authorization, apiKey: apiKey, progress: progress, wait: wait)
+    }
 
     func send(_ original: URLRequest, serviceID: UUID, session: URLSession,
               authorization: CloudAuthorizationHeader = .bearer,

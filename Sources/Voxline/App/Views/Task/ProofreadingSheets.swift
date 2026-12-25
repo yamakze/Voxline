@@ -39,9 +39,10 @@ struct ProofreadingSheets: ViewModifier {
             .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
                 await playback.loadMedia(for: item)
             }
-            .onChange(of: item.cues) { _, cues in session.updateSubtitles(cues, brief: item.translationBrief); playback.updateSubtitles(cues) }
-            .onChange(of: item.translationBrief) { _, brief in session.updateSubtitles(item.cues, brief: brief) }
-            .onAppear { session.updateSubtitles(item.cues, brief: item.translationBrief) }
+            .onChange(of: item.cues) { _, cues in session.updateMedia(item); playback.updateSubtitles(cues) }
+            .onChange(of: item.checkpoint?.parameters.translation?.targetLanguage) { _, _ in session.updateMedia(item) }
+            .onChange(of: item.effectiveBrief) { _, _ in session.updateMedia(item) }
+            .onAppear { session.updateMedia(item) }
             .task(id: session.searchQuery) { await session.refreshSearchResults() }
             .onDisappear { playback.releaseMedia() }
             .sheet(item: $session.sheet) { sheet in
@@ -63,8 +64,8 @@ struct ProofreadingSheets: ViewModifier {
                 case .embedding: SubtitleEmbeddingSheet(item: item, task: library.task(for: taskID))
                 case .burnIn: SubtitleBurnInSheet(item: item)
                 case .brief:
-                    TranslationBriefSheet(initialBrief: item.translationBrief) { brief in
-                        try edit { $0.translationBrief = brief }
+                    TranslationBriefSheet(initialBrief: item.effectiveBrief) { brief in
+                        try edit { $0.translationBrief = brief ?? TranslationBrief() }
                     }
                 case .insertion(let time):
                     InsertSubtitleSheet(initialStartSeconds: time) { cue in try edit { try $0.insertSubtitle(cue) } }
@@ -127,5 +128,38 @@ struct ProofreadingSheets: ViewModifier {
         var updated = snapshot
         try updated.importTranslations(assignments, comparedTo: snapshot.cues, replacingExisting: replacingExisting)
         try session.saveChanges(updated, comparedTo: snapshot, onCommit: onCommit)
+    }
+}
+
+struct ProofreadingFilter: View {
+    @Bindable var session: ProofreadingSession
+
+    var body: some View {
+        Picker(L("筛选字幕"), selection: $session.filter) {
+            Text(L("全部")).tag(ProofreadingSession.Filter.all)
+            Text(L("未翻译 \(session.pendingCount)")).tag(ProofreadingSession.Filter.pending)
+            Text(L("翻译失败 \(session.failedCount)")).tag(ProofreadingSession.Filter.failed)
+            Text(L("待检查 \(session.flaggedCount)")).tag(ProofreadingSession.Filter.flagged)
+        }
+        .disabled(session.editingSnapshot != nil)
+    }
+}
+
+struct SelectedTranslationActions: View {
+    let session: ProofreadingSession
+    let item: TaskMediaItem
+
+    var body: some View {
+        let selected = session.selectedCues
+        Menu {
+            Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = selected }
+            if item.supportsRevision {
+                Button(L("润色"), systemImage: "sparkles") { session.polishingCues = selected }
+                    .disabled(!selected.allSatisfy(\.hasTranslation))
+            }
+        } label: {
+            Label(L("翻译所选字幕"), systemImage: "character.bubble")
+        }
+        .disabled(selected.isEmpty)
     }
 }

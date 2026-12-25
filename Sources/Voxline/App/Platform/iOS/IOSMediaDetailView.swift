@@ -206,6 +206,9 @@ struct IOSMediaDetailView: View {
                     }
                     .padding(.vertical, 2).listRowBackground(Color.blue.opacity(0.08))
                 }
+                if session.filter != .all {
+                    Button(L("显示全部字幕")) { session.filter = .all }.disabled(session.isSelecting)
+                }
                 if item.cues.isEmpty {
                     VStack(spacing: 12) {
                         ContentUnavailableView(L("暂无字幕内容"), systemImage: "character.bubble")
@@ -234,7 +237,7 @@ struct IOSMediaDetailView: View {
             .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
             .onChange(of: playback.isPlaying) { _, playing in if playing { followsPlayback = true } }
             .onChange(of: playback.activeSubtitle?.id) { _, newID in
-                if let newID, playback.isPlaying, followsPlayback, session.searchQuery.isEmpty, session.editingSnapshot == nil, !session.isSelecting {
+                if let newID, playback.isPlaying, followsPlayback, session.searchQuery.isEmpty, session.filter == .all, session.editingSnapshot == nil, !session.isSelecting {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) { proxy.scrollTo(newID, anchor: .center) }
                 }
             }
@@ -243,8 +246,8 @@ struct IOSMediaDetailView: View {
 
     private func selectionActionBar(_ item: TaskMediaItem) -> some View {
         HStack(spacing: 12) {
-            Button(session.selectedCueIDs.count == item.cues.count ? L("取消全选") : L("全选")) {
-                session.selectedCueIDs = session.selectedCueIDs.count == item.cues.count ? [] : Set(item.cues.map(\.id))
+            Button(session.selectedCueIDs.count == session.visibleCues.count ? L("取消全选") : L("全选")) {
+                session.toggleVisibleSelection()
             }
             .font(.subheadline)
             Text(L("已选 \(session.selectedCueIDs.count) 句")).font(.caption.bold()).foregroundStyle(.secondary)
@@ -254,13 +257,12 @@ struct IOSMediaDetailView: View {
                     .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID == taskID)
             }
             if item.canRetranslate {
-                Button { session.retranslatingCues = item.cues.filter { session.selectedCueIDs.contains($0.id) } } label: {
-                    Label(L("重译"), systemImage: "arrow.triangle.2.circlepath").font(.subheadline)
-                }
-                .buttonStyle(.borderedProminent).controlSize(.small).disabled(session.selectedCueIDs.isEmpty || library.queue.taskID != nil)
+                SelectedTranslationActions(session: session, item: item)
+                    .labelStyle(.iconOnly).buttonStyle(.borderedProminent).controlSize(.small)
+                    .disabled(library.queue.taskID != nil)
             }
             Button(role: .destructive) {
-                session.delete(item.cues.filter { session.selectedCueIDs.contains($0.id) }, in: item, onCommit: commit)
+                session.delete(session.selectedCues, in: item, onCommit: commit)
             } label: { Image(systemName: "trash").font(.subheadline) }
                 .buttonStyle(.bordered).controlSize(.small).tint(.red)
                 .disabled(session.selectedCueIDs.isEmpty || library.queue.taskID == taskID).accessibilityLabel(L("删除"))
@@ -273,6 +275,7 @@ struct IOSMediaDetailView: View {
         Menu {
             Button(L("添加字幕"), systemImage: "plus") { session.sheet = .insertion(startSeconds: playback.currentTimeSeconds) }.disabled(library.queue.taskID == taskID)
             if !item.cues.isEmpty {
+                ProofreadingFilter(session: session).pickerStyle(.menu)
                 Button(L("选择字幕"), systemImage: "checkmark.circle") { withAnimation(.easeInOut(duration: 0.2)) { session.isSelecting = true } }
                     .disabled(library.queue.taskID == taskID)
             }

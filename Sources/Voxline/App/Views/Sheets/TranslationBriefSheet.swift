@@ -4,6 +4,7 @@ import VoxlineCore
 /// Edits per-media translation synopsis, style notes and terminology glossary.
 struct TranslationBriefSheet: View {
     let initialBrief: TranslationBrief?
+    let glossaryOnly: Bool
     let onCommit: (TranslationBrief?) throws -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -18,7 +19,8 @@ struct TranslationBriefSheet: View {
         var target: String
     }
 
-    init(initialBrief: TranslationBrief?, onCommit: @escaping (TranslationBrief?) throws -> Void) {
+    init(initialBrief: TranslationBrief?, glossaryOnly: Bool = false, onCommit: @escaping (TranslationBrief?) throws -> Void) {
+        self.glossaryOnly = glossaryOnly
         self.initialBrief = initialBrief
         self.onCommit = onCommit
         _synopsis = State(initialValue: initialBrief?.synopsis ?? "")
@@ -27,13 +29,18 @@ struct TranslationBriefSheet: View {
     }
 
     var body: some View {
-        ModalSheetScaffold(title: L("术语与简报"), icon: "book.pages", width: 520, minHeight: 460, maxHeight: 680) {
+        ModalSheetScaffold(title: glossaryOnly ? L("常用术语") : L("术语与简报"), icon: "book.pages", width: 520, minHeight: 460, maxHeight: 680) {
             Form {
-                Section(L("背景与风格")) {
-                    LabeledContent(L("内容简报")) {
-                        BorderedTextEditor(text: $synopsis, minHeight: 68, font: .callout)
+                if glossaryOnly {
+                    Text(L("保存后用于当前任务和同一目标语言的新任务。其他已保存任务不受影响。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                } else {
+                    Section(L("背景与风格")) {
+                        LabeledContent(L("内容简报")) {
+                            BorderedTextEditor(text: $synopsis, minHeight: 68, font: .callout)
+                        }
+                        TextField(L("语气与风格"), text: $styleNotes, prompt: Text(L("选填：例如口语化、技术严谨、保留英文缩写")))
                     }
-                    TextField(L("语气与风格"), text: $styleNotes, prompt: Text(L("选填：例如口语化、技术严谨、保留英文缩写")))
                 }
                 Section {
                     if entries.isEmpty {
@@ -67,7 +74,7 @@ struct TranslationBriefSheet: View {
             .formStyle(.grouped)
         } footerLeading: {
             if initialBrief != nil {
-                Button(L("清空简报"), role: .destructive) {
+                Button(glossaryOnly ? L("清空术语") : L("清空简报"), role: .destructive) {
                     synopsis = ""
                     styleNotes = ""
                     entries.removeAll()

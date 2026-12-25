@@ -20,6 +20,7 @@ final class ProofreadingSession {
     var readingMode = false
     private var allCues: [SubtitleCue] = []
     @ObservationIgnored private var inspector = SubtitleQualityInspector(glossary: [])
+    private var targetLanguage: String?
     private var currentBrief: TranslationBrief?
     @ObservationIgnored private var positions: [UUID: Int] = [:]
     var errorMessage: String?
@@ -32,6 +33,7 @@ final class ProofreadingSession {
     var confirmingSpeechRecognition = false
     var retranslatingCues: [SubtitleCue]?
     var polishingCues: [SubtitleCue]?
+    @ObservationIgnored private var revisionInProgress = false
     private var lastEdit: (before: TaskMediaItem, after: TaskMediaItem)?
 
     init(previewKind: SRTOutputKind) {
@@ -40,22 +42,31 @@ final class ProofreadingSession {
 
     convenience init(item: TaskMediaItem?) {
         self.init(previewKind: item?.cues.contains(where: \.hasTranslation) == true ? .bilingual : .source)
-        updateSubtitles(item?.cues ?? [], brief: item?.translationBrief)
+        targetLanguage = item?.checkpoint?.parameters.translation?.targetLanguage
+        updateSubtitles(item?.cues ?? [], brief: item?.effectiveBrief)
     }
 
-    func updateSubtitles(_ cues: [SubtitleCue], brief: TranslationBrief? = nil) {
-        guard allCues != cues || currentBrief != brief else { return }
-        let glossaryChanged = currentBrief?.glossary != brief?.glossary
-        if glossaryChanged { inspector = SubtitleQualityInspector(glossary: brief?.glossary ?? []) }
+    func updateMedia(_ item: TaskMediaItem) {
+        let language = item.checkpoint?.parameters.translation?.targetLanguage
+        let changed = targetLanguage != language
+        targetLanguage = language
+        updateSubtitles(item.cues, brief: item.effectiveBrief, languageChanged: changed)
+    }
+
+    func updateSubtitles(_ cues: [SubtitleCue], brief: TranslationBrief? = nil, languageChanged: Bool = false) {
+        guard languageChanged || allCues != cues || currentBrief != brief else { return }
+        let glossaryChanged = languageChanged || allCues.isEmpty || currentBrief?.glossary != brief?.glossary
+        if glossaryChanged { inspector = SubtitleQualityInspector(glossary: brief?.glossary ?? [], targetLanguage: targetLanguage) }
         var flagged: [UUID: [SubtitleQualityIssue]] = [:]
         var pending = 0, failed = 0
         positions.removeAll(keepingCapacity: true)
         positions.reserveCapacity(cues.count)
         for (index, cue) in cues.enumerated() {
-            if !glossaryChanged, allCues.indices.contains(index), allCues[index] == cue {
+            if !glossaryChanged, allCues.indices.contains(index), allCues[index] == cue,
+               index == 0 || allCues[index - 1] == cues[index - 1] {
                 flagged[cue.id] = qualityIssues[cue.id]
             } else {
-                let issues = inspector.inspect(cue)
+                let issues = inspector.inspect(cue, previous: index > 0 ? cues[index - 1] : nil)
                 if !issues.isEmpty { flagged[cue.id] = issues }
             }
             positions[cue.id] = index
@@ -85,6 +96,7 @@ final class ProofreadingSession {
     }
 
     private func filterTranscriptRows() {
+        defer { if isSelecting { selectedCueIDs.formIntersection(visibleCues.map(\.id)) } }
         if searchQuery.isEmpty && filter == .all { visibleCues = allCues; return }
         visibleCues = allCues.filter { cue in
             switch filter {
@@ -98,6 +110,18 @@ final class ProofreadingSession {
             if case .succeeded(let text, _) = cue.translation { return text.localizedCaseInsensitiveContains(searchQuery) }
             return false
         }
+    }
+
+    func speakerLabel(for cue: SubtitleCue) -> String? {
+        guard let speaker = cue.speaker else { return nil }
+        if filter == .all, searchQuery.isEmpty, let i = positions[cue.id], i > 0, allCues[i - 1].speaker == speaker { return nil }
+        return String(speaker.split(separator: ":", maxSplits: 1).last ?? "")
+    }
+
+    var selectedCues: [SubtitleCue] { visibleCues.filter { selectedCueIDs.contains($0.id) } }
+
+    func toggleVisibleSelection() {
+        selectedCueIDs = selectedCueIDs.count == visibleCues.count ? [] : Set(visibleCues.map(\.id))
     }
 
     // Merge always uses the physical neighbor, even when a filter hides it.
@@ -126,11 +150,18 @@ final class ProofreadingSession {
         selectedCueIDs.removeAll()
     }
 
-    func retranslate(_ cues: [SubtitleCue], taskID: UUID, mediaID: UUID, queue: TaskProcessingQueue, mode: TranslationMode = .translate) {
-        do {
-            try queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: cues.map(\.id), mode: mode)
-            endSelection()
-        } catch { errorMessage = error.localizedDescription }
+    @discardableResult
+    func retranslate(_ cues: [SubtitleCue], taskID: UUID, mediaID: UUID, queue: TaskProcessingQueue, mode: TranslationMode = .translate) -> Task<Void, Never> {
+        Task {
+            do {
+                try await queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: cues.map(\.id), mode: mode) { [weak self] before, after in
+                    guard let self, self.revisionInProgress else { return }
+                    self.recordSavedChange(after, comparedTo: before)
+                }
+                revisionInProgress = true
+                endSelection()
+            } catch { errorMessage = error.localizedDescription }
+        }
     }
 
     func delete(_ cues: [SubtitleCue], in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) {
@@ -170,8 +201,9 @@ final class ProofreadingSession {
 
     /// Also records commands whose checkpoint/source mutation was saved by the task library.
     func recordSavedChange(_ updated: TaskMediaItem, comparedTo original: TaskMediaItem) {
+        revisionInProgress = false
         if updated != original { lastEdit = (original, updated) }
-        updateSubtitles(updated.cues, brief: updated.translationBrief)
+        updateSubtitles(updated.cues, brief: updated.effectiveBrief)
         if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(updated.cues.map(\.id)) }
         errorMessage = nil
     }
@@ -183,7 +215,7 @@ final class ProofreadingSession {
     func undo(in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
         guard editingSnapshot == nil, let edit = lastEdit, edit.after == item else { throw CheckpointError.editedCue }
         try onCommit(edit.before, item)
-        updateSubtitles(edit.before.cues, brief: edit.before.translationBrief)
+        updateSubtitles(edit.before.cues, brief: edit.before.effectiveBrief)
         lastEdit = nil
         if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(edit.before.cues.map(\.id)) }
         errorMessage = nil

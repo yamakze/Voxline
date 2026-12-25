@@ -10,7 +10,6 @@
 "偏移后部分字幕开始时间小于 0 秒。" = "The start time of some subtitles after offset is less than 0 seconds.";
 "偏移时间无效或超出可表示范围。" = "The offset time is invalid or exceeds the range that can be expressed.";
 "原文" = "Source";
-"原文或译文已修改，请使用当前内容建立新批次。" = "The original text or translation has been modified. Please use the current content to create a new batch.";
 "原文版本已达到上限，无法继续修改。" = "The original version has reached the upper limit and cannot be modified further.";
 "双语" = "Bilingual";
 "处理中" = "Processing";
@@ -108,3 +107,5 @@
 "术语“%@”未按术语表译为“%@”。" = "Term “%1$@” was not translated as “%2$@”.";
 "译文与原文相同，可能未翻译。" = "Translation matches source text and may be untranslated.";
 "译文包含疑似模型标签或格式残留。" = "Translation contains stray model tags or formatting.";
+"请核对译文中的数字或百分比。" = "Check numbers and percentages in the translation.";
+"相邻原文不同，译文却完全相同。" = "Different adjacent lines have identical translations.";

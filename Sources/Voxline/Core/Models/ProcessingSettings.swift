@@ -162,6 +162,7 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
         public let systemPrompt: String
         public let useJSONObjectFormat: Bool
         public let enableContextBrief: Bool
+        public let commonGlossary: [TranslationGlossaryEntry]?
     }
 
     public enum Engine: Codable, Equatable, Sendable {
@@ -173,6 +174,17 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
     public let targetLanguage: String
     public let batchSize: Int
 
+    /// Frozen user terms outrank inferred terms. A manually saved media brief replaces this initial selection.
+    public func initialBrief(generated: TranslationBrief? = nil) -> TranslationBrief? {
+        guard let api else { return nil }
+        let common = api.commonGlossary ?? []
+        guard !common.isEmpty else { return generated }
+        var result = generated ?? TranslationBrief()
+        let reserved = Set(common.map { $0.source.lowercased() })
+        result.glossary = common + result.glossary.filter { !reserved.contains($0.source.lowercased()) }.prefix(40 - common.count)
+        return result
+    }
+
     public var supportsRevision: Bool { api != nil }
 
     public var api: APIConfiguration? {
@@ -182,11 +194,13 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
 
     public init(baseURL: URL, modelID: String, targetLanguage: String, serviceID: UUID? = nil,
                 batchSize: Int = Self.defaultBatchSize, systemPrompt: String = Self.defaultSystemPrompt,
-                useJSONObjectFormat: Bool = false, enableContextBrief: Bool = false) throws {
+                useJSONObjectFormat: Bool = false, enableContextBrief: Bool = false,
+                commonGlossary: [TranslationGlossaryEntry] = []) throws {
         engine = .openAICompatible(APIConfiguration(serviceID: serviceID, baseURL: baseURL,
                                                     modelID: modelID, systemPrompt: systemPrompt,
                                                     useJSONObjectFormat: useJSONObjectFormat,
-                                                    enableContextBrief: enableContextBrief))
+                                                    enableContextBrief: enableContextBrief,
+                                                    commonGlossary: commonGlossary.isEmpty ? nil : commonGlossary))
         self.targetLanguage = targetLanguage
         self.batchSize = batchSize
         try validate()
@@ -210,6 +224,7 @@ public struct TranslationSettings: Codable, Equatable, Sendable {
                 throw DomainValidationError.invalidSourceLanguage
             }
         case .openAICompatible(let api):
+            if let terms = api.commonGlossary { try TranslationBrief(glossary: terms).validate() }
             guard !api.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw DomainValidationError.emptyTranslationSystemPrompt
             }

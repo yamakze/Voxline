@@ -110,10 +110,11 @@ struct ProofreadingCueRow: View {
                     #endif
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    if cue.speaker != nil || !issues.isEmpty {
+                    let speaker = session.speakerLabel(for: cue)
+                    if speaker != nil || !issues.isEmpty {
                         HStack(spacing: 6) {
-                            if let speaker = cue.speaker {
-                                Text(speaker)
+                            if let speaker {
+                                Text(speaker.hasPrefix("Speaker ") ? L("说话人 \(String(speaker.dropFirst(8)))") : speaker)
                                     .font(.caption2.weight(.medium))
                                     .padding(.horizontal, 6).padding(.vertical, 1)
                                     .background(Color.secondary.opacity(0.14), in: .capsule)
@@ -121,13 +122,18 @@ struct ProofreadingCueRow: View {
                             }
                             if !issues.isEmpty {
                                 let tooltip = issues.map(\.summary).joined(separator: "\n")
-                                Label(L("待润色"), systemImage: "exclamationmark.triangle.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                                    .accessibilityLabel(tooltip)
-                                    #if os(macOS)
-                                    .help(tooltip)
-                                    #endif
+                                Menu {
+                                    ForEach(issues, id: \.self) { issue in Text(issue.summary) }
+                                } label: {
+                                    Label(L("待检查"), systemImage: "exclamationmark.triangle.fill")
+                                        .font(.caption).foregroundStyle(.orange)
+                                }
+                                #if os(macOS)
+                                .menuStyle(.borderlessButton)
+                                #endif
+                                .fixedSize()
+                                .accessibilityLabel(tooltip)
+                                .help(tooltip)
                             }
                         }
                     }

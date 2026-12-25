@@ -114,6 +114,10 @@ public struct MediaDetailProofreadingView: View {
                     Button(L("术语与简报…"), systemImage: "book.pages") { session.sheet = .brief }
                         .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil)
                 }
+                if item.canRetranslate {
+                    Button(L("选择字幕"), systemImage: "checkmark.circle") { session.isSelecting = true }
+                        .disabled(session.editingSnapshot != nil || queue.taskID != nil)
+                }
                 Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
                 if item.supportsRevision && session.flaggedCount > 0 {
@@ -255,13 +259,15 @@ public struct MediaDetailProofreadingView: View {
             Text(L("\(item.cues.count) 句字幕"))
             Text(L("已翻译 \(item.cues.count - session.pendingCount - session.failedCount)"))
             Spacer(minLength: 0)
-            Picker(L("筛选字幕"), selection: $session.filter) {
-                Text(L("全部")).tag(ProofreadingSession.Filter.all)
-                Text(L("未翻译 \(session.pendingCount)")).tag(ProofreadingSession.Filter.pending)
-                Text(L("翻译失败 \(session.failedCount)")).tag(ProofreadingSession.Filter.failed)
-                Text(L("待润色 \(session.flaggedCount)")).tag(ProofreadingSession.Filter.flagged)
+            if session.isSelecting {
+                Button(session.selectedCueIDs.count == session.visibleCues.count ? L("取消全选") : L("全选")) {
+                    session.toggleVisibleSelection()
+                }
+                SelectedTranslationActions(session: session, item: item).disabled(queue.taskID != nil)
+                Button(L("完成")) { session.endSelection() }
+            } else {
+                ProofreadingFilter(session: session).labelsHidden().fixedSize()
             }
-            .labelsHidden().fixedSize().disabled(session.editingSnapshot != nil)
         }
         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
         .padding(.horizontal, 16).padding(.vertical, 6)

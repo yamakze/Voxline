@@ -96,6 +96,16 @@ struct SubtitleTranslationTests {
         }
     }
 
+    @Test func sparseSelectionIncludesLocalReadOnlyNeighbors() throws {
+        let lines = try cues(count: 42, text: "Dialogue")
+        let selected = [lines[1], lines[20], lines[40]]
+        let request = try SubtitleTranslationRequest(inputs: selected.map(TranslationBatchInput.init), cues: lines)
+        let body = try #require(JSONSerialization.jsonObject(with: request.payload(targetLanguage: "zh")) as? [String: Any])
+        let gaps = try #require(body["contextGaps"] as? [[String: Any]])
+        let ids = try gaps.map { gap in try #require(gap["context"] as? [[String: Any]]).compactMap { $0["id"] as? String } }
+        #expect(ids == [[2, 3, 18, 19], [21, 22, 38, 39]].map { group in group.map { lines[$0].id.uuidString } })
+    }
+
     @Test func payloadDropsContextAtTheExactByteLimit() throws {
         let sample = try cues(count: 1, text: "x")
         let base = try SubtitleTranslationRequest(inputs: sample.map(TranslationBatchInput.init), cues: sample)
@@ -244,7 +254,9 @@ struct SubtitleTranslationTests {
         #expect(request.contextBefore.first?.speaker == "Speaker 1")
         #expect(request.contextAfter.first?.translation == nil)
         #expect(request.targets.first?.draft == "需要润色的草稿")
-        #expect(request.targets.first?.issues?.count == 1)
+        let hints = try #require(request.targets.first?.issues)
+        #expect(hints == [SubtitleQualityIssue.missingNumber.promptHint,
+                          SubtitleQualityIssue.missingGlossaryTerm(source: "Cue", expected: "字幕").promptHint])
 
         let settings = try TranslationSettings(baseURL: URL(string: "https://test.example/v1")!, modelID: "deepseek-r1",
             targetLanguage: "zh-Hans", batchSize: 10, useJSONObjectFormat: true, enableContextBrief: true)
@@ -265,7 +277,7 @@ struct SubtitleTranslationTests {
             let subs = try #require(userPayload["subtitles"] as? [[String: Any]])
             #expect(subs[0]["draft"] as? String == "需要润色的草稿")
             #expect(subs[0]["speaker"] as? String == "Speaker 2")
-            #expect((subs[0]["issues"] as? [String])?.count == 1)
+            #expect(subs[0]["issues"] as? [String] == hints)
             let before = try #require(userPayload["contextBefore"] as? [[String: Any]])
             #expect(before[0]["translation"] as? String == "前一句译文")
             return (200, [:], reply)

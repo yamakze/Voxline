@@ -429,8 +429,10 @@ public extension TaskMediaItem {
             added.append(.init(id: UUID(), mode: mode, inputs: inputs, state: .pending))
         }
         let outdated = Set(plan.outdatedTranslationBatchIDs)
-        for index in record.translationBatches.indices where outdated.contains(record.translationBatches[index].id) {
-            record.translationBatches[index].state = .failed(reason: String(localized: "原文或译文已修改，请使用当前内容建立新批次。", bundle: voxlineLocalizationBundle))
+        record.translationBatches.removeAll { outdated.contains($0.id) }
+        // A new explicit pass replaces completed history, never active recovery snapshots.
+        if !added.isEmpty && plan.translationBatchIDs.isEmpty && status == .completed {
+            record.translationBatches.removeAll { $0.isCompleted }
         }
         record.translationBatches.append(contentsOf: added)
         checkpoint = record
@@ -518,11 +520,8 @@ public extension TaskMediaItem {
             status = .pending
             return
         }
-        if subtitleAvailability(translationEnabled: record.parameters.translation != nil) == .completed {
-            status = .completed
-            return
-        }
-        guard !record.translationBatches.isEmpty else { status = .needsTranslation; return }
+        let availability = subtitleAvailability(translationEnabled: record.parameters.translation != nil)
+        guard !record.translationBatches.isEmpty else { status = availability; return }
         let workIndex = try workIndex ?? TranslationCheckpointIndex(item: self)
         var pending = false
         for batch in record.translationBatches where !batch.isCompleted {
@@ -543,7 +542,7 @@ public extension TaskMediaItem {
         else if cancelled { status = .cancelled }
         else if interrupted { status = .interrupted(stage: .translation) }
         else if pending { status = status == .running(stage: .translation) ? .running(stage: .translation) : .pending }
-        else { status = .needsTranslation }
+        else { status = availability }
     }
 
     mutating func recordTranslationFailure(_ batchID: UUID, reason: String, pauseForRetry: Bool = false) throws {

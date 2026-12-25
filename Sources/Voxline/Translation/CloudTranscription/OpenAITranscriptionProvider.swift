@@ -30,7 +30,6 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
 
     public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext = .empty) async throws -> TranscriptionEvidence {
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
-        var uploadURL: URL?
         do {
             try Task.checkCancellation()
             onProgress(.readingAudio)
@@ -39,19 +38,11 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
             let encoded = try encodeAudio(audio)
             guard !encoded.data.isEmpty else { throw CloudTranscriptionError.emptyAudio }
             guard encoded.data.count <= 25_000_000 else { throw CloudTranscriptionError.uploadTooLarge }
-            let boundary = "Voxline-\(UUID().uuidString)"
-            let bodyURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).multipart")
-            uploadURL = bodyURL
-            try writeMultipart(encoded: encoded, to: bodyURL, boundary: boundary)
             guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
-            var request = URLRequest(url: cloud.baseURL.appendingPathComponent("audio/transcriptions"))
-            request.httpMethod = "POST"
-            request.timeoutInterval = 300
-            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            let data = try await CloudAudioUpload.file(bodyURL).send(request, serviceID: cloud.serviceID,
-                session: session, apiKey: apiKey, progress: onProgress, wait: { try await Task.sleep(for: .seconds($0)) })
-            try FileManager.default.removeItem(at: bodyURL)
-            uploadURL = nil
+            let data = try await CloudAudioUpload.sendMultipart(to: cloud.baseURL.appendingPathComponent("audio/transcriptions"),
+                serviceID: cloud.serviceID, session: session, apiKey: apiKey, progress: onProgress) {
+                try writeMultipart(encoded: encoded, to: $0, boundary: $1)
+            }
             CloudTranscriptionEvidence.recordResponse(data, to: evidenceDirectory)
             let result = try JSONDecoder().decode(TranscriptionResponse.self, from: data)
             evidence.partialDecodedText = result.text
@@ -60,12 +51,7 @@ public struct OpenAITranscriptionProvider: TranscriptionProvider {
             evidence.cloudResult = .init(text: result.text, segments: mappedSegments, timingSource: .service)
             return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
         } catch {
-            var reason = error.localizedDescription
-            if let uploadURL {
-                do { try FileManager.default.removeItem(at: uploadURL) }
-                catch let cleanupError { reason += String(localized: " 上传临时文件清理失败：\(cleanupError.localizedDescription)", bundle: voxlineLocalizationBundle) }
-            }
-            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory, reason: reason)
+            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
     }
 

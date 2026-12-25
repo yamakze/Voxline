@@ -819,8 +819,8 @@ struct TaskProcessingQueueTests {
         #expect(await translation.requests.count == (fail ? 5 : 4))
         let completed = try #require(library.task(for: task.id)?.items.first)
         #expect(!completed.supportsRevision)
-        #expect(throws: CheckpointError.incompatibleContext) {
-            try queue.startRetranslation(taskID: task.id, mediaID: completed.id, cueIDs: completed.cues.map(\.id), mode: .polish)
+        await #expect(throws: CheckpointError.incompatibleContext) {
+            try await queue.startRetranslation(taskID: task.id, mediaID: completed.id, cueIDs: completed.cues.map(\.id), mode: .polish)
         }
         #expect(library.task(for: task.id)?.items.first == completed)
     }
@@ -847,7 +847,7 @@ struct TaskProcessingQueueTests {
         let reopened = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
         #expect(reopened.parameters.translation == settings)
         let previousEvents = await transcription.events
-        try queue.startRetranslation(taskID: task.id, mediaID: completed.items[0].id,
+        try await queue.startRetranslation(taskID: task.id, mediaID: completed.items[0].id,
             cueIDs: completed.items[0].cues.map(\.id))
         await queue.waitUntilIdle()
         #expect(await translation.requests.map(\.count) == [1, 1, 1, 1, 1, 1])
@@ -1172,7 +1172,7 @@ struct TaskProcessingQueueTests {
         let translation = ControlledTranslationPipeline()
         let queue = TaskProcessingQueue(library: library, pipeline: transcription, translationPipeline: translation)
         let extractionEvents = await transcription.events
-        try queue.startRetranslation(taskID: task.id, mediaID: original.id, cueIDs: [selectedID])
+        try await queue.startRetranslation(taskID: task.id, mediaID: original.id, cueIDs: [selectedID])
         await queue.waitUntilIdle()
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
         #expect(saved.status == .completed)
@@ -1202,7 +1202,7 @@ struct TaskProcessingQueueTests {
         #expect(saved.items[0].status == .completed)
         #expect(saved.items[0].cues[0].translation == .succeeded(text: "Keep this manual translation", sourceRevision: 1))
         #expect(await translation.requests.isEmpty)
-        try queue.startRetranslation(taskID: task.id, mediaID: task.items[0].id,
+        try await queue.startRetranslation(taskID: task.id, mediaID: task.items[0].id,
             cueIDs: [task.items[0].cues[0].id])
         await queue.waitUntilIdle()
         #expect(library.task(for: task.id)?.items[0].cues[0].translation == .succeeded(text: "Test-only translation", sourceRevision: 2))
@@ -1216,7 +1216,7 @@ struct TaskProcessingQueueTests {
         let queue = TaskProcessingQueue(library: library, pipeline: transcription, translationPipeline: translation)
         let mediaID = task.items[0].id
         let cueID = task.items[0].cues[0].id
-        try queue.startRetranslation(taskID: task.id, mediaID: mediaID, cueIDs: [cueID])
+        try await queue.startRetranslation(taskID: task.id, mediaID: mediaID, cueIDs: [cueID])
         await translation.waitForRequest()
         if cancel { try queue.cancel(mediaID: mediaID) }
         else {
@@ -1224,8 +1224,8 @@ struct TaskProcessingQueueTests {
                 $0.items[0].cues[0].translation = .succeeded(text: "Later manual correction", sourceRevision: 1)
             }
         }
-        #expect(throws: QueueError.busy) {
-            try queue.startRetranslation(taskID: task.id, mediaID: mediaID, cueIDs: [cueID])
+        await #expect(throws: QueueError.busy) {
+            try await queue.startRetranslation(taskID: task.id, mediaID: mediaID, cueIDs: [cueID])
         }
         await translation.releaseRequest()
         await queue.waitUntilIdle()
@@ -1262,6 +1262,32 @@ struct TaskProcessingQueueTests {
         #expect(restored.items.first?.checkpoint?.lockedLanguage == "ja")
     }
 
+    @Test func briefRetriesAndExplicitSkipKeepsFrozenTerms() async throws {
+        let (directory, library, initial) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var task = initial
+        var parameters = task.parameters
+        let terms = [TranslationGlossaryEntry(source: "Keep", target: "保留")]
+        parameters.translation = try TranslationSettings(baseURL: URL(string: "https://test.example/v1")!,
+            modelID: "model", targetLanguage: "zh-Hans", serviceID: UUID(), enableContextBrief: true, commonGlossary: terms)
+        try task.updateParameters(parameters)
+        try library.save(task)
+        let translation = ControlledTranslationPipeline(briefErrors: [.timeout, .invalidTranslationResult])
+        let queue = TaskProcessingQueue(library: library, pipeline: ControlledPipeline(),
+            translationPipeline: translation, retrySleep: { _ in })
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        #expect(await translation.briefCalls == 2)
+        #expect(await translation.requests.isEmpty)
+        try queue.skipBrief(taskID: task.id, mediaID: initial.items[0].id)
+        await queue.waitUntilIdle()
+        #expect(await translation.briefCalls == 2)
+        #expect(await translation.briefsUsed.first == TranslationBrief(glossary: terms))
+        let reopened = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
+        #expect(reopened.status == .completed)
+        #expect(!reopened.items[0].needsContextBrief)
+    }
+
     @Test func contextBriefPrepassPersistsOnceAndPolishModePassesDraftAndQualityIssues() async throws {
         let (directory, library, initial) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1290,7 +1316,7 @@ struct TaskProcessingQueueTests {
         let cueIDs = afterFirstPass.items[0].cues.map(\.id)
         let polishPipeline = ControlledTranslationPipeline(generatedBrief: brief, outputText: "保留。")
         let polishQueue = TaskProcessingQueue(library: library, pipeline: ControlledPipeline(), translationPipeline: polishPipeline)
-        try polishQueue.startRetranslation(taskID: task.id, mediaID: afterFirstPass.items[0].id, cueIDs: cueIDs, mode: .polish)
+        try await polishQueue.startRetranslation(taskID: task.id, mediaID: afterFirstPass.items[0].id, cueIDs: cueIDs, mode: .polish)
         await polishQueue.waitUntilIdle()
 
         let polished = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
@@ -1522,6 +1548,7 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
     private var holdFirst: Bool
     private var held: CheckedContinuation<Void, Never>?
     private var observer: CheckedContinuation<Void, Never>?
+    private var briefErrors: [SubtitleTranslationError]
     private let generatedBrief: TranslationBrief?
     private let outputText: String
     private(set) var requests: [[UUID]] = []
@@ -1533,7 +1560,9 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
     private(set) var draftsUsed: [[String?]] = []
     private(set) var issuesUsed: [[[String]]] = []
     init(failCall: Int? = nil, holdFirstCall: Bool = false, errors: [Int: SubtitleTranslationError] = [:],
-         concurrent: Bool = false, generatedBrief: TranslationBrief? = nil, outputText: String = "Test-only translation") {
+         concurrent: Bool = false, generatedBrief: TranslationBrief? = nil, outputText: String = "Test-only translation",
+         briefErrors: [SubtitleTranslationError] = []) {
+        self.briefErrors = briefErrors
         supportsConcurrentRequests = concurrent
         self.failCall = failCall; holdFirst = holdFirstCall; self.errors = errors
         self.generatedBrief = generatedBrief; self.outputText = outputText
@@ -1547,6 +1576,7 @@ private actor ControlledTranslationPipeline: SubtitleTranslationPipeline {
     func releaseRequest() { held?.resume(); held = nil }
     func generateBrief(settings: TranslationSettings, cues: [SubtitleCue]) async throws -> TranslationBrief? {
         briefCalls += 1
+        if !briefErrors.isEmpty { throw briefErrors.removeFirst() }
         return generatedBrief
     }
     func translate(settings: TranslationSettings, request: SubtitleTranslationRequest) async throws -> [TranslationBatchOutput] {

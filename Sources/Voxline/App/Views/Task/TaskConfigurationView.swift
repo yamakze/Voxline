@@ -21,6 +21,8 @@ public struct TaskConfigurationView: View {
     @State private var confirmTranslationReplacement = false
     @State private var showModelManager = false
     @State private var showTranslationSettings = false
+    @State private var showGlossary = false
+    @State private var glossary: [TranslationGlossaryEntry] = []
     @State private var showCloudTranscriptionSettings = false
     @State private var isDropTargeted = false
 
@@ -112,6 +114,11 @@ public struct TaskConfigurationView: View {
         }
         .sheet(isPresented: $showModelManager) {
             settingsSheet(title: L("模型管理"), onDone: { showModelManager = false }) { ModelManagementView() }
+        }
+        .sheet(isPresented: $showGlossary) {
+            TranslationBriefSheet(initialBrief: glossary.isEmpty ? nil : .init(glossary: glossary), glossaryOnly: true) {
+                try session.saveCommonGlossary($0?.glossary ?? [])
+            }
         }
         .sheet(isPresented: $showTranslationSettings) {
             settingsSheet(title: L("翻译服务")) {
@@ -460,6 +467,12 @@ public struct TaskConfigurationView: View {
                       empty: L("尚未配置翻译服务"), settings: $showTranslationSettings)
         TextField(L("模型"), text: $session.translationModel, prompt: Text(L("例如 gpt-4o-mini")))
         LanguagePicker(title: L("目标语言"), selection: $session.targetLanguage)
+        Button(L("常用术语…"), systemImage: "book") {
+            do {
+                glossary = try session.commonGlossary()
+                showGlossary = true
+            } catch { session.errorMessage = error.localizedDescription }
+        }
         TranslationOptions(prompt: $session.translationSystemPrompt,
                            useJSONObjectFormat: $session.translationUseJSONObjectFormat,
                            enableContextBrief: $session.translationEnableContextBrief) {

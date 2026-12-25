@@ -30,9 +30,9 @@ enum CloudTranscriptionEvidence {
         return url
     }
 
-    static func fail(error: Error, evidence: inout TranscriptionEvidence, directory: URL, reason: String? = nil) -> TranscriptionFailure {
+    static func fail(error: Error, evidence: inout TranscriptionEvidence, directory: URL) -> TranscriptionFailure {
         evidence.outcome = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled ? .cancelled : .failed
-        evidence.failureReason = reason ?? error.localizedDescription
+        evidence.failureReason = error.localizedDescription
         do {
             return TranscriptionFailure(cause: error, evidence: evidence, evidenceURL: try write(evidence, to: directory))
         } catch let storageError {

@@ -218,6 +218,11 @@ struct ProofreadingSessionTests {
 
         item.translationBrief = brief
         session.updateSubtitles(item.cues, brief: item.translationBrief)
+        session.isSelecting = true
+        session.toggleVisibleSelection()
+        #expect(session.selectedCueIDs == [first.id])
+        #expect(session.selectedCues == [first])
+        session.endSelection()
         #expect(session.flaggedCount == 1)
         #expect(session.visibleCues == [first])
 

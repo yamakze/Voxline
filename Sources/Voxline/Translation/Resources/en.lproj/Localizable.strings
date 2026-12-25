@@ -1,4 +1,3 @@
-" 上传临时文件清理失败：%@" = " Upload temporary file cleanup failed: %1$@";
 "Keychain 中的密钥数据无效，请重新配置。" = "The API key in Keychain is invalid. Enter the key again.";
 "Keychain 操作失败（%d）。请检查系统钥匙串访问。" = "Keychain operation failed (%1$d). Please check the system keychain access.";
 "字幕与相邻上下文超过本次请求容量，请缩短过长字幕后重试。" = "Subtitles and adjacent contexts exceed the capacity of this request. Please shorten the long subtitles and try again.";

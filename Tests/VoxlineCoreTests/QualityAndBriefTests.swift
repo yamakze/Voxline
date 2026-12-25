@@ -51,6 +51,21 @@ struct QualityAndBriefTests {
         #expect(SubtitleQualityInspector(glossary: []).inspect(malformed) == [.malformedOutput])
     }
 
+    @Test func recognizesNumberChangesAndRepeatedLinesButPreservesLiteralTerms() throws {
+        let inspector = SubtitleQualityInspector(glossary: [.init(source: "Xcode", target: "Xcode")], targetLanguage: "zh")
+        var cue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 2000, sourceText: "Growth: 25%")
+        cue.translation = .succeeded(text: "增长率为 25％", sourceRevision: 1)
+        #expect(inspector.inspect(cue).isEmpty)
+        cue.translation = .succeeded(text: "预计增长率为 50%", sourceRevision: 1)
+        #expect(inspector.inspect(cue) == [.missingNumber])
+        var next = try SubtitleCue(id: UUID(), startMilliseconds: 2000, endMilliseconds: 4000, sourceText: "Then a decline.")
+        next.translation = cue.translation
+        #expect(inspector.inspect(next, previous: cue) == [.repeatedLine])
+        var brand = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 2000, sourceText: "Xcode")
+        brand.translation = .succeeded(text: "Xcode", sourceRevision: 1)
+        #expect(inspector.inspect(brand).isEmpty)
+    }
+
     @Test func speakerPropagatesThroughSegmenterSplitMergeAndDocumentRoundTrip() throws {
         let media = try MediaIdentity(fileName: "interview.wav", byteCount: 256,
             fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 10_000, audioTrackID: 1)
@@ -139,6 +154,29 @@ struct QualityAndBriefTests {
         #expect(mutated.items[0].translationBrief == nil)
     }
 
+    @Test func frozenTermsOverrideGeneratedTermsAndSurviveSourceReplacement() throws {
+        let terms = [TranslationGlossaryEntry(source: "Xcode", target: "Xcode")]
+        let translation = try TranslationSettings(baseURL: URL(string: "https://test.example")!,
+            modelID: "model", targetLanguage: "zh", enableContextBrief: true, commonGlossary: terms)
+        let generated = TranslationBrief(synopsis: "Original", glossary: [
+            .init(source: "xcode", target: "wrong"), .init(source: "API", target: "接口")
+        ])
+        let media = try MediaIdentity(fileName: "speech.wav", byteCount: 64,
+            fingerprint: String(repeating: "a", count: 64), durationMilliseconds: 5000, audioTrackID: 1)
+        let item = TaskMediaItem(title: "Media", kind: .audio, source: .associated(media))
+        var task = ProcessingTask(items: [item], parameters: .init(transcription: .whisperKitBaseline, translation: translation))
+        let entries = [SubtitleImportEntry(startMilliseconds: 0, endMilliseconds: 2000, text: "Xcode")]
+        try task.importOriginalSubtitles(mediaID: item.id, entries: entries, origin: .file(name: "a"), comparedTo: item)
+        task.items[0].translationBrief = translation.initialBrief(generated: generated)
+        let snapshot = task.items[0]
+        #expect(snapshot.effectiveBrief?.glossary.map(\.target) == ["Xcode", "接口"])
+        try task.importOriginalSubtitles(mediaID: item.id, entries: entries, origin: .file(name: "b"),
+                                         comparedTo: snapshot, replacingExisting: true)
+        let opened = try TaskDocumentCodec.decode(TaskDocumentCodec.encode(task))
+        #expect(opened.items[0].needsContextBrief)
+        #expect(opened.items[0].effectiveBrief == TranslationBrief(glossary: terms))
+    }
+
     @Test func polishCheckpointModeSurvivesSplitAndSerialization() throws {
         let media = try MediaIdentity(fileName: "sample.wav", byteCount: 64,
             fingerprint: String(repeating: "c", count: 64), durationMilliseconds: 6_000, audioTrackID: 1)
@@ -166,5 +204,10 @@ struct QualityAndBriefTests {
         let reopened = try TaskDocumentCodec.decode(TaskDocumentCodec.encode(task))
         let childModes = reopened.items[0].checkpoint?.translationBatches.filter { children.contains($0.id) }.map(\.mode)
         #expect(childModes == [.polish, .polish])
+        try task.items[0].beginTranslationBatch(children[0])
+        try task.items[0].commitTranslationBatch(children[0], outputs: cues.prefix(2).map { .init(cueID: $0.id, text: "润色") })
+        let partial = try TaskDocumentCodec.decode(TaskDocumentCodec.encode(task)).items[0]
+        #expect(partial.canResumeProcessing)
+        #expect(partial.checkpoint?.translationBatches.map(\.isCompleted) == [true, false])
     }
 }

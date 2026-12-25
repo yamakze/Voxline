@@ -136,6 +136,19 @@ struct TranscriptionRecoveryMenu: View {
             if case .failed = $0.state { return true }
             return $0.isSkipped
         } ?? []
+        if item.needsContextBrief, item.hasSourceSubtitles, case .failed = item.status {
+            Menu {
+                Button(L("重试生成简报")) {
+                    do { try queue.start(taskID: taskID, mediaID: item.id) }
+                    catch { session.errorMessage = error.localizedDescription }
+                }
+                Button(L("跳过简报并继续翻译")) {
+                    do { try queue.skipBrief(taskID: taskID, mediaID: item.id) }
+                    catch { session.errorMessage = error.localizedDescription }
+                }
+            } label: { Label(L("简报生成失败"), systemImage: "exclamationmark.bookmark") }
+            .disabled(queue.taskID != nil)
+        }
         if !ranges.isEmpty {
             Menu {
                 ForEach(ranges) { chunk in

@@ -100,6 +100,17 @@ struct EndToEndSmokeTests {
         let editedItem = try #require(library.task(for: task.id)?.items.first)
         #expect(editedItem.cues[0].translation == .succeeded(text: "你好，世界！（已校对）", sourceRevision: editedItem.cues[0].sourceRevision))
 
+        await proofreading.retranslate(editedItem.cues, taskID: task.id, mediaID: item.id, queue: queue).value
+        await queue.waitUntilIdle()
+        let revised = try #require(library.task(for: task.id)?.items.first)
+        #expect(revised.cues == completedItem.cues)
+        #expect(proofreading.canUndo(in: revised))
+        try proofreading.undo(in: revised) { updated, original in
+            try library.updateItem(updated, taskID: task.id, comparedTo: original)
+        }
+        #expect(library.task(for: task.id)?.items.first == editedItem)
+        #expect(!proofreading.canUndo(in: editedItem))
+
         let srtURL = root.appendingPathComponent("smoke.srt")
         try await SubtitleExporter.export(cues: editedItem.cues, kind: .bilingual, to: srtURL)
         let srtContent = try String(contentsOf: srtURL, encoding: .utf8)

@@ -34,6 +34,22 @@ final class TaskConfigurationSession {
     var translationSystemPrompt: String
     var translationUseJSONObjectFormat: Bool
     var translationEnableContextBrief: Bool
+    private var editedGlossaryLanguages: Set<String> = []
+
+    func commonGlossary() throws -> [TranslationGlossaryEntry] {
+        let key = "translation.glossary." + targetLanguage
+        guard let data = UserDefaults.standard.data(forKey: key) else { return [] }
+        let terms = try JSONDecoder().decode([TranslationGlossaryEntry].self, from: data)
+        try TranslationBrief(glossary: terms).validate()
+        return terms
+    }
+
+    func saveCommonGlossary(_ terms: [TranslationGlossaryEntry]) throws {
+        try TranslationBrief(glossary: terms).validate()
+        UserDefaults.standard.set(try JSONEncoder().encode(terms), forKey: "translation.glossary." + targetLanguage)
+        editedGlossaryLanguages.insert(targetLanguage)
+    }
+
 
     var existingItems: [TaskMediaItem]
     var candidates: [ImportCandidate] = []
@@ -216,6 +232,10 @@ final class TaskConfigurationSession {
                   let service = serviceStore.services.first(where: { $0.id == serviceID }) else {
                 throw TaskValidationError.unconfiguredTranslationService
             }
+            let original = originalTask.parameters.translation
+            let keepSnapshot = !originalTask.items.isEmpty && original?.api != nil && original?.targetLanguage == targetLanguage &&
+                !editedGlossaryLanguages.contains(targetLanguage)
+            let terms = keepSnapshot ? (original?.api?.commonGlossary ?? []) : try commonGlossary()
             translation = try TranslationSettings(
                 baseURL: service.baseURL,
                 modelID: translationModel,
@@ -223,7 +243,7 @@ final class TaskConfigurationSession {
                 serviceID: serviceID,
                 batchSize: translationBatchSize, systemPrompt: translationSystemPrompt,
                 useJSONObjectFormat: translationUseJSONObjectFormat,
-                enableContextBrief: translationEnableContextBrief
+                enableContextBrief: translationEnableContextBrief, commonGlossary: terms
             )
         }
 

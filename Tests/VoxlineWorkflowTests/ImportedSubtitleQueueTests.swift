@@ -48,7 +48,7 @@ struct ImportedSubtitleQueueTests {
         #expect(saved.items[0].cues[0].translation == .succeeded(text: "人工译文", sourceRevision: 1))
         #expect(await success.cueIDs == [original[1].id])
         #expect(await transcription.calls == 0)
-        try resumed.startRetranslation(taskID: task.id, mediaID: item.id, cueIDs: [original[1].id])
+        try await resumed.startRetranslation(taskID: task.id, mediaID: item.id, cueIDs: [original[1].id])
         await resumed.waitUntilIdle()
         #expect(await transcription.calls == 0)
     }

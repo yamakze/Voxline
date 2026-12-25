@@ -72,6 +72,15 @@ public final class TaskProcessingQueue {
         beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: ids)
     }
 
+    public func skipBrief(taskID: UUID, mediaID: UUID) throws {
+        guard worker == nil else { throw QueueError.busy }
+        try updateMedia(taskID: taskID, mediaID: mediaID) { item in
+            guard item.needsContextBrief, case .failed = item.status else { throw CheckpointError.staleResult }
+            item.translationBrief = item.effectiveBrief ?? TranslationBrief()
+        }
+        try start(taskID: taskID, mediaID: mediaID)
+    }
+
     public func skipTranscription(taskID: UUID, mediaID: UUID, chunk: TranscriptionChunkCheckpoint) throws {
         guard worker == nil else { throw QueueError.busy }
         let status = try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
@@ -137,7 +146,8 @@ public final class TaskProcessingQueue {
 
     public func waitUntilIdle() async { await worker?.value }
 
-    public func startRetranslation(taskID: UUID, mediaID: UUID, cueIDs: [UUID], mode: TranslationMode = .translate) throws {
+    public func startRetranslation(taskID: UUID, mediaID: UUID, cueIDs: [UUID], mode: TranslationMode = .translate,
+                                   onRevision: (@MainActor (TaskMediaItem, TaskMediaItem) -> Void)? = nil) async throws {
         guard worker == nil else { throw QueueError.busy }
         guard let task = library.task(for: taskID),
               let item = task.items.first(where: { $0.id == mediaID }),
@@ -148,24 +158,25 @@ public final class TaskProcessingQueue {
             throw QueueError.unavailable(String(localized: "请先完成本次任务的转写，再重译字幕。", bundle: voxlineLocalizationBundle))
         }
         guard checkpoint.parameters == task.parameters else { throw CheckpointError.incompatibleContext }
-        let batchIDs = try updateMedia(taskID: taskID, mediaID: mediaID) { current in
-            try current.prepareTranslationBatches(mode: mode) { recovery in
-                guard recovery.translationBatchIDs.isEmpty else {
-                    throw QueueError.unavailable(String(localized: "存在未完成的翻译批次，请先在队列中继续或重试。", bundle: voxlineLocalizationBundle))
-                }
-                let selected = Set(cueIDs)
-                guard !selected.isEmpty, selected.count == cueIDs.count,
-                      selected.isSubset(of: Set(item.cues.map(\.id))) else { throw QueueError.noWork }
-                return try SubtitleTranslationBatchPlanner.batches(cues: item.cues, pendingIDs: cueIDs,
-                    targetLanguage: settings.targetLanguage, batchSize: settings.batchSize,
-                    brief: item.translationBrief, mode: mode)
+        let (planned, batchIDs) = try await Self.translationPlan(for: item, settings: settings, selection: cueIDs, mode: mode)
+        try Task.checkCancellation()
+        guard worker == nil else { throw QueueError.busy }
+        try library.commitCheckpoint(taskID: taskID) { current in
+            guard let index = current.items.firstIndex(where: { $0.id == mediaID }), current.items[index] == item else {
+                throw CheckpointError.editedCue
             }
+            current.items[index] = planned
         }
-        beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: [mediaID], translationBatchIDs: batchIDs)
+        beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: [mediaID], translationBatchIDs: batchIDs) { [weak self] in
+            guard let revised = self?.library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
+                  revised.cues != item.cues else { return }
+            onRevision?(item, revised)
+        }
     }
 
     /// Both entry points acquire the same execution lifetime after their checkpoint is saved.
-    private func beginRun(taskID: UUID, parameters: TaskParameters, mediaIDs: [UUID], translationBatchIDs: [UUID]? = nil) {
+    private func beginRun(taskID: UUID, parameters: TaskParameters, mediaIDs: [UUID], translationBatchIDs: [UUID]? = nil,
+                          completion: (@MainActor () -> Void)? = nil) {
         self.taskID = taskID
         library.protectedTaskID = taskID
         queuedIDs = Set(mediaIDs)
@@ -180,6 +191,7 @@ public final class TaskProcessingQueue {
             await CloudRequestScope.$current.withValue(CloudRequestScope()) {
                 await self.consume(taskID: taskID, parameters: parameters, mediaIDs: mediaIDs, translationBatchIDs: translationBatchIDs)
             }
+            completion?()
         }
     }
 
@@ -642,17 +654,29 @@ public final class TaskProcessingQueue {
             try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.settleProcessingStatus() }
             return
         }
-        if settings.api?.enableContextBrief == true, item.translationBrief == nil, !item.cues.isEmpty {
+        if item.needsContextBrief, item.cues.contains(where: { !$0.hasTranslation }) {
             progressText = String(localized: "正在生成全局简报与术语表", bundle: voxlineLocalizationBundle)
             do {
-                if let brief = try await translationPipeline.generateBrief(settings: settings, cues: item.cues), !brief.isEmpty {
-                    try await updateMedia(taskID: taskID, mediaID: mediaID) { $0.translationBrief = brief }
+                var retry = 0
+                while true {
+                    do {
+                        guard let result = try await translationPipeline.generateBrief(settings: settings, cues: item.cues),
+                              !result.isEmpty else { throw SubtitleTranslationError.invalidTranslationResult }
+                        try Task.checkCancellation()
+                        try await updateMedia(taskID: taskID, mediaID: mediaID) {
+                            $0.translationBrief = settings.initialBrief(generated: result)
+                        }
+                        break
+                    } catch let error as SubtitleTranslationError {
+                        try await waitForTranslationRetry(error, retries: &retry)
+                    }
                 }
             } catch {
                 if Task.isCancelled || error is CancellationError {
                     try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
                     return
                 }
+                blockUnavailableService(error, taskID: taskID)
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                     $0.status = .failed(reason: error.localizedDescription)
                 }
@@ -670,34 +694,56 @@ public final class TaskProcessingQueue {
 
     private func planTranslations(_ taskID: UUID, _ mediaID: UUID, _ settings: TranslationSettings,
                                   limit: Int = .max) async throws -> [UUID] {
-        do {
-            return try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
-                // Settled cues can be paired with a different file for playback.
-                guard let record = item.checkpoint, let media = item.media,
-                      record.transcriptionSettled || record.media.matchesContent(of: media) else {
-                    throw CheckpointError.incompatibleContext
+        while true {
+            let snapshot = try currentItem(taskID, mediaID)
+            do {
+                let (planned, ids) = try await Self.translationPlan(for: snapshot, settings: settings, limit: limit)
+                try await updateMedia(taskID: taskID, mediaID: mediaID) { item in
+                    guard item == snapshot else { throw CheckpointError.editedCue }
+                    item = planned
                 }
-                let cues = item.cues
-                let brief = item.translationBrief
-                var reusable: [UUID] = []
-                let added = try item.prepareTranslationBatches { plan in
-                    if record.transcriptionSettled { reusable = plan.translationBatchIDs }
-                    let count = plan.untranslatedCueIDs.count
-                    let size = settings.batchSize
-                    let eligible = record.transcriptionSettled ? count : count - count % size
-                    // Skip writing an unchanged partial checkpoint while waiting for more cues.
-                    if eligible == 0 && !record.transcriptionSettled { throw QueueError.noWork }
-                    let requested = eligible / size >= limit ? limit * size : eligible
-                    let batches = try SubtitleTranslationBatchPlanner.batches(cues: cues,
-                        pendingIDs: Array(plan.untranslatedCueIDs.prefix(requested)), targetLanguage: settings.targetLanguage,
-                        batchSize: size, brief: brief)
-                    return Array(batches.prefix(limit))
-                }
-                let ids = reusable + added
-                if ids.isEmpty { try item.settleProcessingStatus() }
                 return ids
+            } catch QueueError.noWork { return [] }
+            catch CheckpointError.editedCue { continue } // Replan if the user edited during background encoding.
+        }
+    }
+
+    @concurrent private static func translationPlan(for snapshot: TaskMediaItem, settings: TranslationSettings,
+                                                     limit: Int = .max, selection: [UUID]? = nil,
+                                                     mode: TranslationMode = .translate) async throws -> (TaskMediaItem, [UUID]) {
+        var item = snapshot
+        // Settled cues can be paired with a different file for playback.
+        guard let record = item.checkpoint, let media = item.media,
+              record.transcriptionSettled || record.media.matchesContent(of: media) else {
+            throw CheckpointError.incompatibleContext
+        }
+        let cues = item.cues
+        let brief = item.effectiveBrief
+        var reusable: [UUID] = []
+        let added = try item.prepareTranslationBatches(mode: mode) { plan in
+            if let selection {
+                guard plan.translationBatchIDs.isEmpty else {
+                    throw QueueError.unavailable(String(localized: "存在未完成的翻译批次，请先在队列中继续或重试。", bundle: voxlineLocalizationBundle))
+                }
+                guard !selection.isEmpty else { throw QueueError.noWork }
+                return try SubtitleTranslationBatchPlanner.batches(cues: cues, pendingIDs: selection,
+                    targetLanguage: settings.targetLanguage, batchSize: settings.batchSize, brief: brief, mode: mode)
             }
-        } catch QueueError.noWork { return [] }
+            if record.transcriptionSettled { reusable = plan.translationBatchIDs }
+            let count = plan.untranslatedCueIDs.count
+            let size = settings.batchSize
+            let eligible = record.transcriptionSettled ? count : count - count % size
+            // Skip writing an unchanged partial checkpoint while waiting for more cues.
+            if eligible == 0 && !record.transcriptionSettled { throw QueueError.noWork }
+            let requested = eligible / size >= limit ? limit * size : eligible
+            let batches = try SubtitleTranslationBatchPlanner.batches(cues: cues,
+                pendingIDs: Array(plan.untranslatedCueIDs.prefix(requested)), targetLanguage: settings.targetLanguage,
+                batchSize: size, brief: brief)
+            return Array(batches.prefix(limit))
+        }
+        let ids = reusable + added
+        if ids.isEmpty { try item.settleProcessingStatus() }
+        return (item, ids)
     }
 
     private nonisolated static func translationRequest(_ id: UUID, in item: TaskMediaItem, using index: TranslationCheckpointIndex) throws -> SubtitleTranslationRequest {
@@ -706,7 +752,7 @@ public final class TaskProcessingQueue {
         }
         let batch = batches[position]
         return try SubtitleTranslationRequest(inputs: batch.inputs, cues: item.cues,
-            brief: item.translationBrief, mode: batch.mode,
+            brief: item.effectiveBrief, mode: batch.mode, targetLanguage: item.checkpoint?.parameters.translation?.targetLanguage,
             cuePosition: { index.cuePosition($0, in: item.cues) })
     }
 
@@ -720,7 +766,15 @@ public final class TaskProcessingQueue {
 
     private func translateBatches(taskID: UUID, mediaID: UUID, settings: TranslationSettings,
                                   batchIDs: [UUID], received: TranslationReply? = nil) async throws {
-        var workIndex = try TranslationCheckpointIndex(item: currentItem(taskID, mediaID))
+        let initial = try currentItem(taskID, mediaID)
+        var workIndex = try TranslationCheckpointIndex(item: initial)
+        let selected = Set(batchIDs)
+        let batches = initial.checkpoint?.translationBatches.filter { selected.contains($0.id) } ?? []
+        let revision = batches.contains { batch in
+            batch.mode == .polish || batch.inputs.contains { if case .succeeded = $0.previousTranslation { true } else { false } }
+        }
+        let total = revision ? batches.reduce(0) { $0 + $1.inputs.count } : initial.cues.count
+        var completed = revision ? 0 : initial.cues.count(where: \.hasTranslation)
         try await withThrowingTaskGroup(of: TranslationReply.self) { group in
             defer { group.cancelAll() }
             var pendingBatchIDs = batchIDs
@@ -730,6 +784,10 @@ public final class TaskProcessingQueue {
             var batchPosition = 0
             var inFlight = 0
             while batchPosition < pendingBatchIDs.count {
+                let percent = completed * 100 / max(1, total)
+                progressText = batches.first?.mode == .polish
+                    ? String(localized: "正在润色 \(percent)%", bundle: voxlineLocalizationBundle)
+                    : String(localized: "正在翻译 \(percent)%", bundle: voxlineLocalizationBundle)
                 if !Task.isCancelled, received == nil, sent.isEmpty, settings.api != nil, translationPipeline.supportsConcurrentRequests,
                    inFlight > 0 || batchPosition + 1 < pendingBatchIDs.count {
                     let snapshot = try currentItem(taskID, mediaID)
@@ -745,7 +803,6 @@ public final class TaskProcessingQueue {
                         inFlight += 1
                     }
                     if inFlight > 0 {
-                        progressText = String(localized: "正在翻译 \(snapshot.cues.count(where: \.hasTranslation) * 100 / max(1, snapshot.cues.count))%", bundle: voxlineLocalizationBundle)
                         // Drain siblings on error so no result is lost while splitting or retrying.
                         repeat {
                             guard let reply = try await group.next() else { throw CheckpointError.unknownWork }
@@ -799,15 +856,7 @@ public final class TaskProcessingQueue {
                                 splitChildren.formUnion(children)
                                 continue
                             }
-                            if settings.api != nil {
-                                switch failure {
-                                case .authenticationFailed, .missingCredential, .rateLimited, .temporarilyUnavailable(503, _):
-                                    translationBlocked = true
-                                default:
-                                    if error is TranslationServiceError { translationBlocked = true }
-                                }
-                            }
-                            if translationBlocked { taskFailure = TaskFailure(taskID: taskID, message: error.localizedDescription) }
+                            if settings.api != nil { blockUnavailableService(error, taskID: taskID) }
                             let paused = failure?.retryDelay(attempt: 1, jitter: 0) != nil
                             try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
                                 try $0.recordTranslationFailure(batchID, reason: error.localizedDescription, pauseForRetry: paused)
@@ -826,6 +875,7 @@ public final class TaskProcessingQueue {
                         return true
                     }
                     guard committed else { return }
+                    completed += outputs.count
                 } catch let error as CheckpointError {
                     try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { item in
                         if item.checkpoint?.translationBatches.contains(where: { $0.id == batchID && $0.state == .running }) == true {
@@ -843,14 +893,31 @@ public final class TaskProcessingQueue {
 
     private typealias TranslationReply = (id: UUID, request: SubtitleTranslationRequest, response: Result<[TranslationBatchOutput], Error>)
 
+    private func blockUnavailableService(_ error: Error, taskID: UUID) {
+        switch error as? SubtitleTranslationError {
+        case .authenticationFailed, .missingCredential, .rateLimited, .temporarilyUnavailable(503, _): break
+        default: guard error is TranslationServiceError else { return }
+        }
+        translationBlocked = true
+        taskFailure = TaskFailure(taskID: taskID, message: error.localizedDescription)
+    }
+
+    private func waitForTranslationRetry(_ error: SubtitleTranslationError, retries: inout Int) async throws {
+        guard retries < 3, let delay = error.retryDelay(attempt: retries + 1, jitter: retryJitter()) else { throw error }
+        retries += 1
+        translationRetryWait = TranslationRetryWait(deadline: .now.addingTimeInterval(delay),
+            attempt: retries, reason: error.localizedDescription)
+        defer { translationRetryWait = nil }
+        try await retrySleep(.seconds(delay))
+        try Task.checkCancellation()
+    }
+
     private func translateWithRetries(_ request: SubtitleTranslationRequest, firstResponse: Result<[TranslationBatchOutput], Error>?,
                                       settings: TranslationSettings, taskID: UUID, mediaID: UUID,
                                       index: TranslationCheckpointIndex) async throws -> [TranslationBatchOutput] {
         var response = firstResponse
         var retries = 0
         var retriedFormat = false
-        let cues = try currentItem(taskID, mediaID).cues
-        progressText = String(localized: "正在翻译 \(cues.count(where: \.hasTranslation) * 100 / max(1, cues.count))%", bundle: voxlineLocalizationBundle)
         while true {
             try Task.checkCancellation()
             do {
@@ -864,13 +931,7 @@ public final class TaskProcessingQueue {
                 if error.isRecoverableResponse && !retriedFormat {
                     retriedFormat = true
                 } else {
-                    guard retries < 3, let delay = error.retryDelay(attempt: retries + 1, jitter: retryJitter()) else { throw error }
-                    retries += 1
-                    translationRetryWait = TranslationRetryWait(deadline: .now.addingTimeInterval(delay),
-                        attempt: retries, reason: error.localizedDescription)
-                    defer { translationRetryWait = nil }
-                    try await retrySleep(.seconds(delay))
-                    try Task.checkCancellation()
+                    try await waitForTranslationRetry(error, retries: &retries)
                 }
                 guard try currentItem(taskID, mediaID).inputsMatchCurrentCues(request.inputs, using: index) else {
                     throw CheckpointError.editedCue

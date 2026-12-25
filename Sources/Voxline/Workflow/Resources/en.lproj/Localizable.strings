@@ -50,3 +50,4 @@
 "已跳过符号链接目录。" = "Skipped symbolic link directory.";
 "目标路径不在受管缓存目录内。" = "Target path is outside the app-managed cache directory.";
 "缓存项状态已变化，已跳过。" = "Skipped cache entry because its state changed.";
+"正在润色 %lld%%" = "Polishing %1$lld%%";

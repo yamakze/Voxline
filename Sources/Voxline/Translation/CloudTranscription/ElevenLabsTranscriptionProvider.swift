@@ -33,7 +33,6 @@ public struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
 
     public func transcribe(audio: TranscriptionAudio, context: TranscriptionRunContext = .empty) async throws -> TranscriptionEvidence {
         var evidence = TranscriptionEvidence(settings: settings, audio: audio)
-        var uploadURL: URL?
         do {
             try Task.checkCancellation()
             onProgress(.readingAudio)
@@ -41,19 +40,11 @@ public struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
             guard let size, size > 0 else { throw CloudTranscriptionError.emptyAudio }
             let encoded = try encodeAudio(audio)
             guard !encoded.data.isEmpty else { throw CloudTranscriptionError.emptyAudio }
-            let boundary = "Voxline-\(UUID().uuidString)"
-            let bodyURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).multipart")
-            uploadURL = bodyURL
-            try writeMultipart(encoded: encoded, to: bodyURL, boundary: boundary)
             guard let cloud = settings.cloud else { throw CloudTranscriptionError.invalidConfiguration }
-            var request = URLRequest(url: cloud.baseURL.appendingPathComponent("speech-to-text"))
-            request.httpMethod = "POST"
-            request.timeoutInterval = 300
-            request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
-            let data = try await CloudAudioUpload.file(bodyURL).send(request, serviceID: cloud.serviceID,
-                session: session, authorization: .xiAPIKey, apiKey: apiKey, progress: onProgress, wait: wait)
-            try FileManager.default.removeItem(at: bodyURL)
-            uploadURL = nil
+            let data = try await CloudAudioUpload.sendMultipart(to: cloud.baseURL.appendingPathComponent("speech-to-text"),
+                serviceID: cloud.serviceID, session: session, authorization: .xiAPIKey, apiKey: apiKey, progress: onProgress, wait: wait) {
+                try writeMultipart(encoded: encoded, to: $0, boundary: $1)
+            }
             CloudTranscriptionEvidence.recordResponse(data, to: evidenceDirectory)
             let parsed = try JSONDecoder().decode(ElevenLabsResponse.self, from: data)
             evidence.partialDecodedText = parsed.text
@@ -63,12 +54,7 @@ public struct ElevenLabsTranscriptionProvider: TranscriptionProvider {
             evidence.cloudResult = .init(text: transcript, segments: segments, timingSource: .service)
             return try CloudTranscriptionEvidence.completed(evidence, directory: evidenceDirectory, progress: onProgress)
         } catch {
-            var reason = error.localizedDescription
-            if let uploadURL {
-                do { try FileManager.default.removeItem(at: uploadURL) }
-                catch let cleanupError { reason += String(localized: " 上传临时文件清理失败：\(cleanupError.localizedDescription)", bundle: voxlineLocalizationBundle) }
-            }
-            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory, reason: reason)
+            throw CloudTranscriptionEvidence.fail(error: error, evidence: &evidence, directory: evidenceDirectory)
         }
     }
 
