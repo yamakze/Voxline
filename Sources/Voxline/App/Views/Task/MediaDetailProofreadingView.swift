@@ -195,14 +195,7 @@ public struct MediaDetailProofreadingView: View {
                     HStack {
                         Button(L("重新关联"), systemImage: "link") { showRelinkSheet = true }
                         if item.media != nil {
-                            if TaskSyncCoordinator.shared.originalMediaState(for: item) == .notDownloaded,
-                               let identity = item.media,
-                               let cloudURL = try? TaskSyncCoordinator.shared.originalMediaURL(for: identity) {
-                                Button(L("下载"), systemImage: "icloud.and.arrow.down") {
-                                    do { try TaskSyncCoordinator.shared.requestDownload(cloudURL) }
-                                    catch { session.errorMessage = error.localizedDescription }
-                                }
-                            }
+                            CloudOriginalDownload(item: item, error: $session.errorMessage)
                             Button(L("重试播放"), systemImage: "arrow.clockwise") { Task { await playbackController.loadMedia(for: item) } }
                         }
                     }

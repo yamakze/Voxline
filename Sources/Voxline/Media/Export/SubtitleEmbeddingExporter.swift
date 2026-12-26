@@ -29,7 +29,7 @@ public enum SubtitleEmbeddingExporter {
         guard let identity = item.media,
               let bookmark = try await mediaStore.resolve(mediaID: item.id, identity: identity) else { throw SubtitleEmbeddingError.missingMedia }
         let access = bookmark.url.startAccessingSecurityScopedResource()
-        let lease = ManagedMediaStore.shared.acquireLease(for: bookmark.url)
+        let lease = ManagedMediaStore.shared.acquireLease(for: bookmark)
         defer {
             lease?.release()
             if access { bookmark.url.stopAccessingSecurityScopedResource() }

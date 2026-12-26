@@ -55,7 +55,9 @@ public actor MediaInspector {
         let name = url.lastPathComponent
         if name.hasPrefix("."), name.hasSuffix(".icloud"), name.count > 8 {
             let logicalName = String(name.dropFirst().dropLast(7))
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            if FileManager.default.isUbiquitousItem(at: url) {
+                try FileManager.default.startDownloadingUbiquitousItem(at: url)
+            }
             throw MediaAccessError.cloudDownloadRequired(logicalName)
         }
         let kind = try Self.kind(of: url)
@@ -76,7 +78,7 @@ public actor MediaInspector {
         if let cloudValues = try? freshURL.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey]),
            cloudValues.isUbiquitousItem == true,
            cloudValues.ubiquitousItemDownloadingStatus != .current {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+            try FileManager.default.startDownloadingUbiquitousItem(at: url)
             throw MediaAccessError.cloudDownloadRequired(url.lastPathComponent)
         }
         let size: Int
@@ -92,7 +94,9 @@ public actor MediaInspector {
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
             let placeholder = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).icloud")
             if FileManager.default.fileExists(atPath: placeholder.path) {
-                try? FileManager.default.startDownloadingUbiquitousItem(at: placeholder)
+                if FileManager.default.isUbiquitousItem(at: placeholder) {
+                    try FileManager.default.startDownloadingUbiquitousItem(at: placeholder)
+                }
                 throw MediaAccessError.cloudDownloadRequired(url.lastPathComponent)
             }
             throw MediaAccessError.missingFile(url.lastPathComponent)
@@ -209,7 +213,7 @@ public enum MediaAccessError: Error, LocalizedError, Equatable {
         case .fileChanged: String(localized: "检查期间媒体发生变化，请重试。", bundle: voxlineLocalizationBundle)
         case .invalidBookmark: String(localized: "本地媒体关联记录无效，请重新关联媒体。", bundle: voxlineLocalizationBundle)
         case .missingFile(let name): String(localized: "找不到“\(name)”，请重新关联媒体。", bundle: voxlineLocalizationBundle)
-        case .cloudDownloadRequired(let name): String(localized: "“\(name)”位于云端尚未下载，已请求下载，请稍后重试。", bundle: voxlineLocalizationBundle)
+        case .cloudDownloadRequired(let name): String(localized: "“\(name)”尚未下载到本机，请在下载完成后重试。", bundle: voxlineLocalizationBundle)
         }
     }
 }

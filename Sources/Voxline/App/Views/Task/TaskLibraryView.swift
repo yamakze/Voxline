@@ -12,10 +12,11 @@ struct TaskLibraryDialogs: ViewModifier {
         content
             .confirmationDialog(L("删除任务？"), isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }),
                                 titleVisibility: .visible, presenting: deleting) { entry in
+                let shared = entry.url.map { library.sharedDocuments?.contains($0) == true } ?? false
                 #if os(macOS)
-                let label = L("删除任务文件")
+                let label = shared ? L("从所有设备删除") : L("删除任务文件")
                 #else
-                let label = L("删除")
+                let label = shared ? L("从所有设备删除") : L("删除")
                 #endif
                 Button(label, role: .destructive) {
                     Task {
@@ -25,11 +26,15 @@ struct TaskLibraryDialogs: ViewModifier {
                 }
                 Button(L("取消"), role: .cancel) {}
             } message: { entry in
-                #if os(macOS)
-                Text(L("删除任务文件及其字幕成果，音视频源文件保留。\n\(entry.url?.path ?? "")"))
-                #else
-                Text(L("将删除设备上的任务及其字幕，源媒体文件不受影响。"))
-                #endif
+                if let url = entry.url, library.sharedDocuments?.contains(url) == true {
+                    Text(L("将从共享文件夹和所有同步设备删除此任务及字幕。云端原媒体会保留。"))
+                } else {
+                    #if os(macOS)
+                    Text(L("删除任务文件及其字幕成果，音视频源文件保留。\n\(entry.url?.path ?? "")"))
+                    #else
+                    Text(L("将删除设备上的任务及其字幕，源媒体文件不受影响。"))
+                    #endif
+                }
             }
             .errorAlert(L("任务操作失败"), message: $errorMessage)
             .sheet(isPresented: Binding(get: { conflictID != nil }, set: { if !$0 { conflictID = nil } })) {
@@ -114,7 +119,8 @@ public struct TaskLibraryView: View {
 
     private func open(_ entry: TaskLibrary.Entry) {
         if let task = entry.task { onSelectTask?(task) }
-        else if let url = entry.url { requestDownload(url) }
+        else if entry.failure == .downloadRequired, let url = entry.url { requestDownload(url) }
+        else { errorMessage = entry.error }
     }
 
     private func requestDownload(_ url: URL) {
@@ -198,10 +204,10 @@ private struct TaskLibraryRow: View {
                 if let task = entry.task, let status {
                     TaskSummary(task: task, status: status)
                         .font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.74)).lineLimit(1)
-                } else {
+                } else if entry.failure == .downloadRequired {
                     Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if let problem = entry.error { Text(problem).font(.caption2).foregroundStyle(.red).textSelection(.enabled) }
+                if entry.failure != .downloadRequired, let problem = entry.error { Text(problem).font(.caption2).foregroundStyle(.red).textSelection(.enabled) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -211,7 +217,7 @@ private struct TaskLibraryRow: View {
                 if hasConflict {
                     Button(action: onResolveConflict) { Label(L("解决冲突"), systemImage: "exclamationmark.triangle") }
                         .buttonStyle(.bordered).controlSize(.small).disabled(isRunningThis)
-                } else if isPlaceholder, let url = entry.url {
+                } else if entry.failure == .downloadRequired, let url = entry.url {
                     Button { onDownload(url) } label: { Label(L("下载"), systemImage: "arrow.down.circle") }
                         .buttonStyle(.bordered).controlSize(.small)
                 }
@@ -238,8 +244,11 @@ private struct TaskLibraryRow: View {
             if hasConflict {
                 Button(L("解决版本冲突…"), systemImage: "arrow.triangle.merge", action: onResolveConflict).disabled(isRunningThis)
             }
-            if isPlaceholder, let url = entry.url {
+            if entry.failure == .downloadRequired, let url = entry.url {
                 Button(L("请求下载云端任务"), systemImage: "icloud.and.arrow.down") { onDownload(url) }
+            }
+            if let url = entry.url {
+                Button(L("在访达中显示"), systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
             Divider()
             Button(L("删除"), systemImage: "trash", role: .destructive, action: onDelete).disabled(isRunningThis)
@@ -261,7 +270,7 @@ private struct TaskLibraryRow: View {
             parts.append(contentsOf: [status.label, L("\(task.items.count) 媒体"), L("\(task.completedCount) 完成")])
             let failedCount = task.failedCount
             if failedCount > 0 { parts.append(L("\(failedCount) 失败")) }
-        } else { parts.append(L("云端占位")) }
+        } else if entry.failure == .downloadRequired { parts.append(L("云端占位")) }
         if let problem = entry.error, !problem.isEmpty { parts.append(problem) }
         return parts.joined(separator: " · ")
     }

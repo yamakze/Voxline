@@ -277,6 +277,24 @@ public final class AppearanceManager {
     }
     #endif
 
+    var proofreadingStyle: [String: String] {
+        ["font": subtitleFont.rawValue, "tone": translationTone.rawValue,
+         "backdrop": playerStyle.rawValue, "density": cueDensity.rawValue]
+    }
+
+    func applyProofreadingStyle(_ values: [String: String]) throws {
+        guard let font = values["font"].flatMap(SubtitleFontDesign.init(rawValue:)),
+              let tone = values["tone"].flatMap(TranslationTextTone.init(rawValue:)),
+              let backdrop = values["backdrop"].flatMap(PlayerSubtitleStyle.init(rawValue:)),
+              let density = values["density"].flatMap(CueDensity.init(rawValue:)) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        subtitleFont = font
+        translationTone = tone
+        playerStyle = backdrop
+        cueDensity = density
+    }
+
     var subtitleFont: SubtitleFontDesign { didSet { defaults.set(subtitleFont.rawValue, forKey: Keys.subtitleFont) } }
     var translationTone: TranslationTextTone { didSet { defaults.set(translationTone.rawValue, forKey: Keys.translationTone) } }
     var playerStyle: PlayerSubtitleStyle { didSet { defaults.set(playerStyle.rawValue, forKey: Keys.playerStyle) } }

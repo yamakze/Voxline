@@ -483,7 +483,7 @@ public struct TaskConfigurationView: View {
                 }
             }
         }
-        .onChange(of: session.targetLanguage, initial: true) { _, _ in
+        .task(id: "\(session.targetLanguage):\(CommonGlossaryStore.shared.sync.revision)") {
             do { glossary = try session.commonGlossary() }
             catch {
                 glossary = []

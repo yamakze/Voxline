@@ -157,7 +157,7 @@ struct IOSTaskLibraryView: View {
                                 Button(L("解决冲突"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = entry.taskID }
                                 Divider()
                             }
-                            if let url = entry.url {
+                            if entry.failure == .downloadRequired, let url = entry.url {
                                 Button(L("从云端下载"), systemImage: "arrow.down.circle") { downloadPlaceholder(url: url) }
                             }
                         }
@@ -181,13 +181,17 @@ struct IOSTaskLibraryView: View {
                     Text(entry.title).font(.headline).lineLimit(1)
                     if let fileState { SyncFileStatusBadge(state: fileState) }
                 }
-                Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary)
-                if let problem = entry.error { Text(problem).font(.caption2).foregroundStyle(.red) }
+                if entry.failure == .downloadRequired || fileState == .notDownloaded {
+                    Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary)
+                } else if let problem = entry.error {
+                    Text(problem).font(.caption2).foregroundStyle(.red)
+                    if let url = entry.url { ShareLink(item: url) }
+                }
             }
             Spacer()
             if fileState == .conflict {
                 Button(L("解决冲突")) { conflictResolutionTaskID = entry.taskID }.buttonStyle(.bordered).controlSize(.small)
-            } else if let url = entry.url {
+            } else if entry.failure == .downloadRequired || fileState == .notDownloaded, let url = entry.url {
                 Button(L("下载"), systemImage: "arrow.down.circle") { downloadPlaceholder(url: url) }.buttonStyle(.bordered).controlSize(.small)
             }
         }

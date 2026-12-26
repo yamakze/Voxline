@@ -144,7 +144,7 @@ public final class MediaPlaybackController {
             player = newPlayer
             mediaURL = bookmark.url
             mediaAccessStarted = accessStarted
-            mediaLease = ManagedMediaStore.shared.acquireLease(for: bookmark.url)
+            mediaLease = ManagedMediaStore.shared.acquireLease(for: bookmark)
             retainsAccess = true
 
             itemObservation = playerItem.observe(\.status, options: [.initial, .new]) { [weak self] item, _ in

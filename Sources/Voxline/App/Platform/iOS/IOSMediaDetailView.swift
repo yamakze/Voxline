@@ -176,6 +176,7 @@ struct IOSMediaDetailView: View {
         } else {
             VStack(spacing: 10) {
                 Image(systemName: "film.stack").font(.largeTitle).foregroundStyle(.secondary)
+                CloudOriginalDownload(item: item, error: $session.errorMessage)
                 Text(playback.errorMessage ?? L("媒体尚未关联")).font(.subheadline).foregroundStyle(.secondary)
                 HStack(spacing: 10) {
                     Button(L("关联本地媒体")) { importingMedia = true }.buttonStyle(.borderedProminent).controlSize(.small)

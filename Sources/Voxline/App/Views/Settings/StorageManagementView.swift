@@ -87,6 +87,29 @@ public struct StorageManagementView: View {
                                  size: inventory.isReferenceGraphComplete ? formatBytes(inventory.unusedBytes) : nil) {
                         unusedFilesSection(inventory)
                     }
+                    let sync = TaskSyncCoordinator.shared
+                    let downloads = sync.downloadedOriginals
+                    if !downloads.isEmpty {
+                        DisclosureGroup(L("已下载的 iCloud 原媒体")) {
+                            Text(L("移除下载仅释放本机空间，原文件保留在 iCloud。")).font(.caption).foregroundStyle(.secondary)
+                            ForEach(downloads.indices, id: \.self) { index in
+                                let media = downloads[index]
+                                HStack {
+                                    Text(media.fileName).lineLimit(1).truncationMode(.middle)
+                                    Spacer()
+                                    Text(formatBytes(media.byteCount)).foregroundStyle(.secondary)
+                                    Button(L("移除下载")) {
+                                        isCleaning = true
+                                        Task {
+                                            defer { isCleaning = false }
+                                            do { try await sync.evictOriginal(media); scanID = UUID() }
+                                            catch { scanError = error.localizedDescription }
+                                        }
+                                    }.controlSize(.small)
+                                }
+                            }
+                        }
+                    }
                     readOnlyCategoriesSection(inventory)
                 } else if isScanning {
                     VStack(spacing: 10) {

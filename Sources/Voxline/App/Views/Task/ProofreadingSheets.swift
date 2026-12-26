@@ -39,6 +39,10 @@ struct ProofreadingSheets: ViewModifier {
             .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
                 await playback.loadMedia(for: item)
             }
+            .onChange(of: TaskSyncCoordinator.shared.originalMediaState(for: item)) { _, state in
+                guard playback.isMediaUnavailable, state == .synced || state == .available else { return }
+                Task { await playback.loadMedia(for: item) }
+            }
             .onChange(of: item.cues) { _, cues in session.updateMedia(item); playback.updateSubtitles(cues) }
             .onChange(of: item.checkpoint?.parameters.translation?.targetLanguage) { _, _ in session.updateMedia(item) }
             .onChange(of: item.effectiveBrief) { _, _ in session.updateMedia(item) }
@@ -170,5 +174,27 @@ struct SelectedTranslationActions: View {
             Label(L("翻译所选字幕"), systemImage: "character.bubble")
         }
         .disabled(selected.isEmpty)
+    }
+}
+
+struct CloudOriginalDownload: View {
+    let item: TaskMediaItem
+    @Binding var error: String?
+    private let sync = TaskSyncCoordinator.shared
+
+    var body: some View {
+        if let identity = item.media, let state = sync.originalMediaState(for: item) {
+            let size = ByteCountFormatter.string(fromByteCount: identity.byteCount, countStyle: .file)
+            switch state {
+            case .downloading:
+                ProgressView(L("正在下载 \(size)"), value: sync.downloadFraction(for: identity)).frame(maxWidth: 180)
+            case .notDownloaded, .failed:
+                Button(L("下载") + " · " + size, systemImage: "icloud.and.arrow.down") {
+                    do { try sync.requestDownload(sync.originalMediaURL(for: identity)) }
+                    catch { self.error = error.localizedDescription }
+                }
+            default: EmptyView()
+            }
+        }
     }
 }

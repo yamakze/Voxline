@@ -90,6 +90,12 @@ public struct ManagedMediaStore: Sendable {
         return leases.acquire(container: folder)
     }
 
+    public func acquireLease(for bookmark: ResolvedMediaBookmark) -> ManagedMediaLease? {
+        bookmark.isCloudOriginal ? leases.acquire(container: bookmark.url) : acquireLease(for: bookmark.url)
+    }
+
+    public func isCloudOriginalActive(_ url: URL) -> Bool { leases.isActive(url) }
+
     public func activeContainers() -> Set<URL> {
         leases.activeContainers()
     }

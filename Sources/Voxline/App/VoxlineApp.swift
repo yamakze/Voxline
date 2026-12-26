@@ -16,6 +16,7 @@ import VoxlineWhisperKit
 
 @main
 struct VoxlineApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @State private var appearanceManager = AppearanceManager.shared
     #if os(macOS)
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
@@ -32,6 +33,13 @@ struct VoxlineApp: App {
                 .preferredColorScheme(appearanceManager.mode.colorScheme)
                 .tint(appearanceManager.tintOverride)
                 .task { await TaskSyncCoordinator.shared.restoreAsync() }
+                .onChange(of: appearanceManager.proofreadingStyle) { _, _ in PreferenceSync.proofreading.localChange() }
+                .onReceive(NotificationCenter.default.publisher(for: .NSUbiquityIdentityDidChange)) { _ in
+                    Task { await TaskSyncCoordinator.shared.becameActive() }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { Task { await TaskSyncCoordinator.shared.becameActive() } }
+                }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
         .defaultSize(width: 1140, height: 740)
@@ -57,6 +65,13 @@ struct VoxlineApp: App {
                 .tint(appearanceManager.tintOverride)
                 .background(AppleTranslationSessionHost())
                 .task { await TaskSyncCoordinator.shared.restoreAsync() }
+                .onChange(of: appearanceManager.proofreadingStyle) { _, _ in PreferenceSync.proofreading.localChange() }
+                .onReceive(NotificationCenter.default.publisher(for: .NSUbiquityIdentityDidChange)) { _ in
+                    Task { await TaskSyncCoordinator.shared.becameActive() }
+                }
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { Task { await TaskSyncCoordinator.shared.becameActive() } }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     Task { await WhisperModelStore.shared.unloadIfIdle() }
                 }

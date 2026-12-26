@@ -68,7 +68,7 @@ public struct SyncFileStatusBadge: View {
         case .available: ("doc", L("可用"), .secondary)
         case .waitingForUpload: ("arrow.up.circle", L("等待上传"), .secondary)
         case .uploading: ("arrow.up.circle.fill", L("上传中"), .blue)
-        case .notDownloaded: ("icloud.and.arrow.down", L("云端占位"), .orange)
+        case .notDownloaded: ("icloud.and.arrow.down", L("仅云端"), .secondary)
         case .downloading: ("arrow.down.circle.fill", L("下载中"), .blue)
         case .synced: ("checkmark.icloud.fill", L("已同步"), .green)
         case .conflict: ("exclamationmark.triangle.fill", L("版本冲突"), .orange)

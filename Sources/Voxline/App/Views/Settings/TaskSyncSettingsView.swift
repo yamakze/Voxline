@@ -16,18 +16,80 @@ public struct TaskSyncSettingsView: View {
     @State private var syncOriginalsInMigration = false
     @State private var isProcessing = false
     @State private var localError: String?
+    @State private var containerFolder: URL?
 
     public init() {}
 
-    private var syncCounts: (tasks: Int, media: Int, uploads: Int, downloads: Int, conflicts: Int) {
-        settings.fileStates.reduce(into: (0, 0, 0, 0, 0)) { counts, file in
+    private var syncCounts: (tasks: Int, media: Int, uploads: Int, downloads: Int, pending: Int, cloud: Int, conflicts: Int) {
+        settings.fileStates.reduce(into: (0, 0, 0, 0, 0, 0, 0)) { counts, file in
             if file.key.pathExtension == "voxline" { counts.0 += 1 } else { counts.1 += 1 }
             switch file.value {
-            case .uploading, .waitingForUpload: counts.2 += 1
-            case .downloading, .notDownloaded: counts.3 += 1
-            case .conflict: counts.4 += 1
+            case .uploading: counts.2 += 1
+            case .downloading: counts.3 += 1
+            case .waitingForUpload: counts.4 += 1
+            case .notDownloaded: counts.5 += 1
+            case .conflict: counts.6 += 1
             default: break
             }
+        }
+    }
+
+    @ViewBuilder private var syncDetails: some View {
+        let counts = syncCounts
+        if counts.pending > 0 { LabeledContent(L("等待上传"), value: counts.pending.formatted()) }
+        if counts.cloud > 0 { LabeledContent(L("仅云端"), value: counts.cloud.formatted()) }
+        if counts.conflicts > 0 { LabeledContent(L("版本冲突"), value: counts.conflicts.formatted()).foregroundStyle(.orange) }
+        let failures = settings.fileStates.compactMap { url, state -> String? in
+            if case .failed(let message) = state { return url.lastPathComponent + " — " + message }
+            return nil
+        }
+        let issues = failures + settings.originalFailures + settings.recoveryWarnings
+        if !issues.isEmpty {
+            DisclosureGroup(L("需要处理 \(issues.count) 项")) {
+                ForEach(issues.indices, id: \.self) { Text(issues[$0]).font(.caption).textSelection(.enabled) }
+            }
+        }
+        if !settings.missingOriginals.isEmpty {
+            DisclosureGroup(L("本机未关联的原媒体")) {
+                ForEach(settings.missingOriginals.indices, id: \.self) { Text(settings.missingOriginals[$0]).font(.caption) }
+            }
+        }
+        Button(L("立即同步"), systemImage: "arrow.triangle.2.circlepath") {
+            runAction { try await settings.retryPublicationAsync() }
+        }
+        .disabled(settings.isChanging || isProcessing)
+    }
+
+    private var glossaryToggle: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            let store = CommonGlossaryStore.shared.sync
+            Toggle(L("同步常用术语"), isOn: Binding(get: { store.enabled }, set: { store.setEnabled($0) }))
+                .disabled(settings.isChanging || isProcessing)
+            Text(L("按目标语言合并本机和共享词表，已创建任务的术语保持不变。关闭后保留已有词表。"))
+                .font(.caption).foregroundStyle(.secondary)
+            if let error = store.errorMessage { Text(error).font(.caption).foregroundStyle(.red) }
+            Divider()
+            let style = PreferenceSync.proofreading
+            Toggle(L("同步校对外观"), isOn: Binding(get: { style.enabled }, set: { style.setEnabled($0) }))
+                .disabled(settings.isChanging || isProcessing)
+            Text(L("同步字幕字体、译文颜色、播放器字幕背景和行距。首次开启时优先使用云端设置。"))
+                .font(.caption).foregroundStyle(.secondary)
+            if let error = style.errorMessage { Text(error).font(.caption).foregroundStyle(.red) }
+        }
+    }
+
+    @ViewBuilder private var automaticFolder: some View {
+        if let containerFolder {
+            Button(L("使用 iCloud Drive 中的 Voxline 文件夹")) { prepareMigration(for: containerFolder) }
+                .disabled(settings.isChanging || isProcessing)
+        }
+    }
+
+    private var copyProgress: some View {
+        HStack {
+            ProgressView(value: settings.originalProgress).frame(maxWidth: 120)
+            Text(L("正在同步原媒体文件…")).font(.caption)
+            Button(L("取消")) { settings.cancelOriginalMediaUpload() }.controlSize(.small)
         }
     }
 
@@ -43,6 +105,12 @@ public struct TaskSyncSettingsView: View {
             desktopSettings
             #endif
         }
+        .task {
+            containerFolder = await Task.detached(priority: .utility) {
+                FileManager.default.url(forUbiquityContainerIdentifier: nil)?
+                    .appendingPathComponent("Documents/Voxline", isDirectory: true)
+            }.value
+        }
         .fileImporter(isPresented: $isSelectingFolder, allowedContentTypes: [.folder], allowsMultipleSelection: false) { result in
             switch result {
             case .failure(let error): localError = error.localizedDescription
@@ -55,10 +123,14 @@ public struct TaskSyncSettingsView: View {
             }
         }
         .confirmationDialog(L("关闭 iCloud 同步？"), isPresented: $showDisableConfirmation, titleVisibility: .visible) {
-            Button(L("关闭 iCloud 同步"), role: .destructive) { runAction { try await settings.disableAsync() } }
+            Button(L("关闭 iCloud 同步"), role: .destructive) { runAction { try await settings.disableAsync(keepingUnavailableInCloud: !settings.skippedTasks.isEmpty) } }
             Button(L("取消"), role: .cancel) {}
         } message: {
-            Text(L("关闭后任务将仅保存在本机，云端现有文件不会被删除。"))
+            if settings.skippedTasks.isEmpty {
+                Text(L("关闭后任务将仅保存在本机，云端现有文件不会被删除。"))
+            } else {
+                Text(L("以下任务无法复制到本机，原文件将留在原位置。仍要关闭同步吗？") + "\n" + settings.skippedTasks.joined(separator: "\n"))
+            }
         }
         .errorAlert(L("任务同步失败"), message: $localError)
     }
@@ -73,6 +145,7 @@ public struct TaskSyncSettingsView: View {
                     } description: {
                         Text(L("通过 iCloud Drive 目录跨设备同步您的任务项目与字幕成果。"))
                     } actions: {
+                        automaticFolder
                         Button { isSelectingFolder = true } label: { Label(L("选择同步文件夹…"), systemImage: "folder.badge.plus") }
                             .buttonStyle(.borderedProminent).controlSize(.small).disabled(settings.isChanging || isProcessing)
                     }
@@ -82,6 +155,7 @@ public struct TaskSyncSettingsView: View {
                     folderLocationCard
                     Text(L("媒体同步策略")).font(.headline).foregroundStyle(.secondary)
                     mediaSyncPolicyCard
+                    glossaryToggle.padding(14).settingsGroup()
                     Text(L("实时同步状态与统计")).font(.headline).foregroundStyle(.secondary)
                     liveMonitorCard
                     HStack {
@@ -91,7 +165,7 @@ public struct TaskSyncSettingsView: View {
                     }
                     .padding(.top, 6)
                 }
-                if let error = settings.errorMessage ?? localError {
+                if let error = settings.errorMessage {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "exclamationmark.octagon.fill").foregroundStyle(.red).font(.title3)
                         VStack(alignment: .leading, spacing: 2) {
@@ -99,8 +173,10 @@ public struct TaskSyncSettingsView: View {
                             Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                         Spacer()
-                        Button(L("重试同步")) { runAction { try await settings.retryPublicationAsync() } }
-                            .buttonStyle(.bordered).controlSize(.small)
+                        if settings.isEnabled || settings.needsReconnect {
+                            Button(L("重试同步")) { runAction { try await settings.retryPublicationAsync() } }
+                                .buttonStyle(.bordered).controlSize(.small).disabled(isProcessing || settings.isChanging)
+                        }
                     }
                     .padding(14).background(Color.red.opacity(0.08), in: .rect(cornerRadius: 12))
                 }
@@ -154,13 +230,7 @@ public struct TaskSyncSettingsView: View {
                     .disabled(settings.isChanging || settings.isCopyingOriginalMedia || isProcessing)
             }
             if settings.isCopyingOriginalMedia {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(L("正在同步原媒体文件…")).font(.caption).foregroundStyle(Color.voxlineAccent)
-                    Spacer()
-                    Button(L("取消")) { settings.cancelOriginalMediaUpload() }.buttonStyle(.bordered).controlSize(.small)
-                }
-                .padding(.top, 2)
+                copyProgress
             } else if settings.syncOriginalMedia {
                 HStack {
                     Spacer()
@@ -188,9 +258,7 @@ public struct TaskSyncSettingsView: View {
                 Spacer()
             }
             .font(.callout)
-            if counts.conflicts > 0 {
-                InlineBanner(L("检测到 \(counts.conflicts) 个版本冲突文档，可在任务列表中点击“解决冲突”进行合并。"), tone: .error)
-            }
+            syncDetails
         }
         .padding(14).settingsGroup()
     }
@@ -223,23 +291,19 @@ public struct TaskSyncSettingsView: View {
                     Toggle(L("同步原音视频媒体文件"), isOn: originalMediaToggleBinding)
                         .disabled(settings.isChanging || settings.isCopyingOriginalMedia || isProcessing)
                     if settings.isCopyingOriginalMedia {
-                        HStack(spacing: 10) {
-                            ProgressView()
-                            Text(L("正在同步原媒体文件…")).font(.subheadline)
-                            Spacer()
-                            Button(L("取消")) { settings.cancelOriginalMediaUpload() }.buttonStyle(.bordered).controlSize(.small)
-                        }
+                        copyProgress
                     } else if settings.syncOriginalMedia {
                         Button(L("重试原媒体上传"), systemImage: "arrow.clockwise") { runAction { try await settings.retryOriginalMediaUpload() } }
                             .disabled(settings.isChanging || isProcessing)
                     }
                 } footer: { Text(L("任务与字幕自动同步，音视频文件可选。")) }
+                Section { glossaryToggle }
                 Section(L("同步状态")) {
                     LabeledContent(L("任务文档"), value: counts.tasks.formatted())
                     LabeledContent(L("原媒体文件"), value: counts.media.formatted())
                     if counts.uploads > 0 { LabeledContent(L("上传中"), value: counts.uploads.formatted()) }
                     if counts.downloads > 0 { LabeledContent(L("下载中"), value: counts.downloads.formatted()) }
-                    if counts.conflicts > 0 { LabeledContent(L("版本冲突"), value: counts.conflicts.formatted()).foregroundStyle(.orange) }
+                    syncDetails
                 }
                 Section {
                     Button(L("关闭 iCloud 同步"), role: .destructive) { showDisableConfirmation = true }
@@ -248,6 +312,7 @@ public struct TaskSyncSettingsView: View {
             } else {
                 Section {
                     Label(L("未启用 iCloud 同步"), systemImage: "icloud.slash").foregroundStyle(.secondary)
+                    automaticFolder
                     Button(L("选择同步文件夹…"), systemImage: "folder.badge.plus") { isSelectingFolder = true }
                         .disabled(settings.isChanging || isProcessing)
                 } footer: { Text(L("通过 iCloud Drive 目录跨设备同步您的任务项目与字幕成果。")) }
@@ -255,8 +320,10 @@ public struct TaskSyncSettingsView: View {
             if let error = settings.errorMessage {
                 Section(L("同步异常")) {
                     Text(error).font(.subheadline).textSelection(.enabled)
-                    Button(L("重试同步"), systemImage: "arrow.clockwise") { runAction { try await settings.retryPublicationAsync() } }
-                        .disabled(settings.isChanging || isProcessing)
+                    if settings.isEnabled || settings.needsReconnect {
+                        Button(L("重试同步"), systemImage: "arrow.clockwise") { runAction { try await settings.retryPublicationAsync() } }
+                            .disabled(settings.isChanging || isProcessing)
+                    }
                 }
             }
         }
@@ -279,6 +346,13 @@ public struct TaskSyncSettingsView: View {
                         Text(L("\(summary.mediaCount) 个 (\(ByteCountFormatter.string(fromByteCount: summary.mediaBytes, countStyle: .file)))")).bold()
                     }
                 }
+                if !settings.skippedTasks.isEmpty {
+                    Section(L("以下任务将留在原位置")) {
+                        ForEach(settings.skippedTasks, id: \.self) { Text($0).font(.caption) }
+                    }
+                }
+                if settings.isCopyingOriginalMedia { copyProgress }
+                if let localError { Text(localError).foregroundStyle(.red) }
                 Section(L("原媒体同步选项")) {
                     Toggle(L("同时复制并同步原音视频文件"), isOn: $syncOriginalsInMigration)
                     Text(L("同时将源音视频上传至云端供其他设备直接下载（需要较多存储与网络带宽）。")).font(.caption).foregroundStyle(.secondary)
@@ -310,7 +384,8 @@ public struct TaskSyncSettingsView: View {
         do {
             pendingSummary = try settings.migrationSummary()
             pendingFolderURL = folder
-            syncOriginalsInMigration = false
+            localError = nil
+            syncOriginalsInMigration = settings.syncOriginalMedia
             showMigrationSheet = true
         } catch {
             localError = L("迁移检查失败：\(error.localizedDescription)")
@@ -323,6 +398,7 @@ public struct TaskSyncSettingsView: View {
         Task {
             defer { isProcessing = false }
             do { try await work() }
+            catch is CancellationError { /* User cancelled the original media copy. */ }
             catch { localError = error.localizedDescription }
         }
     }

@@ -9,6 +9,77 @@ import VoxlineWorkflow
 
 @Suite("Task preparation commits", .serialized, .timeLimit(.minutes(1))) @MainActor
 struct TaskConfigurationSessionTests {
+    @Test func proofreadingAppearanceMergesIndependentFieldsWithoutChangingLocalFontSize() async throws {
+        let a = UUID().uuidString, b = UUID().uuidString
+        let one = try #require(UserDefaults(suiteName: a))
+        let two = try #require(UserDefaults(suiteName: b))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(a)
+        defer {
+            one.removePersistentDomain(forName: a)
+            two.removePersistentDomain(forName: b)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let left = AppearanceManager(defaults: one), right = AppearanceManager(defaults: two)
+        let first = PreferenceSync(defaults: one, domain: .proofreading(left))
+        let second = PreferenceSync(defaults: two, domain: .proofreading(right))
+        let id = UUID()
+        left.subtitleFont = .serif
+        right.sourceFontSize = 26
+        for store in [first, second] {
+            store.connect(folder: root, repository: id)
+            store.setEnabled(true)
+            await store.waitUntilIdle()
+            #expect(store.errorMessage == nil)
+        }
+        #expect(right.subtitleFont == .serif)
+        #expect(right.sourceFontSize == 26)
+        left.translationTone = .neutral
+        right.playerStyle = .gradient
+        first.localChange()
+        await first.waitUntilIdle()
+        second.localChange()
+        await second.waitUntilIdle()
+        first.connect(folder: root, repository: id)
+        await first.waitUntilIdle()
+        #expect(left.playerStyle == .gradient && right.translationTone == .neutral)
+    }
+
+    @Test func glossaryOptInMergesIndependentDeviceEditsAndRemovals() async throws {
+        let a = UUID().uuidString, b = UUID().uuidString
+        let one = try #require(UserDefaults(suiteName: a))
+        let two = try #require(UserDefaults(suiteName: b))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(a)
+        defer {
+            one.removePersistentDomain(forName: a)
+            two.removePersistentDomain(forName: b)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let first = CommonGlossaryStore(defaults: one)
+        let second = CommonGlossaryStore(defaults: two)
+        let id = UUID()
+        first.sync.connect(folder: root, repository: id)
+        second.sync.connect(folder: root, repository: id)
+        let x = TranslationGlossaryEntry(source: "Sky", target: "天")
+        let y = TranslationGlossaryEntry(source: "Cloud", target: "云")
+        try first.save([x], for: "zh")
+        #expect(!FileManager.default.fileExists(atPath: root.path))
+        first.sync.setEnabled(true)
+        await first.sync.waitUntilIdle()
+        try second.save([y], for: "zh")
+        second.sync.setEnabled(true)
+        await second.sync.waitUntilIdle()
+        #expect(second.sync.errorMessage == nil)
+        #expect(try Set(second.terms(for: "zh")) == [x, y])
+        try second.save([y], for: "zh")
+        await second.sync.waitUntilIdle()
+        first.sync.connect(folder: root, repository: id)
+        await first.sync.waitUntilIdle()
+        #expect(try first.terms(for: "zh") == [y])
+        first.sync.connect(folder: root, repository: UUID())
+        #expect(!first.sync.enabled)
+        #expect(try first.terms(for: "zh") == [y])
+    }
+
     @Test func commonGlossaryKeepsLanguageEditsIsolated() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))

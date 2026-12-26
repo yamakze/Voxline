@@ -140,6 +140,10 @@ public struct TaskConflictResolutionSheet: View {
                         }
                     }
                     .padding(.top, 4)
+                    if let other = versions.first(where: { $0.origin == .shared && $0.id != version.id })
+                        ?? versions.first(where: { $0.id != version.id }) {
+                        SubtitleChanges(reference: other, version: version)
+                    }
                 }
             }
         }
@@ -182,5 +186,46 @@ public struct TaskConflictResolutionSheet: View {
         } catch {
             errorMessage = L("另存副本失败：\(error.localizedDescription)")
         }
+    }
+}
+
+private struct SubtitleChanges: View {
+    let reference: SharedTaskDocuments.Version
+    let version: SharedTaskDocuments.Version
+
+    var body: some View {
+        let old = reference.task.items.flatMap(\.cues)
+        let new = version.task.items.flatMap(\.cues)
+        let before = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let after = Set(new.map(\.id))
+        let changed = new.filter { cue in
+            guard let original = before[cue.id] else { return false }
+            return original.sourceText != cue.sourceText || original.translation != cue.translation
+                || original.startMilliseconds != cue.startMilliseconds || original.endMilliseconds != cue.endMilliseconds
+        }
+        let added = after.subtracting(before.keys).count
+        let removed = Set(before.keys).subtracting(after).count
+        VStack(alignment: .leading, spacing: 4) {
+            Text(reference.origin == .shared ? L("与云端当前版本相比") : L("与另一版本相比"))
+                .fontWeight(.medium)
+            Text(L("新增 \(added) 句，删除 \(removed) 句，修改 \(changed.count) 句"))
+            ForEach(changed.prefix(3)) { cue in
+                if let original = before[cue.id] {
+                    Divider()
+                    if original.sourceText != cue.sourceText {
+                        Text(original.sourceText).strikethrough().foregroundStyle(.secondary)
+                        Text(cue.sourceText)
+                    }
+                    if original.translation != cue.translation {
+                        if case .succeeded(let text, _) = original.translation { Text(text).strikethrough().foregroundStyle(.secondary) }
+                        if case .succeeded(let text, _) = cue.translation { Text(text) }
+                    }
+                    if original.startMilliseconds != cue.startMilliseconds || original.endMilliseconds != cue.endMilliseconds {
+                        Text(L("时间轴已调整")).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .font(.caption).textSelection(.enabled)
     }
 }

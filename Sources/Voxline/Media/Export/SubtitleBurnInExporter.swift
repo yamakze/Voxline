@@ -104,7 +104,7 @@ public enum SubtitleBurnInExporter {
             throw BurnInError.missingMedia
         }
         let access = bookmark.url.startAccessingSecurityScopedResource()
-        let lease = ManagedMediaStore.shared.acquireLease(for: bookmark.url)
+        let lease = ManagedMediaStore.shared.acquireLease(for: bookmark)
         var retained = false
         defer {
             if access && !retained { bookmark.url.stopAccessingSecurityScopedResource() }

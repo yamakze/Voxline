@@ -55,10 +55,11 @@ public final class SharedTaskDocuments {
     }
     public private(set) var publicationErrors: [URL: PublicationFailure] = [:]
     public var pendingURLs: [URL] { Array(pending.keys) }
+    var repositoryIdentity: UUID? { recoveryDirectory.flatMap { UUID(uuidString: $0.lastPathComponent) } }
     public var savesCheckpointsLocally: Bool { recoveryDirectory != nil }
 
     /// Off-main-actor factory used during startup and folder activation to avoid blocking the UI thread.
-    public static func open(directory: URL, recoveryDirectory: URL? = nil) async throws -> SharedTaskDocuments {
+    public static func open(directory: URL, recoveryDirectory: URL? = nil, expectedRepository: UUID? = nil) async throws -> SharedTaskDocuments {
         guard directory.isFileURL else { throw SharedDocumentError.missingFolder }
         let loaded = try await Task.detached(priority: .utility) {
             let fm = FileManager.default
@@ -67,8 +68,8 @@ public final class SharedTaskDocuments {
                 let previous = scopedRecoveryDirectory(for: directory, base: recoveryDirectory)
                 if directory.lastPathComponent == "Tasks" {
                     let root = directory.deletingLastPathComponent()
-                    try fm.createDirectory(at: root, withIntermediateDirectories: true)
-                    let id = try repositoryID(in: root)
+                    if expectedRepository == nil { try fm.createDirectory(at: root, withIntermediateDirectories: true) }
+                    let id = try repositoryID(in: root, expected: expectedRepository)
                     let target = recoveryDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
                     if fm.fileExists(atPath: previous.path), !fm.fileExists(atPath: target.path) {
                         try fm.moveItem(at: previous, to: target)
@@ -90,7 +91,7 @@ public final class SharedTaskDocuments {
         let repositoryID: UUID
     }
 
-    nonisolated private static func repositoryID(in folder: URL) throws -> UUID {
+    nonisolated private static func repositoryID(in folder: URL, expected: UUID?) throws -> UUID {
         let file = folder.appendingPathComponent("repository.json")
         if case .placeholder = UbiquitousPath.presence(of: file) {
             try requestDownload(file)
@@ -105,8 +106,10 @@ public final class SharedTaskDocuments {
                 guard manifest.application == "Voxline", manifest.schemaVersion == 1 else {
                     throw SharedDocumentError.invalidRepository
                 }
+                guard expected == nil || manifest.repositoryID == expected else { throw SharedDocumentError.invalidRepository }
                 id = manifest.repositoryID
             } else {
+                guard expected == nil else { throw SharedDocumentError.missingFolder }
                 let manifest = Manifest(application: "Voxline", schemaVersion: 1, repositoryID: id)
                 try JSONEncoder().encode(manifest).write(to: url, options: .withoutOverwriting)
             }
@@ -554,7 +557,7 @@ public final class SharedTaskDocuments {
 }
 
 extension NSFileCoordinator {
-    func read<T>(at url: URL, _ operation: (URL) throws -> T) throws -> T {
+    public func read<T>(at url: URL, _ operation: (URL) throws -> T) throws -> T {
         var result: Result<T, Error>?
         var error: NSError?
         coordinate(readingItemAt: url, options: [], error: &error) { source in result = Result { try operation(source) } }
@@ -563,7 +566,7 @@ extension NSFileCoordinator {
         return try result.get()
     }
 
-    func write(at url: URL, options: WritingOptions = [], _ operation: (URL) throws -> Void) throws {
+    public func write(at url: URL, options: WritingOptions = [], _ operation: (URL) throws -> Void) throws {
         var result: Result<Void, Error>?
         var error: NSError?
         coordinate(writingItemAt: url, options: options, error: &error) { target in result = Result { try operation(target) } }
