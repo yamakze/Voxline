@@ -41,7 +41,13 @@ public final class TaskLibrary {
 
     public private(set) var sharedDocuments: SharedTaskDocuments?
     @ObservationIgnored private var workerRevision = UUID()
-    public var protectedTaskID: UUID?
+    public var protectedTaskID: UUID? {
+        didSet {
+            guard let oldValue, protectedTaskID == nil, let url = url(for: oldValue),
+                  sharedDocuments?.contains(url) == true else { return }
+            Task { await reloadSharedDocuments(at: [url]) }
+        }
+    }
     public var onMediaSourcesSaved: (@MainActor (ProcessingTask) -> Void)?
 
     public var backupsDirectory: URL { tasksDirectory.appendingPathComponent("Backups", isDirectory: true) }
@@ -549,11 +555,15 @@ public final class TaskLibrary {
         guard !candidates.isEmpty else { return }
         let loadedResults = await documents.loadTasks(candidates)
         guard sharedDocuments === documents else { return }
-        var updated = entries
+        let currentByURL = Dictionary(entries.compactMap { entry in
+            entry.url.map { ($0.standardizedFileURL, entry) }
+        }, uniquingKeysWith: { first, _ in first })
+        var removed = Set<URL>()
+        var replacements: [UUID: Entry] = [:]
         for loaded in loadedResults {
             let key = loaded.url.standardizedFileURL
             let previous = previousByURL[key]
-            let current = entries.first { $0.url?.standardizedFileURL == key }
+            let current = currentByURL[key]
             // A local edit or worker commit during I/O takes precedence over this earlier read.
             guard current == previous,
                   current?.taskID != protectedTaskID || protectedTaskID == nil else { continue }
@@ -563,7 +573,7 @@ public final class TaskLibrary {
                 entry = Entry(id: task.id.uuidString, taskID: task.id, url: loaded.url, task: task, failure: nil)
             case .failure(let error as CocoaError) where error.code == .fileReadNoSuchFile:
                 if let current { openTasks[current.taskID] = nil }
-                updated.removeAll { $0.url?.standardizedFileURL == key }
+                removed.insert(key)
                 continue
             case .failure(let error):
                 entry = Entry(id: current?.id ?? loaded.url.absoluteString, taskID: current?.taskID ?? UUID(),
@@ -571,10 +581,16 @@ public final class TaskLibrary {
             }
             guard entry != current else { continue }
             if let current { openTasks[current.taskID] = nil }
-            updated.removeAll { $0.url?.standardizedFileURL == key || $0.taskID == entry.taskID }
-            updated.append(entry)
+            removed.insert(key)
+            // A migrated task may still have a local open-document URL under the same UUID.
+            openTasks[entry.taskID] = nil
+            replacements[entry.taskID] = entry
         }
-        if updated != entries { entries = sortedEntries(updated) }
+        guard !removed.isEmpty else { return }
+        let retained = entries.filter {
+            replacements[$0.taskID] == nil && $0.url.map { removed.contains($0.standardizedFileURL) } != true
+        }
+        entries = sortedEntries(retained + replacements.values)
     }
 
     /// Explicit page refreshes read local documents in the background and reuse native shared reloads.

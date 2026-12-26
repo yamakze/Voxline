@@ -51,3 +51,4 @@
 "目标路径不在受管缓存目录内。" = "Target path is outside the app-managed cache directory.";
 "缓存项状态已变化，已跳过。" = "Skipped cache entry because its state changed.";
 "正在润色 %lld%%" = "Polishing %1$lld%%";
+"所选文件夹不是可用的 Voxline 同步库，请检查目录和版本。" = "Check the folder and version. This is not a supported Voxline sync library.";

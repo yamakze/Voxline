@@ -138,4 +138,85 @@ struct SharedPublicationRegressionTests {
         try await settings.disableAsync()
     }
 
+
+    @Test func rejoiningDivergedTasksKeepsBothAndFailedSwitchRetainsConnection() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
+        let folder = root.appendingPathComponent("cloud")
+        let storage = root.appendingPathComponent("sync.json")
+        let sync = TaskSyncCoordinator(library: library, storageURL: storage)
+        var task = ProcessingTask(title: "Cloud")
+        try library.save(task)
+        try await sync.enable(folder: folder, originals: false)
+        try await sync.disableAsync()
+        task.title = "Offline"
+        try library.save(task)
+        try await sync.enable(folder: folder, originals: false)
+        let url = try #require(library.url(for: task.id))
+        #expect(library.sharedDocuments?.contains(url) == true)
+        #expect(sync.fileStates[url.standardizedFileURL] == .conflict)
+        let versions = try await library.conflictVersionsAsync(taskID: task.id)
+        #expect(Set(versions.map(\.task.title)) == ["Cloud", "Offline"])
+        let local = try #require(versions.first { $0.origin == .localRecovery })
+        try await library.keepConflictVersionAsync(local.id, taskID: task.id)
+        #expect(library.task(for: task.id)?.title == "Offline")
+        let old = try Data(contentsOf: storage)
+        let invalid = root.appendingPathComponent("other")
+        try FileManager.default.createDirectory(at: invalid, withIntermediateDirectories: true)
+        try Data("{}".utf8).write(to: invalid.appendingPathComponent("repository.json"))
+        await #expect(throws: SharedDocumentError.invalidRepository) { try await sync.enable(folder: invalid, originals: false) }
+        #expect(sync.isEnabled && sync.folderURL == folder)
+        #expect(try Data(contentsOf: storage) == old)
+        try await sync.disableAsync()
+    }
+
+    @Test func recoveryFollowsRenamedFolderAndIsolatesDamagedRecord() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let folder = root.appendingPathComponent("cloud")
+        let recovery = root.appendingPathComponent("recovery")
+        let documents = try await SharedTaskDocuments.open(directory: folder.appendingPathComponent("Tasks"), recoveryDirectory: recovery)
+        let task = ProcessingTask(title: "Pending")
+        let url = documents.directory.appendingPathComponent("\(task.id).voxline")
+        try documents.saveCheckpoint(TaskDocumentCodec.encode(task), to: url)
+        let scope = try #require(fm.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil).first)
+        let invalid = scope.appendingPathComponent("bad.voxline.checkpoint")
+        try fm.createDirectory(at: invalid, withIntermediateDirectories: false)
+        let renamed = root.appendingPathComponent("renamed")
+        try fm.moveItem(at: folder, to: renamed)
+        let reopened = try await SharedTaskDocuments.open(directory: renamed.appendingPathComponent("Tasks"), recoveryDirectory: recovery)
+        #expect(reopened.recoveryFailures.count == 1)
+        let target = try #require(reopened.pendingURLs.first)
+        try await reopened.publishCheckpointAsync(at: target)
+        #expect(try TaskDocumentCodec.decode(Data(contentsOf: target)) == task)
+        #expect(fm.fileExists(atPath: invalid.path))
+    }
+
+    @Test func failedStartupRetriesBookmarkAndDoesNotBlockValidTasks() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appendingPathComponent("local")
+        let library = TaskLibrary(tasksDirectory: local)
+        let storage = root.appendingPathComponent("sync.json")
+        let folder = root.appendingPathComponent("shared")
+        let sync = TaskSyncCoordinator(library: library, storageURL: storage)
+        try library.save(ProcessingTask(title: "OK"))
+        try Data(#"{"formatVersion":9}"#.utf8).write(to: local.appendingPathComponent("old.voxline"))
+        await library.refresh()
+        #expect(sync.skippedTasks.count == 1)
+        try await sync.enable(folder: folder, originals: false)
+        let saved = try Data(contentsOf: storage)
+        try await sync.disableAsync()
+        try Data("bad".utf8).write(to: storage)
+        let restarted = TaskSyncCoordinator(library: library, storageURL: storage)
+        await restarted.restoreAsync()
+        #expect(restarted.needsReconnect)
+        try saved.write(to: storage)
+        try await restarted.retryPublicationAsync()
+        #expect(restarted.isEnabled && !restarted.needsReconnect)
+        #expect(library.entries.contains { $0.task?.title == "OK" })
+        try await restarted.disableAsync()
+    }
 }

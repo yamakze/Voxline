@@ -4,9 +4,10 @@ import CryptoKit
 import VoxlineCore
 
 public enum SharedDocumentError: Error, LocalizedError, Equatable {
-    case changed, conflict, downloadRequired, missingFolder, busy
+    case changed, conflict, downloadRequired, missingFolder, busy, invalidRepository
     public var errorDescription: String? {
         switch self {
+        case .invalidRepository: String(localized: "所选文件夹不是可用的 Voxline 同步库，请检查目录和版本。", bundle: voxlineLocalizationBundle)
         case .changed: String(localized: "任务已在另一设备修改，请保留当前草稿并重新读取或另存副本。", bundle: voxlineLocalizationBundle)
         case .conflict: String(localized: "任务存在冲突版本，请先选择保留版本。", bundle: voxlineLocalizationBundle)
         case .downloadRequired: String(localized: "文件尚未下载，请先下载后重试。", bundle: voxlineLocalizationBundle)
@@ -26,7 +27,7 @@ public final class SharedTaskDocuments {
     public let directory: URL
     public var discoveredURLs: [URL] = []
     private var snapshots: [URL: Data] = [:]
-    private struct LocalCheckpoint: Decodable, Sendable {
+    private struct LocalCheckpoint: Sendable {
         let url: URL
         let expectedCloudData: Data?
         let data: Data
@@ -59,20 +60,74 @@ public final class SharedTaskDocuments {
     /// Off-main-actor factory used during startup and folder activation to avoid blocking the UI thread.
     public static func open(directory: URL, recoveryDirectory: URL? = nil) async throws -> SharedTaskDocuments {
         guard directory.isFileURL else { throw SharedDocumentError.missingFolder }
-        let scopedRecovery = recoveryDirectory.map { scopedRecoveryDirectory(for: directory, base: $0) }
         let loaded = try await Task.detached(priority: .utility) {
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            guard let scopedRecovery else { return [URL: LocalCheckpoint]() }
-            return try Self.loadRecoveryRecords(directory: directory, recoveryDirectory: scopedRecovery)
+            let fm = FileManager.default
+            var local: URL?
+            if let recoveryDirectory {
+                let previous = scopedRecoveryDirectory(for: directory, base: recoveryDirectory)
+                if directory.lastPathComponent == "Tasks" {
+                    let root = directory.deletingLastPathComponent()
+                    try fm.createDirectory(at: root, withIntermediateDirectories: true)
+                    let id = try repositoryID(in: root)
+                    let target = recoveryDirectory.appendingPathComponent(id.uuidString, isDirectory: true)
+                    if fm.fileExists(atPath: previous.path), !fm.fileExists(atPath: target.path) {
+                        try fm.moveItem(at: previous, to: target)
+                    }
+                    local = target
+                } else {
+                    local = previous
+                }
+            }
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            return try loadRecoveryRecords(directory: directory, recoveryDirectory: local)
         }.value
-        return SharedTaskDocuments(directory: directory, scopedRecoveryDirectory: scopedRecovery, recovered: loaded)
+        return SharedTaskDocuments(directory: directory, recovery: loaded)
     }
 
-    private init(directory: URL, scopedRecoveryDirectory: URL?, recovered: [URL: LocalCheckpoint]) {
+    private struct Manifest: Codable {
+        let application: String
+        let schemaVersion: Int
+        let repositoryID: UUID
+    }
+
+    nonisolated private static func repositoryID(in folder: URL) throws -> UUID {
+        let file = folder.appendingPathComponent("repository.json")
+        if case .placeholder = UbiquitousPath.presence(of: file) {
+            try requestDownload(file)
+            throw SharedDocumentError.downloadRequired
+        }
+        var id = UUID()
+        try NSFileCoordinator().write(at: file) { url in
+            if FileManager.default.fileExists(atPath: url.path) {
+                let manifest: Manifest
+                do { manifest = try JSONDecoder().decode(Manifest.self, from: Data(contentsOf: url)) }
+                catch is DecodingError { throw SharedDocumentError.invalidRepository }
+                guard manifest.application == "Voxline", manifest.schemaVersion == 1 else {
+                    throw SharedDocumentError.invalidRepository
+                }
+                id = manifest.repositoryID
+            } else {
+                let manifest = Manifest(application: "Voxline", schemaVersion: 1, repositoryID: id)
+                try JSONEncoder().encode(manifest).write(to: url, options: .withoutOverwriting)
+            }
+        }
+        return id
+    }
+
+    private struct Recovery: Sendable {
+        let directory: URL?
+        var records: [URL: LocalCheckpoint] = [:]
+        var failures: [URL: String] = [:]
+    }
+
+    public let recoveryFailures: [URL: String]
+
+    private init(directory: URL, recovery: Recovery) {
         self.directory = directory
-        self.recoveryDirectory = scopedRecoveryDirectory
-        pending = recovered
-        snapshots = recovered.compactMapValues(\.expectedCloudData)
+        recoveryDirectory = recovery.directory
+        recoveryFailures = recovery.failures
+        pending = recovery.records
+        snapshots = pending.compactMapValues(\.expectedCloudData)
     }
 
     nonisolated private static func scopedRecoveryDirectory(for directory: URL, base: URL) -> URL {
@@ -86,33 +141,27 @@ public final class SharedTaskDocuments {
             && logical.pathExtension == "voxline"
     }
 
-    nonisolated private static func loadRecoveryRecords(directory: URL, recoveryDirectory local: URL) throws -> [URL: LocalCheckpoint] {
-        var loaded: [URL: LocalCheckpoint] = [:]
+    nonisolated private static func loadRecoveryRecords(directory: URL, recoveryDirectory local: URL?) throws -> Recovery {
+        var recovery = Recovery(directory: local)
+        guard let local else { return recovery }
         try FileManager.default.createDirectory(at: local, withIntermediateDirectories: true)
         let files = try FileManager.default.contentsOfDirectory(at: local, includingPropertiesForKeys: nil)
         for folder in files where folder.pathExtension == "checkpoint" {
             let url = directory.appendingPathComponent(folder.deletingPathExtension().lastPathComponent).standardizedFileURL
-            guard containsURL(url, in: directory) else { throw SharedDocumentError.changed }
-            let metadata = try JSONDecoder().decode(RecoveryMetadata.self,
-                from: Data(contentsOf: folder.appendingPathComponent("metadata.json")))
-            let data = try Data(contentsOf: folder.appendingPathComponent("latest.voxline"))
-            let baseline = metadata.hasBaseline ? try Data(contentsOf: folder.appendingPathComponent("baseline.voxline")) : nil
-            _ = try TaskDocumentCodec.decode(data)
-            loaded[url] = LocalCheckpoint(url: url, expectedCloudData: baseline, data: data)
-        }
-        // Adopt any unpublished record left by the previous on-device format once.
-        for file in files where file.pathExtension == "json" {
-            let checkpoint = try JSONDecoder().decode(LocalCheckpoint.self, from: Data(contentsOf: file))
-            guard containsURL(checkpoint.url, in: directory) else { throw SharedDocumentError.changed }
-            let key = checkpoint.url.standardizedFileURL
-            if loaded[key] == nil {
-                _ = try TaskDocumentCodec.decode(checkpoint.data)
-                try storeCheckpointFile(checkpoint, in: local, creating: true)
-                loaded[key] = checkpoint
+            do {
+                guard containsURL(url, in: directory) else { throw SharedDocumentError.changed }
+                let metadata = try JSONDecoder().decode(RecoveryMetadata.self,
+                    from: Data(contentsOf: folder.appendingPathComponent("metadata.json")))
+                let data = try Data(contentsOf: folder.appendingPathComponent("latest.voxline"))
+                let baseline = metadata.hasBaseline ? try Data(contentsOf: folder.appendingPathComponent("baseline.voxline")) : nil
+                _ = try TaskDocumentCodec.decode(data)
+                recovery.records[url] = LocalCheckpoint(url: url, expectedCloudData: baseline, data: data)
+            } catch {
+                // Never replace or delete unreadable local work. Other documents can still publish.
+                recovery.failures[url] = folder.path + " — " + error.localizedDescription
             }
-            try FileManager.default.removeItem(at: file)
         }
-        return loaded
+        return recovery
     }
 
     public func contains(_ url: URL) -> Bool {
@@ -189,9 +238,16 @@ public final class SharedTaskDocuments {
         return try entry.result.get()
     }
 
+    /// Record both sides of a migration collision without accepting the remote bytes as an editable baseline.
+    func stageConflict(_ data: Data, at url: URL) throws {
+        try saveCheckpoint(data, to: url)
+        recordPublicationError(SharedDocumentError.changed, for: url.standardizedFileURL)
+    }
+
     /// Durable local recovery precedes cloud publication. The first cloud version remains the baseline.
     func saveCheckpoint(_ data: Data, to url: URL) throws {
         let key = url.standardizedFileURL
+        if recoveryFailures[key] != nil { throw SharedDocumentError.changed }
         let expected: Data?
         if let previous = pending[key] { expected = previous.expectedCloudData }
         else { expected = snapshots[key] }
@@ -231,49 +287,37 @@ public final class SharedTaskDocuments {
     /// Publishes a pending checkpoint off the main actor; coalesces concurrent publishes per URL.
     public func publishCheckpointAsync(at url: URL) async throws {
         let key = url.standardizedFileURL
-        while true {
-            if let existing = inFlightPublishes[key] {
-                _ = try? await existing.value
-            }
-            guard let checkpoint = pending[key], let recoveryDirectory else { return }
-            let presenter = presenterBox
-            let task = Task.detached(priority: .utility) {
-                try Self.write(checkpoint.data, to: url, expected: checkpoint.expectedCloudData,
-                               presenter: presenter.value, replayingCheckpoint: true)
-            }
-            inFlightPublishes[key] = task
+        if let existing = inFlightPublishes[key] { return try await existing.value }
+        guard pending[key] != nil, let recoveryDirectory else { return }
+        let work = Task { @MainActor in
+            defer { inFlightPublishes[key] = nil }
             do {
-                try await task.value
-                inFlightPublishes[key] = nil
-                snapshots[key] = checkpoint.data
-                if pending[key]?.data == checkpoint.data {
+                while let checkpoint = pending[key] {
+                    let presenter = presenterBox
                     try await Task.detached(priority: .utility) {
-                        try FileManager.default.removeItem(at: recoveryDirectory.appendingPathComponent(url.lastPathComponent).appendingPathExtension("checkpoint"))
+                        try Self.write(checkpoint.data, to: key, expected: checkpoint.expectedCloudData,
+                                       presenter: presenter.value, replayingCheckpoint: true)
                     }.value
+                    snapshots[key] = checkpoint.data
+                    // No suspension between comparing the saved bytes and retiring their local checkpoint.
                     if pending[key]?.data == checkpoint.data {
+                        try FileManager.default.removeItem(at: recoveryDirectory.appendingPathComponent(key.lastPathComponent)
+                            .appendingPathExtension("checkpoint"))
                         pending[key] = nil
-                        publicationErrors[key] = nil
-                        onPublicationStateChanged?()
-                        return
+                    } else if let newer = pending[key] {
+                        try Self.updateBaselineFile(checkpoint.data, for: key, in: recoveryDirectory)
+                        pending[key] = LocalCheckpoint(url: key, expectedCloudData: checkpoint.data, data: newer.data)
                     }
+                    publicationErrors[key] = nil
+                    onPublicationStateChanged?()
                 }
-                // A newer local edit arrived while publishing; advance baseline and loop to publish it.
-                if pending[key] != nil {
-                    try await Task.detached(priority: .utility) {
-                        try Self.updateBaselineFile(checkpoint.data, for: url, in: recoveryDirectory)
-                    }.value
-                    if let current = pending[key] {
-                        pending[key] = LocalCheckpoint(url: key, expectedCloudData: checkpoint.data, data: current.data)
-                    }
-                }
-                publicationErrors[key] = nil
-                onPublicationStateChanged?()
             } catch {
-                inFlightPublishes[key] = nil
                 recordPublicationError(error, for: key)
                 throw error
             }
         }
+        inFlightPublishes[key] = work
+        try await work.value
     }
 
     private func recordPublicationError(_ error: any Error, for key: URL) {
@@ -477,7 +521,7 @@ public final class SharedTaskDocuments {
         return snapshot.chosen
     }
 
-    public static func requestDownload(_ url: URL) throws {
+    nonisolated public static func requestDownload(_ url: URL) throws {
         let logical = UbiquitousPath.logicalURL(for: url)
         let target: URL
         switch UbiquitousPath.presence(of: logical) {

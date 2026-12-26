@@ -8,7 +8,16 @@ public final class TaskSyncCoordinator {
     public private(set) var isEnabled = false
     public private(set) var folderURL: URL?
     public private(set) var syncOriginalMedia = false
-    public private(set) var errorMessage: String?
+    private var connectionError: String?
+    private var scanError: String?
+    public var errorMessage: String? {
+        connectionError ?? scanError ?? library.sharedDocuments?.publicationErrors.values.first?.message
+    }
+    public var recoveryWarnings: [String] { library.sharedDocuments?.recoveryFailures.values.sorted() ?? [] }
+    public var skippedTasks: [String] {
+        library.entries.compactMap { entry in entry.error.map { entry.title + " — " + $0 } }
+    }
+    public var needsReconnect = false
     public private(set) var isChanging = false
     public private(set) var isCopyingOriginalMedia = false
     private var systemFileStates: [URL: FileState] = [:]
@@ -109,8 +118,15 @@ public final class TaskSyncCoordinator {
 
     /// Off-main-actor startup restore that resolves bookmarks and activates sync without stalling launch UI.
     public func restoreAsync() async {
-        guard !didRestore else { return }
+        guard !didRestore, !isChanging, !isEnabled else { return }
+        isChanging = true
+        defer { isChanging = false }
         didRestore = true
+        do { try await reconnect() }
+        catch { connectionError = error.localizedDescription }
+    }
+
+    private func reconnect() async throws {
         let storage = storageURL
         do {
             guard let resolved = try await Task.detached(priority: .utility, operation: {
@@ -118,25 +134,28 @@ public final class TaskSyncCoordinator {
             }).value else { return }
             try await activateAsync(resolved.url, originals: resolved.originals)
             if resolved.stale { try await persistAsync(folder: resolved.url, originals: resolved.originals) }
-        } catch { errorMessage = String(localized: "同步恢复失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle) }
+            connectionError = nil
+            needsReconnect = false
+        } catch {
+            needsReconnect = true
+            connectionError = String(localized: "同步恢复失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle)
+            throw error
+        }
     }
 
-    private func localTasksForSync() throws -> [ProcessingTask] {
-        try library.entries.map { entry in
-            guard let task = entry.task, entry.error == nil else { throw SharedDocumentError.downloadRequired }
-            return task
-        }
+    private var readableTasks: [ProcessingTask] {
+        library.entries.compactMap { $0.failure == nil ? $0.task : nil }
     }
 
     public func migrationSummary() throws -> MigrationSummary {
         guard library.protectedTaskID == nil else { throw SharedDocumentError.busy }
         var media: [String: Int64] = [:]
-        for task in try localTasksForSync() {
+        for task in readableTasks {
             for item in task.items {
                 if let identity = item.media { media[identity.fingerprint + "." + (identity.fileName as NSString).pathExtension.lowercased()] = identity.byteCount }
             }
         }
-        return .init(taskCount: library.entries.count, mediaCount: media.count, mediaBytes: media.values.reduce(0, +))
+        return .init(taskCount: readableTasks.count, mediaCount: media.count, mediaBytes: media.values.reduce(0, +))
     }
 
     /// Explicit enable migrates complete documents. A collision keeps both existing files intact.
@@ -145,22 +164,31 @@ public final class TaskSyncCoordinator {
         isChanging = true
         defer { isChanging = false }
         do {
-            if isEnabled { try await disableAsync() }
-            try await activateAsync(folder, originals: originals, migrating: localTasksForSync())
-            errorMessage = nil
-        } catch { errorMessage = error.localizedDescription; throw error }
+            if isEnabled {
+                try await library.publishSharedCheckpointsAsync()
+                guard folder.standardizedFileURL != folderURL?.standardizedFileURL else {
+                    scheduleRefresh()
+                    return
+                }
+            }
+            try await activateAsync(folder, originals: originals, migrating: readableTasks)
+            needsReconnect = false
+            connectionError = nil
+        } catch { connectionError = error.localizedDescription; throw error }
     }
 
-    public func disableAsync() async throws {
-        guard library.protectedTaskID == nil else { throw SharedDocumentError.busy }
-        let wasChanging = isChanging
+    public func disableAsync(keepingUnavailableInCloud: Bool = false) async throws {
+        guard !isChanging, library.protectedTaskID == nil else { throw SharedDocumentError.busy }
         isChanging = true
-        defer { isChanging = wasChanging }
+        defer { isChanging = false }
         await cancelAndAwaitOriginalMediaUpload()
         try await library.publishSharedCheckpointsAsync()
         let sharedEntries = library.entries.filter { $0.url.map { library.sharedDocuments?.contains($0) == true } == true }
         for entry in sharedEntries {
-            guard let task = entry.task, entry.error == nil else { throw SharedDocumentError.downloadRequired }
+            guard let task = entry.task, entry.error == nil else {
+                if keepingUnavailableInCloud { continue }
+                throw SharedDocumentError.downloadRequired
+            }
             guard let url = entry.url, let documents = library.sharedDocuments else { throw SharedDocumentError.missingFolder }
             let current = try await documents.readTaskAsync(url, recordSnapshot: false)
             guard current == task else { throw SharedDocumentError.changed }
@@ -189,7 +217,7 @@ public final class TaskSyncCoordinator {
             case .missing:
                 return nil
             case .placeholder(let existing):
-                try? FileManager.default.startDownloadingUbiquitousItem(at: existing)
+                try FileManager.default.startDownloadingUbiquitousItem(at: existing)
                 throw MediaAccessError.cloudDownloadRequired(identity.fileName)
             case .downloaded:
                 let actual = try await inspector.inspect(target).identity(audioTrackID: identity.audioTrackID)
@@ -204,7 +232,9 @@ public final class TaskSyncCoordinator {
         if let scopedURL { scopedURL.stopAccessingSecurityScopedResource() }
         scopedURL = nil; folderURL = nil; isEnabled = false; systemFileStates = [:]; syncOriginalMedia = false
         rebuildFileStates()
-        errorMessage = nil
+        scanError = nil
+        needsReconnect = false
+        connectionError = nil
     }
 
     nonisolated private static func restoreLocalTaskAndBackups(task: ProcessingTask, tasksDirectory: URL, backupsDirectory: URL) throws {
@@ -238,12 +268,12 @@ public final class TaskSyncCoordinator {
         if !enabled { await cancelAndAwaitOriginalMediaUpload() }
         do {
             if enabled {
-                try await uploadOriginals(localTasksForSync(), folder: folderURL)
+                try await uploadOriginals(readableTasks, folder: folderURL)
             }
             try await persistAsync(folder: folderURL, originals: enabled)
             syncOriginalMedia = enabled
-            errorMessage = nil
-        } catch { errorMessage = error.localizedDescription; throw error }
+            connectionError = nil
+        } catch { connectionError = error.localizedDescription; throw error }
     }
 
     public func cancelOriginalMediaUpload() {
@@ -267,13 +297,33 @@ public final class TaskSyncCoordinator {
     }
 
     public func retryPublicationAsync() async throws {
-        do {
-            try await library.publishSharedCheckpointsAsync()
-            refresh()
-        } catch {
-            refresh()
-            errorMessage = error.localizedDescription
-            throw error
+        guard !isChanging else { throw SharedDocumentError.busy }
+        if !isEnabled {
+            guard needsReconnect else { throw SharedDocumentError.missingFolder }
+            isChanging = true
+            defer { isChanging = false }
+            try await reconnect()
+            return
+        }
+        defer { refresh() }
+        try await library.publishSharedCheckpointsAsync()
+        connectionError = nil
+    }
+
+    public func becameActive() async {
+        guard !isChanging else { return }
+        if !isEnabled, needsReconnect {
+            do { try await retryPublicationAsync() }
+            catch { connectionError = error.localizedDescription }
+        } else if isEnabled {
+            scheduleRefresh()
+            if let documents = library.sharedDocuments {
+                for url in documents.pendingURLs where documents.publicationErrors[url] != .conflict {
+                    guard library.sharedDocuments === documents else { return }
+                    do { try await documents.publishCheckpointAsync(at: url) }
+                    catch { continue } // Per-document errors remain visible in publicationErrors.
+                }
+            }
         }
     }
 
@@ -286,7 +336,7 @@ public final class TaskSyncCoordinator {
     /// Merge native notifications without repeatedly decoding the entire task library.
     func scheduleRefresh(changed: Set<URL>? = nil) {
         guard folderURL != nil else { return }
-        if let changed { changedURLs.formUnion(changed.map(\.standardizedFileURL)) }
+        if let changed { changedURLs.formUnion(changed.map(UbiquitousPath.logicalURL(for:))) }
         else { needsDirectoryScan = true }
         guard refreshWork == nil else { return }
         let generation = refreshGeneration
@@ -297,7 +347,7 @@ public final class TaskSyncCoordinator {
                 catch is CancellationError { return } // The selected folder was detached.
                 catch {
                     if self.refreshGeneration == generation {
-                        self.errorMessage = error.localizedDescription; self.refreshWork = nil
+                        self.scanError = error.localizedDescription; self.refreshWork = nil
                     }
                     return
                 }
@@ -402,9 +452,9 @@ public final class TaskSyncCoordinator {
                 documentRevisions.removeValue(forKey: oldestKey)
                 revisionAccessTimes.removeValue(forKey: oldestKey)
             }
-            errorMessage = nil
+            scanError = nil
         } catch {
-            if refreshGeneration == generation { errorMessage = error.localizedDescription }
+            if refreshGeneration == generation { scanError = error.localizedDescription }
         }
     }
 
@@ -415,71 +465,85 @@ public final class TaskSyncCoordinator {
         let documents = try await SharedTaskDocuments.open(
             directory: folder.appendingPathComponent("Tasks", isDirectory: true),
             recoveryDirectory: library.tasksDirectory.appendingPathComponent("SyncRecovery", isDirectory: true))
-        if let tasks {
-            for task in tasks {
-                let target = documents.directory.appendingPathComponent(task.id.uuidString).appendingPathExtension("voxline")
-                if await Task.detached(priority: .utility, operation: { FileManager.default.fileExists(atPath: target.path) }).value {
-                    var expected = task
-                    expected.interruptRunningItems()
-                    guard try await documents.readTaskAsync(target) == expected else { throw SharedDocumentError.changed }
-                } else {
-                    let data = try await Task.detached(priority: .utility) { try TaskDocumentCodec.encode(task) }.value
-                    try await documents.writeValidatedAsync(data, to: target)
-                }
-            }
-            if originals { try await uploadOriginals(tasks, folder: folder) }
-            try await persistAsync(folder: folder, originals: originals)
-        }
-        stopObserving()
-        if let scopedURL { scopedURL.stopAccessingSecurityScopedResource() }
-        scopedURL = nil
-        folderURL = folder
-        isEnabled = true
-        syncOriginalMedia = originals
-        let presenter = SharedFolderPresenter(directory: folder) { [weak self] urls in
-            Task { @MainActor in self?.scheduleRefresh(changed: urls) }
-        }
-        documents.filePresenter = presenter
-        documents.onPublicationStateChanged = { [weak self] in self?.rebuildFileStates() }
-        do {
-            try await library.connectSharedDocumentsAsync(documents)
-            try startObserving(folder: folder, presenter: presenter)
-        } catch {
-            stopObserving()
-            try await library.connectSharedDocumentsAsync(nil)
-            await clearSyncState()
-            throw error
-        }
-        scopedURL = access ? folder : nil
-        activated = true
-        await mediaStore.setCloudOriginalResolver(SyncedOriginalResolver(folder: folder, inspector: inspector))
-        rebuildFileStates()
-        refresh()
-    }
-
-    private func startObserving(folder: URL, presenter: SharedFolderPresenter) throws {
-        self.presenter = presenter
-        NSFileCoordinator.addFilePresenter(presenter)
         let query = NSMetadataQuery()
         query.searchScopes = [NSMetadataQueryAccessibleUbiquitousExternalDocumentsScope]
         let canonicalPrefix = folder.resolvingSymlinksInPath().standardizedFileURL.path + "/"
         let rawPrefix = folder.standardizedFileURL.path + "/"
-        if canonicalPrefix == rawPrefix {
-            query.predicate = NSPredicate(format: "%K BEGINSWITH %@", NSMetadataItemPathKey, canonicalPrefix)
-        } else {
-            query.predicate = NSPredicate(format: "(%K BEGINSWITH %@) OR (%K BEGINSWITH %@)",
-                NSMetadataItemPathKey, canonicalPrefix, NSMetadataItemPathKey, rawPrefix)
+        query.predicate = NSPredicate(format: "(%K BEGINSWITH %@) OR (%K BEGINSWITH %@)",
+            NSMetadataItemPathKey, canonicalPrefix, NSMetadataItemPathKey, rawPrefix)
+        guard query.start() else { throw SharedDocumentError.missingFolder }
+        defer { if !activated { query.stop() } }
+        if let tasks {
+            for task in tasks {
+                let target = documents.directory.appendingPathComponent(task.id.uuidString).appendingPathExtension("voxline")
+                let data = try await Task.detached(priority: .utility) { try TaskDocumentCodec.encode(task) }.value
+                if documents.pendingURLs.contains(target.standardizedFileURL) {
+                    guard try await documents.readTaskAsync(target) == task else { throw SharedDocumentError.changed }
+                    continue
+                }
+                switch UbiquitousPath.presence(of: target) {
+                case .missing:
+                    try await documents.writeValidatedAsync(data, to: target)
+                case .placeholder:
+                    try SharedTaskDocuments.requestDownload(target)
+                    throw SharedDocumentError.downloadRequired
+                case .downloaded:
+                    var expected = task
+                    expected.interruptRunningItems()
+                    if try await documents.readTaskAsync(target, recordSnapshot: false) != expected {
+                        try documents.stageConflict(data, at: target)
+                    }
+                }
+            }
+            if originals { try await uploadOriginals(tasks, folder: folder) }
+            guard library.protectedTaskID == nil, tasks == readableTasks else { throw SharedDocumentError.changed }
+            try await persistAsync(folder: folder, originals: originals)
         }
+        let previous = library.sharedDocuments
+        do {
+            try await library.connectSharedDocumentsAsync(documents)
+        } catch {
+            if let folderURL { try await persistAsync(folder: folderURL, originals: syncOriginalMedia) }
+            else if tasks != nil { try FileManager.default.removeItem(at: storageURL) }
+            throw error
+        }
+        stopObserving()
+        previous?.filePresenter = nil
+        previous?.onPublicationStateChanged = nil
+        if let scopedURL { scopedURL.stopAccessingSecurityScopedResource() }
+        scopedURL = access ? folder : nil
+        activated = true
+        systemFileStates = [:]
+        scanError = nil
+        folderURL = folder
+        isEnabled = true
+        syncOriginalMedia = originals
+        let generation = refreshGeneration
+        let presenter = SharedFolderPresenter(directory: folder) { [weak self] urls in
+            Task { @MainActor in
+                guard let self, self.refreshGeneration == generation else { return }
+                self.scheduleRefresh(changed: urls)
+            }
+        }
+        documents.filePresenter = presenter
+        documents.onPublicationStateChanged = { [weak self] in self?.rebuildFileStates() }
+        self.presenter = presenter
+        NSFileCoordinator.addFilePresenter(presenter)
         self.query = query
         for name in [NSNotification.Name.NSMetadataQueryDidFinishGathering, NSNotification.Name.NSMetadataQueryDidUpdate] {
             observations.append(NotificationCenter.default.addObserver(forName: name, object: query, queue: .main) { [weak self] notification in
                 let keys = [NSMetadataQueryUpdateAddedItemsKey, NSMetadataQueryUpdateChangedItemsKey, NSMetadataQueryUpdateRemovedItemsKey]
                 let items = keys.flatMap { notification.userInfo?[$0] as? [NSMetadataItem] ?? [] }
                 let urls = Set(items.compactMap { ($0.value(forAttribute: NSMetadataItemURLKey) as? URL).map(UbiquitousPath.logicalURL(for:)) })
-                Task { @MainActor in self?.scheduleRefresh(changed: urls.isEmpty ? nil : urls) }
+                Task { @MainActor in
+                    guard let self, self.refreshGeneration == generation else { return }
+                    self.scheduleRefresh(changed: urls.isEmpty ? nil : urls)
+                }
             })
         }
-        guard query.start() else { throw SharedDocumentError.missingFolder }
+        await mediaStore.setCloudOriginalResolver(SyncedOriginalResolver(folder: folder, inspector: inspector))
+        rebuildFileStates()
+        refresh()
     }
 
     private func stopObserving() {
@@ -521,9 +585,9 @@ public final class TaskSyncCoordinator {
         defer { isChanging = false }
         do {
             try await uploadOriginals(library.entries.compactMap(\.task), folder: folderURL, continueOnFailure: true)
-            errorMessage = nil
+            connectionError = nil
             refresh()
-        } catch { errorMessage = error.localizedDescription; throw error }
+        } catch { connectionError = error.localizedDescription; throw error }
     }
 
     private func scheduleOriginalUpload(_ task: ProcessingTask) {
@@ -550,7 +614,7 @@ public final class TaskSyncCoordinator {
                 } catch is CancellationError {
                     return
                 } catch {
-                    self.errorMessage = String(localized: "原媒体同步失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle)
+                    self.connectionError = String(localized: "原媒体同步失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle)
                 }
             }
         }
