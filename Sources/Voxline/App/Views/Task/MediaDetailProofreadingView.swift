@@ -18,7 +18,7 @@ public struct MediaDetailProofreadingView: View {
     @Bindable private var session: ProofreadingSession
     @State private var playbackController = MediaPlaybackController()
     @FocusState private var workspaceFocused: Bool
-    @State private var visibleIDs: [UUID] = []
+    @State private var visiblePlaybackCueID: UUID?
     @State private var offlineCueID: UUID?
     @State private var scrollTarget: UUID?
     @State private var followsPlayback = true
@@ -340,6 +340,7 @@ public struct MediaDetailProofreadingView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     ScrollViewReader { proxy in
+                        let playbackCueID = playbackController.activeSubtitle?.id
                         let activeIDs = Set(playbackController.activeSubtitles.map(\.id))
                         let canRetranslate = queue.taskID == nil && item.canRetranslate
                         ScrollView {
@@ -356,19 +357,31 @@ public struct MediaDetailProofreadingView: View {
                                         onSaveEdit: { saveEdit() },
                                         onDelete: { session.delete([$0], in: item, onCommit: onCommit) }
                                     )
-                                    .id(cue.id)
+                                    .background {
+                                        if cue.id == playbackCueID {
+                                            Color.clear
+                                                .onScrollVisibilityChange(threshold: 0.1) { visible in
+                                                    if visible {
+                                                        visiblePlaybackCueID = cue.id
+                                                    } else if visiblePlaybackCueID == cue.id {
+                                                        visiblePlaybackCueID = nil
+                                                    }
+                                                }
+                                                .onDisappear {
+                                                    if visiblePlaybackCueID == cue.id { visiblePlaybackCueID = nil }
+                                                }
+                                        }
+                                    }
                                 }
                             }
-                            .scrollTargetLayout()
                             .padding(.vertical, 18).padding(.horizontal, 10)
                         }
                         .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
-                        .onScrollTargetVisibilityChange(idType: UUID.self, threshold: 0.1) { visibleIDs = $0 }
                         .overlay {
                             if session.visibleCues.isEmpty { ContentUnavailableView.search }
                         }
                         .overlay(alignment: .bottom) {
-                            if let cue = playbackController.activeSubtitle, !visibleIDs.contains(cue.id),
+                            if let cue = playbackController.activeSubtitle, visiblePlaybackCueID != cue.id,
                                session.filter == .all, session.searchQuery.isEmpty, session.editingSnapshot == nil {
                                 Button {
                                     followsPlayback = true
