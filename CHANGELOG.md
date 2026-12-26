@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.8.1 - 2026-12-26
+
+### iCloud
+
+- Optionally sync glossaries and proofreading appearance across devices. Glossaries merge by target language without changing existing tasks.
+- Compare subtitle edits and timing changes before resolving a task conflict. When turning off sync, you can see which tasks could not be copied to this device.
+- Remove downloaded original media in Storage to free up space while keeping the originals in iCloud.
+
+### Mac
+
+- Scroll more smoothly through long transcripts, especially near the end.
+- Task lists, task details and proofreading now share the same title layout. Fixed narrow title backgrounds on macOS 26 and a wrapping subtitle mode label.
+- Click anywhere on a storage group header to expand or collapse it.
+
+---
+
+### iCloud
+
+- 可分别开启常用术语和校对外观同步。词表按目标语言合并，已有任务的术语保持不变。
+- 处理任务冲突前可对比字幕增删、修改和时间轴变化。关闭同步时，可查看哪些任务未能复制到本机。
+- 在存储管理中移除已下载的原媒体，释放本机空间，原文件仍保留在 iCloud。
+
+### Mac
+
+- 长字幕列表快速滚动更流畅，尤其是接近末尾时。
+- 统一全部任务、任务详情和校对页的标题布局，修复 macOS 26 上短标题背景过窄、校对页「模式」标签换行的问题。
+- 点击存储分组标题栏的任意位置即可展开或收起。
+
 ## 1.8.0 - 2026-12-25
 
 ### Before updating
