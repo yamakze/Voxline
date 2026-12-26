@@ -669,27 +669,49 @@ private struct StorageGroup<Content: View>: View {
     @State private var expanded = false
 
     var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            Button { expanded.toggle() } label: {
+                HStack {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                        .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 10)
+                    header
+                }
+                .padding(12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityRepresentation {
+                DisclosureGroup(isExpanded: $expanded) { EmptyView() } label: { header }
+            }
+            if expanded { content().padding([.horizontal, .bottom], 12) }
+        }
+        .settingsGroup()
+        #else
         DisclosureGroup(isExpanded: $expanded) {
             if expanded { content().padding(.top, 8) }
-        } label: {
-            HStack {
-                Text(title).font(.headline).foregroundStyle(Color.primary)
-                if size != nil {
-                    Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(Color.secondary)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Color.secondary.opacity(0.12), in: .capsule).fixedSize()
-                }
-                Spacer(minLength: 4)
-                if let size {
-                    Text(size).monospacedDigit().foregroundStyle(Color.secondary).fixedSize()
-                } else {
-                    Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-                }
-            }
-            .font(.subheadline)
-        }
+        } label: { header }
         .padding(12)
         .settingsGroup()
+        #endif
+    }
+
+    private var header: some View {
+        HStack {
+            Text(title).font(.headline).foregroundStyle(Color.primary)
+            if size != nil {
+                Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(Color.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.12), in: .capsule).fixedSize()
+            }
+            Spacer(minLength: 4)
+            if let size {
+                Text(size).monospacedDigit().foregroundStyle(Color.secondary).fixedSize()
+            } else {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .font(.subheadline)
     }
 }
 

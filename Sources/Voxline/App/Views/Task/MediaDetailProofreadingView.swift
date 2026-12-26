@@ -86,7 +86,7 @@ public struct MediaDetailProofreadingView: View {
         ToolbarItem(placement: .navigation) {
             Button(action: onBack) { Image(systemName: "chevron.left") }.keyboardShortcut("[").help(L("返回任务队列 (⌘[)"))
         }
-        ToolbarItem(placement: .principal) { Text(item.title).font(.headline).lineLimit(1) }
+        WorkspaceTitle(title: item.title)
         ToolbarItemGroup(placement: .primaryAction) {
             if queue.taskID == taskID, queue.mediaID == item.id {
                 Button(queue.isCancelling ? L("正在取消…") : L("取消处理")) {
@@ -285,7 +285,7 @@ public struct MediaDetailProofreadingView: View {
         return VStack(spacing: 0) {
             HStack(spacing: 12) {
                 SubtitleKindPicker(title: L("模式"), selection: $session.previewKind)
-                .pickerStyle(.segmented).frame(width: 170)
+                    .labelsHidden().pickerStyle(.segmented).frame(width: 170)
                 Button { session.readingMode.toggle(); workspaceFocused = true } label: {
                     Image(systemName: session.readingMode ? "text.alignleft" : "textformat.size.larger")
                 }

@@ -36,8 +36,7 @@ public struct MainWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
                 .background { MainWindowAmbientBackground().ignoresSafeArea() }
-                // Keep single-tab workspaces borderless over wallpapers, but restore unified toolbar chrome when the native tab bar or proofreading player is shown.
-                .toolbarBackground(selectedMediaID == nil && !isTabBarVisible ? .hidden : .visible, for: .windowToolbar)
+                .toolbarBackground(isTabBarVisible ? .visible : .hidden, for: .windowToolbar)
         }
         .navigationTitle(windowTitle)
         .background(WindowTabBarObserver(isTabBarVisible: $isTabBarVisible))
@@ -144,7 +143,7 @@ public struct MainWindowView: View {
                 ToolbarItem(placement: .navigation) {
                     Button { selectedTab = .allTasks } label: { Image(systemName: "chevron.left") }.keyboardShortcut("[").help(L("返回全部任务 (⌘[)"))
                 }
-                ToolbarItem(placement: .principal) { Text(task.title).font(.headline).lineLimit(1) }
+                WorkspaceTitle(title: task.title)
                 ToolbarItemGroup(placement: .primaryAction) {
                     if TaskProcessingQueue.shared.taskID == task.id {
                         Button(TaskProcessingQueue.shared.isCancelling ? L("正在取消…") : L("取消任务"), systemImage: "stop.fill") {
@@ -225,6 +224,21 @@ public struct MainWindowView: View {
             throw TaskValidationError.taskChanged
         }
         try proofreadingSession.saveEditing(in: item) { try library.updateItem($0, taskID: taskID, comparedTo: $1) }
+    }
+}
+
+struct WorkspaceTitle: ToolbarContent {
+    let title: String
+
+    var body: some ToolbarContent {
+        let item = ToolbarItem(placement: .principal) {
+            Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
+        }
+        if #available(macOS 26, *) {
+            item.sharedBackgroundVisibility(.hidden)
+        } else {
+            item
+        }
     }
 }
 
