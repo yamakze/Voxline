@@ -247,6 +247,18 @@ public final class SharedTaskDocuments {
         recordPublicationError(SharedDocumentError.changed, for: url.standardizedFileURL)
     }
 
+    func discardCheckpoint(at url: URL) throws {
+        let key = url.standardizedFileURL
+        guard pending[key] != nil, let recoveryDirectory else { return }
+        let folder = recoveryDirectory.appendingPathComponent(key.lastPathComponent).appendingPathExtension("checkpoint")
+        if FileManager.default.fileExists(atPath: folder.path) {
+            try FileManager.default.removeItem(at: folder)
+        }
+        pending[key] = nil
+        publicationErrors[key] = nil
+        onPublicationStateChanged?()
+    }
+
     /// Durable local recovery precedes cloud publication. The first cloud version remains the baseline.
     func saveCheckpoint(_ data: Data, to url: URL) throws {
         let key = url.standardizedFileURL

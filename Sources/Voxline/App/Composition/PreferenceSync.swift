@@ -98,8 +98,8 @@ final class PreferenceSync {
                     case .proofreading(let theme):
                         values["style"] = theme.proofreadingStyle
                     }
-                    for (group, fields) in values {
-                        let current = Dictionary(uniqueKeysWithValues: fields.map { ($0.key.lowercased(), $0) })
+                    for group in Set(values.keys).union(local.keys) {
+                        let current = Dictionary(uniqueKeysWithValues: values[group, default: [:]].map { ($0.key.lowercased(), $0) })
                         for id in Set(current.keys).union(local[group, default: [:]].keys) {
                             let previous = baseline[group]?[id]
                             let value = current[id]
@@ -110,8 +110,19 @@ final class PreferenceSync {
                     }
                     let merged = try await Self.exchange(local, in: folder, directoryName: domain.directory,
                                                          adoptingStyle: baseline.isEmpty && domain.directory == "Proofreading", device: device)
-                    guard !Task.isCancelled else { return }
-                    guard revision == stamp else { continue }
+                    if Task.isCancelled || revision != stamp {
+                        var published = baseline
+                        for (group, records) in merged {
+                            for (id, field) in records where field.device == device {
+                                published[group, default: [:]][id] = field
+                            }
+                        }
+                        if published != baseline {
+                            defaults.set(try JSONEncoder().encode(published), forKey: key)
+                        }
+                        if Task.isCancelled { return }
+                        continue
+                    }
                     switch domain {
                     case .glossaries:
                         for (language, records) in merged {

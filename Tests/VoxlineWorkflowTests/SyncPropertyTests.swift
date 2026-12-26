@@ -258,4 +258,100 @@ struct SyncPropertyTests {
         #expect(coordinator.isCopyingOriginalMedia == false)
         #expect(coordinator.errorMessage == nil)
     }
+
+    @Test @MainActor func newMediaEnqueuesDuringBatchEnableAndRetryUpload() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("voxline-batch-append-\(UUID())", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let fixture = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov")
+        let baseData = try Data(contentsOf: fixture)
+        func makeVariant(_ name: String, extraFreeAtoms: Int) throws -> URL {
+            var data = baseData
+            for _ in 0..<extraFreeAtoms { data.append(contentsOf: [0, 0, 0, 8, 102, 114, 101, 101]) }
+            let url = root.appendingPathComponent(name)
+            try data.write(to: url)
+            return url
+        }
+        let inspector = MediaInspector()
+        let store = LocalMediaStore(directory: root.appendingPathComponent("bookmarks", isDirectory: true))
+        func makeItem(_ title: String, file: URL) async throws -> (TaskMediaItem, MediaIdentity) {
+            let insp = try await inspector.inspect(file)
+            let identity = try insp.identity(audioTrackID: #require(insp.audioTracks.first?.id))
+            let item = TaskMediaItem(title: title, kind: .video, source: .associated(identity))
+            try await store.save(mediaID: item.id, identity: identity, url: file)
+            return (item, identity)
+        }
+        let fileA = try makeVariant("a.mov", extraFreeAtoms: 0)
+        let fileB = try makeVariant("b.mov", extraFreeAtoms: 1)
+        let fileC = try makeVariant("c.mov", extraFreeAtoms: 2)
+        let fileD = try makeVariant("d.mov", extraFreeAtoms: 3)
+        let (itemA, idA) = try await makeItem("A", file: fileA)
+        let (itemB, idB) = try await makeItem("B", file: fileB)
+        let (itemC, idC) = try await makeItem("C", file: fileC)
+        let (itemD, idD) = try await makeItem("D", file: fileD)
+
+        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local", isDirectory: true))
+        let coordinator = TaskSyncCoordinator(library: library, storageURL: root.appendingPathComponent("sync.json"),
+                                              mediaStore: store, inspector: inspector)
+        try library.save(ProcessingTask(title: "Task A", items: [itemA]))
+        try await coordinator.enable(folder: root.appendingPathComponent("cloud", isDirectory: true), originals: false)
+
+        let targetA = try coordinator.originalMediaURL(for: idA)
+        let targetB = try coordinator.originalMediaURL(for: idB)
+        let enableBarrier = WriteBarrier(targetA)
+        NSFileCoordinator.addFilePresenter(enableBarrier)
+        var enableReleased = false
+        defer {
+            if !enableReleased {
+                NSFileCoordinator.removeFilePresenter(enableBarrier)
+                enableBarrier.proceed.signal()
+            }
+        }
+        let enabling = Task { try await coordinator.setOriginalMediaSync(true) }
+        try await enableBarrier.waitForWriter()
+        #expect(!coordinator.isChanging && coordinator.isCopyingOriginalMedia)
+        try library.save(ProcessingTask(title: "Task B", items: [itemB]))
+        NSFileCoordinator.removeFilePresenter(enableBarrier)
+        enableReleased = true
+        enableBarrier.proceed.signal()
+        try await enabling.value
+        #expect(coordinator.syncOriginalMedia)
+        #expect(try Data(contentsOf: targetA) == Data(contentsOf: fileA))
+        #expect(try Data(contentsOf: targetB) == Data(contentsOf: fileB))
+
+        // Trigger a failed upload for C without renaming its inode (bookmarks follow renames on APFS).
+        let bytesC = try Data(contentsOf: fileC)
+        try Data("corrupted".utf8).write(to: fileC)
+        try library.save(ProcessingTask(title: "Task C", items: [itemC]))
+        let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+        while coordinator.originalFailures.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(!coordinator.originalFailures.isEmpty)
+        try bytesC.write(to: fileC)
+
+        let targetC = try coordinator.originalMediaURL(for: idC)
+        let targetD = try coordinator.originalMediaURL(for: idD)
+        let retryBarrier = WriteBarrier(targetC)
+        NSFileCoordinator.addFilePresenter(retryBarrier)
+        var retryReleased = false
+        defer {
+            if !retryReleased {
+                NSFileCoordinator.removeFilePresenter(retryBarrier)
+                retryBarrier.proceed.signal()
+            }
+        }
+        let retrying = Task { try await coordinator.retryOriginalMediaUpload() }
+        try await retryBarrier.waitForWriter()
+        #expect(!coordinator.isChanging && coordinator.isCopyingOriginalMedia)
+        try library.save(ProcessingTask(title: "Task D", items: [itemD]))
+        NSFileCoordinator.removeFilePresenter(retryBarrier)
+        retryReleased = true
+        retryBarrier.proceed.signal()
+        try await retrying.value
+        #expect(try Data(contentsOf: targetC) == Data(contentsOf: fileC))
+        #expect(try Data(contentsOf: targetD) == Data(contentsOf: fileD))
+        try await coordinator.disableAsync()
+    }
 }

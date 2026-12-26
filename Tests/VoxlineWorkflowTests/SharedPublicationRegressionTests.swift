@@ -219,4 +219,97 @@ struct SharedPublicationRegressionTests {
         #expect(library.entries.contains { $0.task?.title == "OK" })
         try await restarted.disableAsync()
     }
+
+    @Test func failedMigrationLeavesNoBlockingRecoveryCheckpoint() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
+        let folder = root.appendingPathComponent("cloud")
+        let sync = TaskSyncCoordinator(library: library, storageURL: root.appendingPathComponent("sync.json"))
+        var first = ProcessingTask(title: "Cloud")
+        let second = ProcessingTask(title: "Second")
+        try library.save(second)
+        try library.save(first)
+        try await sync.enable(folder: folder, originals: false)
+        try await sync.disableAsync()
+
+        first.title = "Offline v1"
+        try library.save(first)
+        let secondCloud = folder.appendingPathComponent("Tasks/\(second.id).voxline")
+        try FileManager.default.removeItem(at: secondCloud)
+        try Data().write(to: UbiquitousPath.placeholderURL(for: secondCloud))
+        await #expect(throws: SharedDocumentError.downloadRequired) {
+            try await sync.enable(folder: folder, originals: false)
+        }
+        #expect(!sync.isEnabled)
+
+        first.title = "Offline v2"
+        try library.save(first)
+        try FileManager.default.removeItem(at: UbiquitousPath.placeholderURL(for: secondCloud))
+        try TaskDocumentCodec.encode(second).write(to: secondCloud, options: .atomic)
+        try await sync.enable(folder: folder, originals: false)
+        #expect(sync.isEnabled)
+        let versions = try await library.conflictVersionsAsync(taskID: first.id)
+        #expect(Set(versions.map(\.task.title)) == ["Cloud", "Offline v2"])
+        let local = try #require(versions.first { $0.origin == .localRecovery })
+        try await library.keepConflictVersionAsync(local.id, taskID: first.id)
+        try await sync.disableAsync()
+    }
+
+    @Test func disableRejectsConcurrentEditWithoutLosingChanges() async throws {
+        final class ReadBarrier: NSObject, NSFilePresenter, Sendable {
+            let presentedItemURL: URL?
+            let presentedItemOperationQueue = OperationQueue()
+            let entered = DispatchSemaphore(value: 0)
+            let proceed = DispatchSemaphore(value: 0)
+            init(_ url: URL) { presentedItemURL = url }
+            func relinquishPresentedItem(toReader reader: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+                entered.signal()
+                if proceed.wait(timeout: .now() + 15) == .timedOut { Issue.record("Timed out waiting for coordinated read") }
+                reader(nil)
+            }
+            func waitForReader() async throws {
+                let arrived = await withCheckedContinuation { continuation in
+                    DispatchQueue.global().async { continuation.resume(returning: self.entered.wait(timeout: .now() + 5) == .success) }
+                }
+                try #require(arrived)
+            }
+        }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = TaskLibrary(tasksDirectory: root.appendingPathComponent("local"))
+        let folder = root.appendingPathComponent("cloud")
+        let sync = TaskSyncCoordinator(library: library, storageURL: root.appendingPathComponent("sync.json"))
+        let first = ProcessingTask(title: "First")
+        let second = ProcessingTask(title: "Second")
+        try library.save(second)
+        try library.save(first)
+        try await sync.enable(folder: folder, originals: false)
+        try await library.publishSharedCheckpointsAsync()
+        let orderedShared = library.entries.filter { $0.url.map { library.sharedDocuments?.contains($0) == true } == true }
+        try #require(orderedShared.count == 2)
+        let restoredFirst = try #require(orderedShared[0].task)
+        let blockedSecondURL = try #require(orderedShared[1].url)
+        let barrier = ReadBarrier(blockedSecondURL)
+        NSFileCoordinator.addFilePresenter(barrier)
+        var released = false
+        defer {
+            if !released {
+                NSFileCoordinator.removeFilePresenter(barrier)
+                barrier.proceed.signal()
+            }
+        }
+        let disabling = Task { try await sync.disableAsync() }
+        try await barrier.waitForReader()
+        try library.commitCheckpoint(taskID: restoredFirst.id) { $0.title = "Edited while disabling" }
+        NSFileCoordinator.removeFilePresenter(barrier)
+        released = true
+        barrier.proceed.signal()
+        await #expect(throws: SharedDocumentError.changed) { try await disabling.value }
+        #expect(sync.isEnabled)
+        #expect(library.task(for: restoredFirst.id)?.title == "Edited while disabling")
+        try await sync.disableAsync()
+        #expect(!sync.isEnabled)
+        #expect(library.task(for: restoredFirst.id)?.title == "Edited while disabling")
+    }
 }

@@ -80,6 +80,97 @@ struct TaskConfigurationSessionTests {
         #expect(try first.terms(for: "zh") == [y])
     }
 
+    @Test func rapidConsecutivePreferenceEditsDoNotRollBack() async throws {
+        final class OneShotWriteBarrier: NSObject, NSFilePresenter, Sendable {
+            let presentedItemURL: URL?
+            let presentedItemOperationQueue = OperationQueue()
+            let entered = DispatchSemaphore(value: 0)
+            let proceed = DispatchSemaphore(value: 0)
+            init(_ url: URL) { presentedItemURL = url }
+            func relinquishPresentedItem(toWriter writer: @escaping @Sendable ((@Sendable () -> Void)?) -> Void) {
+                entered.signal()
+                if proceed.wait(timeout: .now() + 15) == .timedOut { Issue.record("Timed out waiting for preference write") }
+                writer(nil)
+            }
+            func waitForWriter() async throws {
+                let arrived = await withCheckedContinuation { continuation in
+                    DispatchQueue.global().async { continuation.resume(returning: self.entered.wait(timeout: .now() + 5) == .success) }
+                }
+                try #require(arrived)
+            }
+        }
+        let suiteA = UUID().uuidString, suiteB = UUID().uuidString
+        let defaultsA = try #require(UserDefaults(suiteName: suiteA))
+        let defaultsB = try #require(UserDefaults(suiteName: suiteB))
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suiteA)
+        defer {
+            defaultsA.removePersistentDomain(forName: suiteA)
+            defaultsB.removePersistentDomain(forName: suiteB)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let repo = UUID()
+
+        // 1) Proofreading A -> B -> A while B is writing must keep A and still adopt unrelated remote edits.
+        let left = AppearanceManager(defaults: defaultsA), right = AppearanceManager(defaults: defaultsB)
+        let styleSyncA = PreferenceSync(defaults: defaultsA, domain: .proofreading(left))
+        let styleSyncB = PreferenceSync(defaults: defaultsB, domain: .proofreading(right))
+        for sync in [styleSyncA, styleSyncB] {
+            sync.connect(folder: root, repository: repo)
+            sync.setEnabled(true)
+            await sync.waitUntilIdle()
+        }
+        let deviceA = try #require(defaultsA.string(forKey: "voxline.sync.writer"))
+        let styleFileA = root.appendingPathComponent("Proofreading/\(deviceA).json")
+        right.playerStyle = .gradient
+        styleSyncB.localChange()
+        await styleSyncB.waitUntilIdle()
+
+        let styleBarrier = OneShotWriteBarrier(styleFileA)
+        NSFileCoordinator.addFilePresenter(styleBarrier)
+        var styleReleased = false
+        defer {
+            if !styleReleased {
+                NSFileCoordinator.removeFilePresenter(styleBarrier)
+                styleBarrier.proceed.signal()
+            }
+        }
+        left.subtitleFont = .serif
+        styleSyncA.localChange()
+        try await styleBarrier.waitForWriter()
+        left.subtitleFont = .standard
+        styleSyncA.localChange()
+        NSFileCoordinator.removeFilePresenter(styleBarrier)
+        styleReleased = true
+        styleBarrier.proceed.signal()
+        await styleSyncA.waitUntilIdle()
+        #expect(left.subtitleFont == .standard)
+        #expect(left.playerStyle == .gradient)
+
+        // 2) Adding a glossary term then immediately deleting it while the add is writing keeps it deleted.
+        let glossary = CommonGlossaryStore(defaults: defaultsA)
+        glossary.sync.connect(folder: root, repository: repo)
+        glossary.sync.setEnabled(true)
+        await glossary.sync.waitUntilIdle()
+        let glossaryFileA = root.appendingPathComponent("Glossaries/\(deviceA).json")
+        let glossaryBarrier = OneShotWriteBarrier(glossaryFileA)
+        NSFileCoordinator.addFilePresenter(glossaryBarrier)
+        var glossaryReleased = false
+        defer {
+            if !glossaryReleased {
+                NSFileCoordinator.removeFilePresenter(glossaryBarrier)
+                glossaryBarrier.proceed.signal()
+            }
+        }
+        try glossary.save([TranslationGlossaryEntry(source: "Sky", target: "天")], for: "zh")
+        try await glossaryBarrier.waitForWriter()
+        try glossary.save([], for: "zh")
+        NSFileCoordinator.removeFilePresenter(glossaryBarrier)
+        glossaryReleased = true
+        glossaryBarrier.proceed.signal()
+        await glossary.sync.waitUntilIdle()
+        #expect(try glossary.terms(for: "zh").isEmpty)
+    }
+
     @Test func commonGlossaryKeepsLanguageEditsIsolated() throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
