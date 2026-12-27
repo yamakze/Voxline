@@ -653,7 +653,7 @@
 "安装解析器？" = "Install this resolver?";
 "安装" = "Install";
 "将用 %@ 替换 %@。新脚本不会继承旧配置或凭据。" = "%1$@ will replace %2$@. The new script won’t use the previous settings or credentials.";
-"Apple 本机转写" = "Apple Speech (On Device)";
+"Apple" = "Apple";
 "请选择原文语言" = "Choose a Source Language";
 "语言包" = "Language Pack";
 "无法处理“%@”" = "Couldn’t Process “%1$@”";

@@ -10,16 +10,9 @@ struct AppleSpeechSettings: View {
     @State private var download = false
 
     var body: some View {
-        Picker(L("原文语言"), selection: $session.speechLanguage) {
-            Text(L("请选择原文语言")).tag("")
-            if !session.speechLanguage.isEmpty && !session.speechLanguages.contains(session.speechLanguage) {
-                Text(session.speechLanguage).tag(session.speechLanguage)
-            }
-            ForEach(session.speechLanguages.sorted { LanguagePicker.name($0).localizedStandardCompare(LanguagePicker.name($1)) == .orderedAscending }, id: \.self) {
-                Text(LanguagePicker.name($0)).tag($0)
-            }
-        }
-        .disabled(download)
+        LanguagePicker(title: L("原文语言"), selection: $session.speechLanguage,
+                       identifiers: session.speechLanguages, prompt: L("请选择原文语言"))
+            .disabled(download)
         LabeledContent(L("语言包")) {
             if session.speechLanguageUnavailable || status == .unsupported {
                 Text(AppleSpeechError.unavailable.localizedDescription)
@@ -28,10 +21,8 @@ struct AppleSpeechSettings: View {
             } else if session.speechAssetsReady {
                 Text(L("已就绪")).foregroundStyle(.green)
             } else if download || status == .downloading {
-                ProgressView()
-                Text(L("下载中…"))
+                ProgressView(L("下载中…"))
             } else if status == .supported || failure != nil {
-                Text(L("未下载"))
                 Button(L("下载")) { download = true }.buttonStyle(.borderless)
             } else {
                 Text(L("检查中…"))

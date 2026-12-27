@@ -4,13 +4,15 @@ import SwiftUI
 struct LanguagePicker: View {
     let title: String
     @Binding var selection: String
+    let prompt: String?
     private static let defaultIdentifiers = Locale.LanguageCode.isoLanguageCodes.map(\.identifier) + ["zh-Hans", "zh-Hant"]
     private static var cachedLocale = Locale.current.identifier
     private static var cachedOptions: [[String]: [(id: String, name: String)]] = [:]
     private let options: [(id: String, name: String)]
 
-    init(title: String, selection: Binding<String>, identifiers: [String] = Self.defaultIdentifiers) {
+    init(title: String, selection: Binding<String>, identifiers: [String] = Self.defaultIdentifiers, prompt: String? = nil) {
         self.title = title
+        self.prompt = prompt
         _selection = selection
         let locale = Locale.current.identifier
         if Self.cachedLocale != locale {
@@ -30,7 +32,8 @@ struct LanguagePicker: View {
 
     var body: some View {
         Picker(title, selection: $selection) {
-            if !options.contains(where: { $0.id == selection }) {
+            if let prompt { Text(prompt).tag("") }
+            if (prompt == nil || !selection.isEmpty) && !options.contains(where: { $0.id == selection }) {
                 Text(String(localized: "未识别的语言：\(selection)", bundle: appLocalizationBundle)).tag(selection)
             }
             ForEach(options, id: \.id) { option in

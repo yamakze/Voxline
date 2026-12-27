@@ -345,7 +345,7 @@ public struct TaskConfigurationView: View {
                     Picker(L("转写方式"), selection: $session.transcriptionProvider) {
                         Text(L("WhisperKit")).tag(TranscriptionSettings.Provider.whisperKit)
                         if !session.speechLanguages.isEmpty || session.transcriptionProvider == .appleSpeech {
-                            Text(L("Apple 本机转写")).tag(TranscriptionSettings.Provider.appleSpeech)
+                            Text(L("Apple")).tag(TranscriptionSettings.Provider.appleSpeech)
                                 .disabled(session.speechLanguages.isEmpty)
                         }
                         Text(L("OpenAI")).tag(TranscriptionSettings.Provider.openAICompatible)
