@@ -25,6 +25,15 @@
       },
       "versions": [
         {
+          "version": "1.8.1",
+          "buildVersion": "2551.15.53",
+          "date": "2026-12-27",
+          "localizedDescription": "### iCloud\n\n- Optionally sync glossaries and proofreading appearance across devices. Glossaries merge by target language without changing existing tasks.\n- Compare subtitle edits and timing changes before resolving a task conflict. When turning off sync, you can see which tasks could not be copied to this device.\n- Remove downloaded original media in Storage to free up space while keeping the originals in iCloud.\n\n### Mac\n\n- Scroll more smoothly through long transcripts, especially near the end.\n- Task lists, task details and proofreading now share the same title layout. Fixed narrow title backgrounds on macOS 26 and a wrapping subtitle mode label.\n- Click anywhere on a storage group header to expand or collapse it.\n\n---\n\n### iCloud\n\n- 可分别开启常用术语和校对外观同步。词表按目标语言合并，已有任务的术语保持不变。\n- 处理任务冲突前可对比字幕增删、修改和时间轴变化。关闭同步时，可查看哪些任务未能复制到本机。\n- 在存储管理中移除已下载的原媒体，释放本机空间，原文件仍保留在 iCloud。\n\n### Mac\n\n- 长字幕列表快速滚动更流畅，尤其是接近末尾时。\n- 统一全部任务、任务详情和校对页的标题布局，修复 macOS 26 上短标题背景过窄、校对页「模式」标签换行的问题。\n- 点击存储分组标题栏的任意位置即可展开或收起。",
+          "downloadURL": "https://github.com/yamakze/Voxline/releases/download/v1.8.1/Voxline-iOS-1.8.1.ipa",
+          "size": 8599565,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.7.0",
           "buildVersion": "2549.7.38",
           "date": "2026-12-24",
