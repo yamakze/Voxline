@@ -18,7 +18,7 @@ public struct TranslationServicesSettingsView: View {
 
     public var body: some View {
         ServiceListScaffold(
-            title: L("翻译服务"), macTitle: L("翻译服务"),
+            title: L("翻译服务"),
             emptyTitle: L("尚未配置翻译服务"), emptyDescription: L("配置 OpenAI 兼容接口或本地模型服务以启用字幕翻译。"),
             emptyIcon: "character.bubble", addButtonTitle: L("添加翻译服务"),
             referencedBannerText: L("当前任务引用的服务尚未在此设备配置"),

@@ -86,7 +86,6 @@ public struct MediaDetailProofreadingView: View {
         ToolbarItem(placement: .navigation) {
             Button(action: onBack) { Image(systemName: "chevron.left") }.keyboardShortcut("[").help(L("返回任务队列 (⌘[)"))
         }
-        WorkspaceTitle(title: item.title)
         ToolbarItemGroup(placement: .primaryAction) {
             if queue.taskID == taskID, queue.mediaID == item.id {
                 Button(queue.isCancelling ? L("正在取消…") : L("取消处理")) {

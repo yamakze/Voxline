@@ -103,13 +103,8 @@ struct MediaURLImportSheet: View {
             #endif
         }
         .sheet(isPresented: $showResolverSettings) {
-            NavigationStack {
+            settingsSheet(title: L("媒体解析器"), onDone: { showResolverSettings = false }) {
                 MediaResolversSettingsView()
-                    .toolbar {
-                        ToolbarItem(placement: .cancellationAction) {
-                            Button(L("完成")) { showResolverSettings = false }
-                        }
-                    }
             }
             #if os(macOS)
             .frame(minWidth: 600, minHeight: 460)

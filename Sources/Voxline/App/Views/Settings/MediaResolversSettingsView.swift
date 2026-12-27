@@ -52,8 +52,6 @@ public struct MediaResolversSettingsView: View {
                 }
             }
         }
-        #else
-        .toolbar { ToolbarItem(placement: .navigation) { Text(L("媒体解析器")).font(.headline) } }
         #endif
         .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.javaScript, .plainText], allowsMultipleSelection: false) { result in
             switch result {

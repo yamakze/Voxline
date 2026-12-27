@@ -36,6 +36,7 @@ public struct MainWindowView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .scrollContentBackground(.hidden)
                 .background { MainWindowAmbientBackground().ignoresSafeArea() }
+                .toolbar { WorkspaceTitle(title: windowTitle) }
                 .toolbarBackground(isTabBarVisible ? .visible : .hidden, for: .windowToolbar)
         }
         .navigationTitle(windowTitle)
@@ -143,7 +144,6 @@ public struct MainWindowView: View {
                 ToolbarItem(placement: .navigation) {
                     Button { selectedTab = .allTasks } label: { Image(systemName: "chevron.left") }.keyboardShortcut("[").help(L("返回全部任务 (⌘[)"))
                 }
-                WorkspaceTitle(title: task.title)
                 ToolbarItemGroup(placement: .primaryAction) {
                     if TaskProcessingQueue.shared.taskID == task.id {
                         Button(TaskProcessingQueue.shared.isCancelling ? L("正在取消…") : L("取消任务"), systemImage: "stop.fill") {
@@ -227,7 +227,7 @@ public struct MainWindowView: View {
     }
 }
 
-struct WorkspaceTitle: ToolbarContent {
+private struct WorkspaceTitle: ToolbarContent {
     let title: String
 
     var body: some ToolbarContent {

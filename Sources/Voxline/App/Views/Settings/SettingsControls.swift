@@ -97,7 +97,6 @@ extension CloudTranscriptionServiceConfig: ServiceDisplay {}
 
 struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
     let title: String
-    let macTitle: String
     let emptyTitle: String
     let emptyDescription: String
     let emptyIcon: String
@@ -176,8 +175,6 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
                 }
             }
         }
-        #else
-        .toolbar { ToolbarItem(placement: .navigation) { Text(macTitle).font(.headline) } }
         #endif
         .sheet(isPresented: $adding) { editor(nil) }
         .sheet(item: $editing) { editor($0) }

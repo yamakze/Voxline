@@ -102,7 +102,6 @@ public struct TaskLibraryView: View {
         }
         .modifier(TaskListNavigation(rows: isEditing ? [] : library.entries, selection: $keyboardSelection, open: open))
         .toolbar {
-            WorkspaceTitle(title: L("全部任务"))
             ToolbarItem(placement: .primaryAction) {
                 if !library.entries.isEmpty {
                     Button { withAnimation(.easeInOut(duration: 0.2)) { isEditing.toggle() } } label: {
