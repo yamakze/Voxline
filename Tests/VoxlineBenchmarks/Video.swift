@@ -51,43 +51,56 @@ extension Benchmark {
         let inspection = try await MediaInspector.shared.inspect(url)
         let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.first).id)
         let store = LocalMediaStore(directory: directory.appending(path: "access"))
-        let cue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: min(1500, identity.durationMilliseconds),
-                                  sourceText: "Voxline · 字幕")
-        let item = TaskMediaItem(title: "Benchmark", kind: .video, source: .associated(identity), cues: [cue])
+        let stepMs: Int64 = identity.durationMilliseconds <= 10_000 ? 500 : 2_000
+        let cueCount = max(1, min(1_000, Int(identity.durationMilliseconds / stepMs)))
+        let cues = try (0..<cueCount).map { i -> SubtitleCue in
+            let s = Int64(i) * stepMs
+            let e = min(identity.durationMilliseconds, s + max(100, stepMs - 50))
+            return try SubtitleCue(id: UUID(), startMilliseconds: s, endMilliseconds: e,
+                                   sourceText: "Voxline · 字幕 \(i + 1)")
+        }
+        let item = TaskMediaItem(title: "Benchmark", kind: .video, source: .associated(identity), cues: cues)
         try await store.save(mediaID: item.id, identity: identity, url: url)
         return (item, store)
     }
 
     func video() async throws {
         let (item, store) = try await videoFixture()
+        let codec = try #require(BurnInCodec(rawValue: env["CODEC"] ?? "h264"))
         let source = try #require(item.media)
         let time = min(500, source.durationMilliseconds / 2)
         let subtitles = directory.appending(path: "subtitles.mp4")
-        try await measure("remux") {
+        try await measureIO("remux") {
             try await SubtitleEmbeddingExporter.export(item: item, kind: .source, to: subtitles, mediaStore: store)
         }
-        var modes = ["baseline", "core2x", "burnIn"]
+        var modes = ["baseline", "core2x", "core2xEmbed", "burnIn"]
         if env["APPLE"] == "1" { modes += ["video4x", "image4x"] }
         if env["INTERPOLATE"] == "1" {
             modes.append("fps60")
             if env["APPLE"] == "1" { modes.append("video4x60") }
         }
-        let reference: CGImage?
-        if let path = env["REFERENCE"] {
+        let referenceGenerator: AVAssetImageGenerator? = env["REFERENCE"].map { path in
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(filePath: path)))
             generator.appliesPreferredTrackTransform = true
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
-            reference = try await generator.image(at: CMTime(value: time, timescale: 1000)).image
-        } else if env["MEDIA"] == nil {
-            let pattern = targetFrame(seconds: Double(time) / 1000)
-            reference = CIContext().createCGImage(pattern, from: pattern.extent)
-        } else {
-            reference = nil
+            return generator
         }
+        let referenceContext = CIContext()
+        func referenceImage(at cmTime: CMTime) async throws -> CGImage? {
+            if let referenceGenerator {
+                return try await referenceGenerator.image(at: cmTime).image
+            } else if env["MEDIA"] == nil {
+                let pattern = targetFrame(seconds: cmTime.seconds)
+                return referenceContext.createCGImage(pattern, from: pattern.extent)
+            }
+            return nil
+        }
+        let previewReference = try await referenceImage(at: CMTime(value: time, timescale: 1000))
         for mode in modes {
             var options = BurnInOptions()
             options.kind = .source
+            options.codec = codec
             if mode != "burnIn" {
                 var enhancement = BurnInOptions.EnhancedVideo()
                 var settings = VideoEnhancement()
@@ -96,13 +109,14 @@ extension Benchmark {
                     settings.noiseReduction = 0
                     settings.sharpness = 0
                     settings.contrast = 1
-                } else if mode != "core2x" {
+                } else if mode != "core2x" && mode != "core2xEmbed" {
                     settings.engine = .apple
                     settings.scale = 4
                     settings.appleImageMode = mode == "image4x"
                 }
                 settings.interpolate = mode.hasSuffix("60")
                 enhancement.settings = settings
+                enhancement.subtitles = mode == "core2xEmbed" ? .embedded : .none
                 options.enhancement = enhancement
             }
             let plan = try await measure(mode + ".plan") {
@@ -113,16 +127,24 @@ extension Benchmark {
             values[mode + ".height"] = plan.renderSize.height
             let image = try await measure(mode + ".preview.first") { try await plan.preview(atMilliseconds: time) }
             _ = try await measure(mode + ".preview.next") { try await plan.preview(atMilliseconds: time / 2) }
-            if let reference, mode != "burnIn" {
-                try compareLuma(image, reference: reference, label: mode)
+            let scoresQuality = mode != "burnIn" && mode != "core2xEmbed"
+            if let previewReference, scoresQuality {
+                let metrics = try compareLuma(image, reference: previewReference)
+                values[mode + ".SSIM"] = metrics.ssim
+                values[mode + ".RMSE"] = metrics.rmse
+                if let psnr = metrics.psnr { values[mode + ".PSNR.dB"] = psnr }
+                else { notes[mode + ".PSNR.dB"] = "∞" }
             }
             let trial = directory.appending(path: mode + ".mp4")
-            try await measure(mode + ".trial") {
-                try await SubtitleBurnInExporter.export(plan, to: trial, codec: .h264, quality: .original, sampleStart: 0) { _ in }
+            try await measureIO(mode + ".trial") {
+                try await SubtitleBurnInExporter.export(plan, to: trial, codec: codec, quality: .original, sampleStart: 0) { _ in }
             }
             let seconds = min(5, plan.duration.seconds)
             let asset = AVURLAsset(url: trial)
             let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            if mode == "core2xEmbed" {
+                try #require(try await asset.loadTracks(withMediaType: .subtitle).count == 1)
+            }
             let cursor = try #require(track.makeSampleCursorAtFirstSampleInDecodeOrder())
             var frames = 1
             while cursor.stepInDecodeOrder(byCount: 1) == 1 { frames += 1 }
@@ -130,10 +152,34 @@ extension Benchmark {
             values[mode + ".fps"] = 1000 * Double(frames) / ms
             values[mode + ".trial.MiB"] = Double(try #require(trial.resourceValues(forKeys: [.fileSizeKey]).fileSize)) / 1048576
             values[mode + ".estimate.ms"] = ms * plan.duration.seconds / seconds
+            if scoresQuality && (referenceGenerator != nil || env["MEDIA"] == nil) {
+                let candidateTimes = [0.5, 2.0, 3.5].filter { $0 < seconds - 0.25 }
+                let sampleTimes = candidateTimes.isEmpty ? [Double(time) / 1000] : candidateTimes
+                let exportedGenerator = AVAssetImageGenerator(asset: asset)
+                exportedGenerator.appliesPreferredTrackTransform = true
+                exportedGenerator.requestedTimeToleranceBefore = .zero
+                exportedGenerator.requestedTimeToleranceAfter = .zero
+                var ssimSum = 0.0, rmseSum = 0.0, psnrValues = [Double]()
+                for t in sampleTimes {
+                    let result = try await exportedGenerator.image(at: CMTime(seconds: t, preferredTimescale: 600))
+                    guard let ref = try await referenceImage(at: result.actualTime) else { continue }
+                    let m = try compareLuma(result.image, reference: ref)
+                    ssimSum += m.ssim
+                    rmseSum += m.rmse
+                    if let psnr = m.psnr { psnrValues.append(psnr) }
+                }
+                values[mode + ".export.SSIM"] = ssimSum / Double(sampleTimes.count)
+                values[mode + ".export.RMSE"] = rmseSum / Double(sampleTimes.count)
+                if psnrValues.count == sampleTimes.count {
+                    values[mode + ".export.PSNR.dB"] = psnrValues.reduce(0, +) / Double(psnrValues.count)
+                } else {
+                    notes[mode + ".export.PSNR.dB"] = "∞"
+                }
+            }
             if env["FULL"] == "1" {
                 let full = directory.appending(path: mode + "-full.mp4")
-                try await measure(mode + ".full") {
-                    try await SubtitleBurnInExporter.export(plan, to: full, codec: .h264, quality: .original) { _ in }
+                try await measureIO(mode + ".full") {
+                    try await SubtitleBurnInExporter.export(plan, to: full, codec: codec, quality: .original) { _ in }
                 }
                 values[mode + ".estimateError.pct"] = 100 * (values[mode + ".estimate.ms"]! / values[mode + ".full.ms"]! - 1)
                 try FileManager.default.removeItem(at: full)
@@ -143,7 +189,7 @@ extension Benchmark {
     }
 
     // Compare aligned SDR frames at the reference resolution. Use non-overlapping 8x8 luma windows.
-    private func compareLuma(_ image: CGImage, reference: CGImage, label: String) throws {
+    private func compareLuma(_ image: CGImage, reference: CGImage) throws -> (ssim: Double, rmse: Double, psnr: Double?) {
         let w = reference.width, h = reference.height
         try #require(w >= 8 && h >= 8 && abs(Double(image.width) / Double(image.height) - Double(w) / Double(h)) < 0.01)
         func gray(_ source: CGImage) throws -> [UInt8] {
@@ -174,9 +220,9 @@ extension Benchmark {
             }
         }
         let blocks = Double((w / 8) * (h / 8))
-        values[label + ".SSIM"] = similarity / blocks
-        values[label + ".RMSE"] = sqrt(error / (blocks * 64))
-        if error > 0 { values[label + ".PSNR.dB"] = 10 * log10(255 * 255 * blocks * 64 / error) }
-        else { notes[label + ".PSNR.dB"] = "∞" }
+        let ssim = similarity / blocks
+        let rmse = sqrt(error / (blocks * 64))
+        let psnr = error > 0 ? 10 * log10(255 * 255 * blocks * 64 / error) : nil
+        return (ssim, rmse, psnr)
     }
 }

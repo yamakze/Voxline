@@ -45,21 +45,42 @@ extension Benchmark {
             try await measure(key + ".enable") { try await controller.setPlaybackEnhancement(engine) }
             try #require(await player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero))
             var samples = 0
-            let began = ContinuousClock.now
+            var began: ContinuousClock.Instant?
+            var firstItemSeconds = 0.0
+            var previousFrame: ContinuousClock.Instant?
+            var frameIntervals = [Double]()
             let end = min(2, controller.durationSeconds * 0.9)
             player.play()
             try await waitUntil {
                 let now = player.currentTime()
-                if output.hasNewPixelBuffer(forItemTime: now),
-                   output.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: nil) != nil { samples += 1 }
+                if now.seconds > 0, output.hasNewPixelBuffer(forItemTime: now),
+                   output.copyPixelBuffer(forItemTime: now, itemTimeForDisplay: nil) != nil {
+                    let tick = ContinuousClock.now
+                    if let previousFrame {
+                        frameIntervals.append(previousFrame.duration(to: tick).milliseconds)
+                    } else {
+                        began = tick
+                        firstItemSeconds = now.seconds
+                    }
+                    previousFrame = tick
+                    samples += 1
+                }
                 return now.seconds >= end
             }
             player.pause()
-            try #require(samples > 0)
-            values[key + ".observedFPS"] = 1000 * Double(samples) / began.duration(to: .now).milliseconds
-            values[key + ".unsampled.pct"] = max(0, 100 * (1 - Double(samples) / (fps * player.currentTime().seconds)))
+            let startInstant = try #require(began)
+            let lastInstant = try #require(previousFrame)
+            try #require(samples > 1 && !frameIntervals.isEmpty)
+            let elapsedMs = max(1, startInstant.duration(to: lastInstant).milliseconds)
+            let playedSeconds = max(0.01, player.currentTime().seconds - firstItemSeconds)
+            values[key + ".observedFPS"] = 1000 * Double(samples - 1) / elapsedMs
+            values[key + ".unsampled.pct"] = max(0, 100 * (1 - Double(samples - 1) / (fps * playedSeconds)))
+            distribution(key + ".frame", milliseconds: frameIntervals)
         }
         controller.releaseMedia()
+        let glossary = TranslationBrief(glossary: (0..<30).map { i in
+            TranslationGlossaryEntry(source: "term\(i)", target: "术语\(i)")
+        })
         for count in [1000, 5000, 10000, 30000] {
             let cues = try (0..<count).map { index -> SubtitleCue in
                 let start = Int64(index * 1000)
@@ -72,10 +93,26 @@ extension Benchmark {
             await measure("cues.\(count).index") { session.updateSubtitles(cues) }
             try #require(session.visibleCues.count == count)
             session.searchQuery = "Line 999"
+            await measure("cues.\(count).search") { session.filter = .all }
+            try #require(session.visibleCues.first?.id == cues[999].id)
             await measure("cues.\(count).searchWithDebounce") { await session.refreshSearchResults() }
             try #require(session.visibleCues.first?.id == cues[999].id)
             session.searchQuery = ""
-            await session.refreshSearchResults()
+            session.filter = .all
+            if count == 10000 {
+                let glossarySession = ProofreadingSession(previewKind: .bilingual)
+                await measure("cues.10000.glossaryIndex") { glossarySession.updateSubtitles(cues, brief: glossary) }
+                let mediaItem = TaskMediaItem(title: "edit", kind: .video, source: .unassociated, cues: cues)
+                var edited = mediaItem
+                try edited.editSubtitle(comparedTo: cues[5000], sourceText: cues[5000].sourceText, translationText: "增量修改译文")
+                try await measure("cues.10000.incrementalEdit") {
+                    try session.saveChanges(edited, comparedTo: mediaItem) { _, _ in }
+                }
+                try await measure("cues.10000.undo") {
+                    try session.undo(in: edited) { _, _ in }
+                }
+                try #require(session.visibleCues[5000].translation == cues[5000].translation)
+            }
             if env["UI"] == "1" { try await scroll(session, count: count) }
         }
     }

@@ -1,9 +1,11 @@
 import AVFoundation
 import Accelerate
 import Foundation
-import Testing
+import Speech
 import Synchronization
+import Testing
 import VoxlineCore
+import VoxlineMedia
 import VoxlineWhisperKit
 
 private struct Sample: Decodable {
@@ -49,11 +51,25 @@ private func levelSpeech(_ pcm: inout [Float]) {
     }
 }
 
+private func diagnoseModelDirectory(_ directory: URL, model: String) -> String {
+    if access(directory.path, R_OK) != 0 {
+        let code = errno
+        if code == EACCES || code == EPERM {
+            return "无权读取模型目录 \(directory.path) (\(String(cString: strerror(code))))"
+        }
+        if code == ENOENT {
+            return "模型目录不存在：\(directory.path)"
+        }
+        return "模型目录不可访问：\(directory.path) (\(String(cString: strerror(code))))"
+    }
+    let installed = (try? FileManager.default.contentsOfDirectory(atPath: directory.path))?.sorted() ?? []
+    let available = installed.isEmpty ? "目录为空" : "已发现：\(installed.joined(separator: ", "))"
+    return "未安装指定 Whisper 模型 \(model)（\(available)）"
+}
+
 extension Benchmark {
     func speech() async throws {
-        let model = env["MODEL"] ?? TranscriptionSettings.whisperKitBaseline.modelID
-        let store = WhisperModelStore(directory: URL(filePath: try #require(env["VOXLINE_MODEL_DIRECTORY"])))
-        notes["model"] = model
+        let engine = env["ENGINE"] ?? "whisper"
         let root = self.root.appending(path: "Quality/FLEURS")
         let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: root.appendingPathComponent("samples.json")))
         try #require(samples.map(\.language) == ["en", "en", "zh"])
@@ -65,19 +81,61 @@ extension Benchmark {
             try file.read(into: buffer)
             clips.append(Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))))
         }
-        let inventory = try await store.inventory(modelID: model)
-        notes["revision"] = inventory.revision
-        switch inventory.state {
-        case .missing:
-            notes["skipped"] = "未找到可读取的本地 Whisper 模型，请检查 MODEL 和 VOXLINE_MODEL_DIRECTORY"
-            return
-        case .incomplete(let reason): throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: reason])
-        case .installed, .loaded: break
+
+        let scenarios: [(String, [Int])] = [("clean", [0]), ("technical", [2]), ("background", [1]), ("quiet-turn", [0, 1])]
+        var whisperStore: WhisperModelStore?
+        var whisperModel = ""
+        var appleLocales: [String: String] = [:]
+
+        if engine == "apple" {
+            notes["model"] = TranscriptionSettings.appleSpeechModelID
+            notes["revision"] = "system"
+            let supported = await AppleSpeechProvider.supportedLanguages
+            let en = supported.first { $0 == "en-US" } ?? supported.first { $0.hasPrefix("en-") }
+            let zh = supported.first { $0 == "zh-CN" || $0 == "zh-Hans-CN" } ?? supported.first { $0.hasPrefix("zh-") }
+            guard let en, let zh else {
+                notes["skipped"] = "系统不支持所需的 Apple 转写语言（supported: \(supported.count)）"
+                return
+            }
+            var missing = [String]()
+            for locale in [en, zh] {
+                let module = try await AppleSpeechProvider.transcriber(for: locale)
+                let status = await AssetInventory.status(forModules: [module])
+                if status != .installed { missing.append("\(locale): \(status)") }
+            }
+            if !missing.isEmpty {
+                notes["skipped"] = "Apple 转写语言资源未安装：\(missing.joined(separator: ", "))"
+                return
+            }
+            appleLocales = ["en": en, "zh": zh]
+        } else {
+            whisperModel = env["MODEL"] ?? TranscriptionSettings.whisperKitBaseline.modelID
+            let modelDir = URL(filePath: try #require(env["VOXLINE_MODEL_DIRECTORY"]))
+            notes["model"] = whisperModel
+            if access(modelDir.path, R_OK) != 0 {
+                notes["revision"] = "unavailable"
+                notes["skipped"] = diagnoseModelDirectory(modelDir, model: whisperModel)
+                return
+            }
+            let store = WhisperModelStore(directory: modelDir)
+            let inventory = try await store.inventory(modelID: whisperModel)
+            notes["revision"] = inventory.revision
+            switch inventory.state {
+            case .missing:
+                notes["skipped"] = diagnoseModelDirectory(modelDir, model: whisperModel)
+                return
+            case .incomplete(let reason): throw CocoaError(.fileReadCorruptFile, userInfo: [NSLocalizedDescriptionKey: reason])
+            case .installed, .loaded: break
+            }
+            whisperStore = store
         }
+
         let start = ContinuousClock.now
-        try await measure("model.load") { try await store.load(modelID: model) }
+        if let whisperStore {
+            try await measure("model.load") { try await whisperStore.load(modelID: whisperModel) }
+        }
         var seconds = 0.0
-        for (label, indices) in [("clean", [0]), ("technical", [2]), ("background", [1]), ("quiet-turn", [0, 1])] {
+        for (label, indices) in scenarios {
             let language = samples[indices[0]].language
             let reference = indices.map { samples[$0].reference }.joined(separator: " ")
             var pcm = clips[indices[0]]
@@ -102,13 +160,21 @@ extension Benchmark {
             let audio = try TranscriptionAudio(localURL: url, sourceStartMilliseconds: 0, durationMilliseconds: duration)
             let firstToken = Mutex<ContinuousClock.Instant?>(nil)
             let began = ContinuousClock.now
-            let provider = try WhisperKitTranscriptionProvider(settings: .init(modelID: model, languageMode: .specified,
-                languageCode: language), store: store, evidenceDirectory: directory) { progress in
-                if case .decoding(let count) = progress, count > 0 {
-                    firstToken.withLock { if $0 == nil { $0 = .now } }
+            let evidence: TranscriptionEvidence
+            if let whisperStore {
+                let provider = try WhisperKitTranscriptionProvider(settings: .init(modelID: whisperModel, languageMode: .specified,
+                    languageCode: language), store: whisperStore, evidenceDirectory: directory) { progress in
+                    if case .decoding(let count) = progress, count > 0 {
+                        firstToken.withLock { if $0 == nil { $0 = .now } }
+                    }
                 }
+                evidence = try await measure(label + ".recognition") { try await provider.transcribe(audio: audio) }
+            } else {
+                let locale = try #require(appleLocales[language])
+                let provider = try AppleSpeechProvider(settings: .init(provider: .appleSpeech,
+                    modelID: TranscriptionSettings.appleSpeechModelID, languageMode: .specified, languageCode: locale)) { _ in }
+                evidence = try await measure(label + ".recognition") { try await provider.transcribe(audio: audio, context: .empty) }
             }
-            let evidence = try await measure(label + ".recognition") { try await provider.transcribe(audio: audio) }
             let result = try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: duration)
             if label == "clean" { values["firstClip.segmented.ms"] = start.duration(to: .now).milliseconds }
             if let token = firstToken.withLock({ $0 }) {

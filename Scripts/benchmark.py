@@ -13,8 +13,8 @@ SUITES = {
     "workflow": ["MEDIA", "EDITS"],
     "download": ["LIVE_URL", "LIVE_ENDPOINT", "LIVE_DOWNLOAD", "LATENCY_MS", "RATE_MIB"],
     "playback": ["MEDIA", "HEIGHT", "UI", "APPLE"],
-    "video": ["MEDIA", "HEIGHT", "APPLE", "INTERPOLATE", "FULL", "REFERENCE"],
-    "speech": ["MODEL", "LEVEL_SPEECH"],
+    "video": ["MEDIA", "HEIGHT", "CODEC", "APPLE", "INTERPOLATE", "FULL", "REFERENCE"],
+    "speech": ["ENGINE", "MODEL", "LEVEL_SPEECH"],
 }
 
 
@@ -102,6 +102,10 @@ def main():
             sys.exit(f"Expected {key}=0 or 1")
     if env.setdefault("HEIGHT", "480") not in ("480", "720", "1080"):
         sys.exit("HEIGHT must be 480, 720 or 1080")
+    if env.setdefault("CODEC", "h264") not in ("h264", "hevc"):
+        sys.exit("CODEC must be h264 or hevc")
+    if env.setdefault("ENGINE", "whisper") not in ("whisper", "apple"):
+        sys.exit("ENGINE must be whisper or apple")
     if ("LIVE_ENDPOINT" in env or env["LIVE_DOWNLOAD"] == "1") and not env.get("LIVE_URL"):
         sys.exit("LIVE_ENDPOINT and LIVE_DOWNLOAD require LIVE_URL")
     if "REFERENCE" in env and "MEDIA" not in env:
@@ -145,7 +149,7 @@ def main():
                 sys.exit(f"{name}: model availability changed during measurement")
             result["skipped"] = runs[0]["notes"]["skipped"]
             print(result["skipped"], flush=True)
-            if suite != "all" or "MODEL" in env:
+            if suite != "all" or "MODEL" in env or env["ENGINE"] != "whisper":
                 report(folder, data, baseline)
                 sys.exit(1)
             continue

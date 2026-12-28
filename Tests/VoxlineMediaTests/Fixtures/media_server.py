@@ -93,6 +93,15 @@ class Media(BaseHTTPRequestHandler):
                 n = min(MIB - start % MIB, end + 1 - start)
                 self.send_chunk(bytes([start // MIB]) * n)
                 start += n
+        elif self.path.startswith("/bulk/"):
+            size = 2 * MIB
+            self.send_response(200)
+            self.send_header("Content-Type", "video/mp4")
+            self.send_header("Content-Length", str(size))
+            self.end_headers()
+            part = int(self.path.split("/")[-1]) % 256
+            for _ in range(2):
+                self.send_chunk(bytes([part]) * MIB)
         elif self.path.startswith("/part/"):
             part = int(self.path.split("/")[-1])
             if part == 0 and not second_part.wait(3):

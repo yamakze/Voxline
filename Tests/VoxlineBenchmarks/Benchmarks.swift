@@ -23,7 +23,7 @@ final class Benchmark {
     func distribution(_ key: String, milliseconds: [Double]) {
         let sorted = milliseconds.sorted()
         for p in [50, 95, 99] {
-            values["\(key).p\(p).ms"] = sorted[(p * sorted.count - 1) / 100]
+            values["\(key).p\(p).ms"] = sorted[max(0, (p * sorted.count - 1) / 100)]
         }
         values[key + ".over100ms"] = Double(sorted.count { $0 > 100 })
     }
@@ -32,6 +32,15 @@ final class Benchmark {
         let start = ContinuousClock.now
         let result = try await operation()
         values[name + ".ms"] = start.duration(to: .now).milliseconds
+        return result
+    }
+
+    func measureIO<T>(_ name: String, _ operation: @MainActor () async throws -> T) async throws -> T {
+        let before = try usage()
+        let start = ContinuousClock.now
+        let result = try await operation()
+        values[name + ".ms"] = start.duration(to: .now).milliseconds
+        values[name + ".writtenMiB"] = Double(try usage().ri_diskio_byteswritten - before.ri_diskio_byteswritten) / 1048576
         return result
     }
 }

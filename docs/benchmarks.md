@@ -7,9 +7,10 @@ make benchmark
 make benchmark SUITE=workflow EDITS=100
 make benchmark SUITE=download LATENCY_MS=25 RATE_MIB=8
 make benchmark SUITE=playback UI=1 RUNS=1
-make benchmark SUITE=video HEIGHT=720 FULL=1
+make benchmark SUITE=video HEIGHT=720 CODEC=hevc FULL=1
 make benchmark SUITE=video HEIGHT=480 APPLE=1 INTERPOLATE=1 RUNS=1
 make benchmark SUITE=speech MODEL=openai_whisper-large-v3-v20240930_626MB
+make benchmark SUITE=speech ENGINE=apple
 make benchmark BASELINE=tmp/benchmarks/<上次运行目录>/report.json
 ```
 
@@ -21,11 +22,11 @@ make benchmark BASELINE=tmp/benchmarks/<上次运行目录>/report.json
 
 ## 测试范围
 
-- **workflow** 使用真实提取器测首次提取和缓存命中。用 10,000 条字幕测导入、保存、重新打开、SRT 导出、任务队列和连续编辑。翻译结果由本地固定返回，首批保存按 10 ms 间隔观察。另用 200 条字幕模拟第二批失败，重新打开后验证已完成的字幕没有重复翻译。默认 `EDITS=10`。
-- **download** 用固定 API 响应运行 Bilibili 单 P、20 P、50 集 RSS 和远程解析脚本。直链、分片和 DASH 走本机 HTTP 服务。默认每请求延迟 5 ms，`RATE_MIB` 指每连接 MiB/s 上限，0 表示不限。流量统计只计测试服务器的媒体响应体。DASH 样本含填充数据，封装后体积会缩小。拒绝 Range 和 ETag 变化由 `make test` 验证。
-- **playback** 测播放器就绪、首个可读视频帧、10 次跳转、原画和 Core Image 播放，`APPLE=1` 加测实时超分。每段静音采样最多 2 秒。播放输出轮询间隔约 3 ms，未采到的帧比例只用于排查。分别对 1,000、5,000、10,000、30,000 条双语字幕构建校对索引和搜索，含 200 ms 防抖。
-- **video** 对比同尺寸无滤镜转码、Core Image 2×、烧录和内封。默认 H.264，测首次与再次预览、最多 5 秒的试算和实际编码帧数。`FULL=1` 逐模式导出完整视频，预估偏差按（试算推算时长 / 完整导出耗时 − 1）计算。`APPLE=1` 增加视频与逐帧两种 4× 模型，`INTERPOLATE=1` 增加 60 fps 补帧，同时开启时加测视频模型与补帧组合。请先在应用内准备所需模型，设备或输入不支持所选模式时测试失败。
-- **speech** 对 [FLEURS 样本](../Quality/FLEURS/NOTICE.md) 运行原有四个场景，保留英文 WER、中文 CER、编辑距离和分母、字幕数量、过短过长及缺词时间戳计数、转写文本与总 RTF。记录模型加载、识别耗时及可用的首个解码进度。总 RTF 含加载与预处理，计算方式为总耗时除以音频时长。用 `LEVEL_SPEECH=1` 测试实验性增益。样本很少，适合固定输入回归。
+- **workflow** 使用真实提取器测首次提取与缓存命中，并以 60 秒合成语音测 VAD 分块与 1,000 词字幕切分。用 10,000 条字幕分阶段测导入、初始保存、翻译队列、重新打开、SRT 导出、连续编辑及各自磁盘写入量，其中首批提交直接监听状态变更而非固定轮询。另测 20 个任务冷启动、翻译中并发编辑、共享同步目录的连续突发合并发布与间隔发布、显式发布、20 文档并发重载，以及 200 条字幕的断点恢复。默认 `EDITS=10`。
+- **download** 用固定 API 响应运行 Bilibili 单 P、20 P、50 集与 1,000 集 512 KiB 前缀截断 RSS 和远程解析脚本。直链、分片、DASH 和 6 文件 3 路并发下载走本机 HTTP 服务并记录磁盘写入量。默认每请求延迟 5 ms，`RATE_MIB` 指每连接 MiB/s 上限，0 表示不限。流量统计只计测试服务器的媒体响应体。DASH 样本含填充数据，封装后体积会缩小。拒绝 Range 和 ETag 变化由 `make test` 验证。
+- **playback** 测播放器就绪、首个可读视频帧、10 次跳转、原画和 Core Image 播放，`APPLE=1` 加测实时超分。播放采样从首帧可读后起表，记录实测帧率与帧间隔分布。分别对 1,000、5,000、10,000、30,000 条双语字幕构建校对索引、纯筛选及含 200 ms 防抖搜索，并在 10,000 条规模下加测 30 条术语表索引、单句增量编辑与撤销。
+- **video** 对比同尺寸无滤镜转码、Core Image 2×、Core Image 2× 内封字幕、烧录和原始内封。默认 H.264，可用 `CODEC=hevc` 切换 HEVC，测首次与再次预览、最多 5 秒试算及磁盘写入量、实际编码帧数，以及预览单帧和成品 MP4 多时间点对齐帧画质。`FULL=1` 逐模式导出完整视频，预估偏差按（试算推算时长 / 完整导出耗时 − 1）计算。`APPLE=1` 增加视频与逐帧两种 4× 模型，`INTERPOLATE=1` 增加 60 fps 补帧，同时开启时加测视频模型与补帧组合。请先在应用内准备所需模型，设备或输入不支持所选模式时测试失败。
+- **speech** 对 [FLEURS 样本](../Quality/FLEURS/NOTICE.md) 运行原有四个场景，支持 `ENGINE=whisper` 与 `ENGINE=apple`。保留英文 WER、中文 CER、编辑距离和分母、字幕数量、过短过长及缺词时间戳计数、转写文本与总 RTF。记录模型加载、识别耗时及可用的首个解码进度。总 RTF 含加载与预处理，计算方式为总耗时除以音频时长。用 `LEVEL_SPEECH=1` 测试实验性增益。样本很少，适合固定输入回归。
 
 ## 素材与可选实测
 
