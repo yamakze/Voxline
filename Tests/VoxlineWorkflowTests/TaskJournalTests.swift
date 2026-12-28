@@ -25,35 +25,86 @@ struct TaskJournalTests {
         return task
     }
 
-    @Test func tornTailRecordIsDroppedWhileEarlierEditsRecoverCleanly() throws {
+    private func makeRichCheckpointTask() throws -> ProcessingTask {
+        let media = try MediaIdentity(fileName: "long.mp4", byteCount: 1024,
+            fingerprint: String(repeating: "b", count: 64), durationMilliseconds: 3_000_000, audioTrackID: 1)
+        let settings = try TranslationSettings(baseURL: URL(string: "https://api.example/v1")!,
+            modelID: "model", targetLanguage: "zh-Hans", serviceID: UUID(), batchSize: 10)
+        let ranges = (0..<100).map {
+            TranscriptionChunkRange(sourceStartMilliseconds: Int64($0 * 30_000), durationMilliseconds: 30_000)
+        }
+        let item = TaskMediaItem(title: "Long", kind: .video, source: .associated(media))
+        var task = ProcessingTask(title: "Rich Checkpoint Task", items: [item],
+            parameters: .init(transcription: .whisperKitBaseline, translation: settings))
+        try task.recordStart()
+        try task.items[0].initializeCheckpoint(parameters: task.parameters, ranges: ranges)
+        let dummyAudioURL = FileManager.default.temporaryDirectory.appendingPathComponent("chunk.wav")
+        for chunk in try #require(task.items[0].checkpoint?.chunks) {
+            let sourceID = try task.items[0].beginTranscriptionChunk(chunk.id)
+            let audio = try TranscriptionAudio(localURL: dummyAudioURL, sourceStartMilliseconds: chunk.range.sourceStartMilliseconds,
+                                               durationMilliseconds: chunk.range.durationMilliseconds)
+            var evidence = TranscriptionEvidence(settings: task.parameters.transcription, audio: audio)
+            evidence.outcome = .completed
+            let baseSec = Double(chunk.range.sourceStartMilliseconds) / 1000
+            evidence.segments = (0..<5).map { s in
+                RawTranscriptionSegment(startSeconds: baseSec + Double(s * 5), endSeconds: baseSec + Double(s * 5 + 4),
+                                        text: "Segment \(chunk.range.sourceStartMilliseconds) line \(s)", words: nil)
+            }
+            let segmented = try SubtitleSegmenter.segment(evidence, sourceID: sourceID,
+                                                          mediaDurationMilliseconds: media.durationMilliseconds)
+            try task.items[0].commitTranscriptionChunk(chunk.id, result: segmented)
+        }
+        _ = try task.items[0].prepareTranslationBatches { plan in
+            stride(from: 0, to: plan.untranslatedCueIDs.count, by: 10).map {
+                Array(plan.untranslatedCueIDs[$0..<min($0 + 10, plan.untranslatedCueIDs.count)])
+            }
+        }
+        task.items[0].translationBrief = TranslationBrief(
+            synopsis: String(repeating: "Technical lecture context. ", count: 40),
+            styleNotes: "Concise natural Chinese subtitles preserving technical identifiers.",
+            glossary: (0..<40).map { TranslationGlossaryEntry(source: "Term\($0)", target: "术语\($0)") }
+        )
+        return task
+    }
+
+    @Test func tornTailIsTruncatedOnRecoverySoSubsequentEditsPersistAcrossSecondCrash() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
         let base = try makeTask()
-        let snapshotURL = root.appendingPathComponent("\(base.id.uuidString).voxline")
-        let journalURL = root.appendingPathComponent(".journals/\(base.id.uuidString).journal")
-        let baseData = try TaskDocumentCodec.encode(base)
-        try baseData.write(to: snapshotURL, options: .atomic)
-        let baseDigest = TaskJournal.digest(of: baseData)
-
-        var current = base
+        let library1 = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        try library1.save(base)
         for i in 0..<5 {
-            let prev = current
-            let orig = current.items[0].cues[i]
-            try current.items[0].editSubtitle(comparedTo: orig, sourceText: orig.sourceText, translationText: "修改 \(i)")
-            let delta = try #require(TaskDocumentDelta.diff(from: prev, to: current))
-            let line = try TaskJournal.encodeDeltaLine(delta, seq: UInt64(i + 1))
-            try TaskJournal.appendEncodedDelta(line, baseDigest: baseDigest, to: journalURL)
+            let current = try #require(library1.task(for: base.id)).items[0]
+            var edited = current
+            try edited.editSubtitle(comparedTo: current.cues[i], sourceText: current.cues[i].sourceText, translationText: "修改 \(i)")
+            try library1.updateItem(edited, taskID: base.id, comparedTo: current)
         }
+        let journalURL = root.appendingPathComponent(".journals/\(base.id.uuidString).journal")
         var raw = try Data(contentsOf: journalURL)
         raw.removeLast(25)
         try raw.write(to: journalURL)
 
-        let recovered = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
-        #expect(recovered.hasPendingEntries && !recovered.isConflict && recovered.entryCount == 4)
-        #expect(recovered.task.items[0].cues[3].translation == .succeeded(text: "修改 3", sourceRevision: 1))
-        #expect(recovered.task.items[0].cues[4].translation == .succeeded(text: "初始 4", sourceRevision: 1))
+        // First recovery drops the torn 5th edit and repairs the tail on disk.
+        let library2 = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        let afterFirstRecovery = try #require(library2.task(for: base.id))
+        #expect(afterFirstRecovery.items[0].cues[3].translation == .succeeded(text: "修改 3", sourceRevision: 1))
+        #expect(afterFirstRecovery.items[0].cues[4].translation == .succeeded(text: "初始 4", sourceRevision: 1))
+
+        // Continue editing BEFORE compaction, then simulate another crash before flush.
+        for i in 4..<6 {
+            let current = try #require(library2.task(for: base.id)).items[0]
+            var edited = current
+            try edited.editSubtitle(comparedTo: current.cues[i], sourceText: current.cues[i].sourceText, translationText: "恢复后修改 \(i)")
+            try library2.updateItem(edited, taskID: base.id, comparedTo: current)
+        }
+
+        let library3 = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        let afterSecondRecovery = try #require(library3.task(for: base.id))
+        #expect(afterSecondRecovery.items[0].cues[3].translation == .succeeded(text: "修改 3", sourceRevision: 1))
+        #expect(afterSecondRecovery.items[0].cues[4].translation == .succeeded(text: "恢复后修改 4", sourceRevision: 1))
+        #expect(afterSecondRecovery.items[0].cues[5].translation == .succeeded(text: "恢复后修改 5", sourceRevision: 1))
     }
 
     @Test func crashBeforeAndAfterSnapshotSwapRecoversIdempotentlyWithoutReplayingCompactedWork() throws {
@@ -78,7 +129,7 @@ struct TaskJournalTests {
                                                baseDigest: baseDigest, to: journalURL)
         }
 
-        // Crash after writing commitSnapshot marker but BEFORE atomic snapshot swap.
+        // Crash after writing commit marker but BEFORE atomic snapshot swap.
         let (staged, targetDigest) = try TaskJournal.stageSnapshot(after5, alongside: snapshotURL)
         try TaskJournal.appendCommitMarker(targetDigest: targetDigest, compactedSeq: 5, seq: 6, to: journalURL)
         let beforeSwap = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
@@ -88,9 +139,8 @@ struct TaskJournalTests {
         #expect(rename(staged.path, snapshotURL.path) == 0)
         #expect(FileManager.default.fileExists(atPath: journalURL.path))
         let afterSwap = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
-        #expect(afterSwap.task == after5 && !afterSwap.hasPendingEntries && !afterSwap.isConflict)
+        #expect(afterSwap.task == after5 && !afterSwap.hasPendingEntries)
         #expect(!FileManager.default.fileExists(atPath: journalURL.path))
-        // Subsequent reopen is clean and identical.
         let clean = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
         #expect(clean.task == after5 && !clean.hasPendingEntries)
     }
@@ -130,37 +180,109 @@ struct TaskJournalTests {
 
         let recovered1 = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
         #expect(recovered1.task == after4 && recovered1.entryCount == 1 && recovered1.hasPendingEntries)
-        // Reopening again after rotation remains idempotent.
         let recovered2 = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
         #expect(recovered2.task == after4 && recovered2.entryCount == 1 && recovered2.hasPendingEntries)
     }
 
-    @Test func externalSnapshotOverwriteIsFlaggedAsConflictInsteadOfBlindlyReplaying() throws {
+    @Test func externalSnapshotOverwriteThrowsConflictAndPreservesBothFilesInLibrary() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
 
         let base = try makeTask()
-        let snapshotURL = root.appendingPathComponent("\(base.id.uuidString).voxline")
-        let journalURL = root.appendingPathComponent(".journals/\(base.id.uuidString).journal")
-        let baseData = try TaskDocumentCodec.encode(base)
-        try baseData.write(to: snapshotURL, options: .atomic)
-        let baseDigest = TaskJournal.digest(of: baseData)
+        let library = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        try library.save(base)
+        let current = try #require(library.task(for: base.id)).items[0]
+        var edited = current
+        try edited.editSubtitle(comparedTo: current.cues[0], sourceText: current.cues[0].sourceText, translationText: "本地编辑")
+        try library.updateItem(edited, taskID: base.id, comparedTo: current)
 
-        var edited = base
-        let orig = edited.items[0].cues[0]
-        try edited.items[0].editSubtitle(comparedTo: orig, sourceText: orig.sourceText, translationText: "本地编辑")
-        let delta = try #require(TaskDocumentDelta.diff(from: base, to: edited))
-        try TaskJournal.appendEncodedDelta(try TaskJournal.encodeDeltaLine(delta, seq: 1),
-                                           baseDigest: baseDigest, to: journalURL)
+        let snapshotURL = library.defaultURL(for: base.id)
+        let journalURL = root.appendingPathComponent(".journals/\(base.id.uuidString).journal")
+        #expect(FileManager.default.fileExists(atPath: journalURL.path))
 
         var foreign = base
         foreign.title = "External Overwrite"
         try TaskDocumentCodec.encode(foreign).write(to: snapshotURL, options: .atomic)
 
-        let recovered = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
-        #expect(recovered.isConflict && recovered.task == foreign)
+        #expect(throws: TaskJournalError.snapshotConflict) {
+            _ = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
+        }
+        // TaskLibrary surfaces the conflict as an unreadable entry and keeps both snapshot and journal untouched.
+        let reopened = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        let entry = try #require(reopened.entries.first { $0.url?.standardizedFileURL == snapshotURL.standardizedFileURL })
+        #expect(entry.task == nil && entry.failure != nil)
+        #expect(FileManager.default.fileExists(atPath: snapshotURL.path))
         #expect(FileManager.default.fileExists(atPath: journalURL.path))
+    }
+
+    @Test func fullSnapshotReplacementOverExistingJournalIsCleanAndTwoPhase() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let base = try makeTask()
+        let library = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        try library.save(base)
+        let current = try #require(library.task(for: base.id)).items[0]
+        var edited = current
+        try edited.editSubtitle(comparedTo: current.cues[0], sourceText: current.cues[0].sourceText, translationText: "增量修改")
+        try library.updateItem(edited, taskID: base.id, comparedTo: current)
+
+        let snapshotURL = library.defaultURL(for: base.id)
+        let journalURL = root.appendingPathComponent(".journals/\(base.id.uuidString).journal")
+        #expect(FileManager.default.fileExists(atPath: journalURL.path))
+
+        // Full snapshot replacement cleanly retires the journal through the unified two-phase helper.
+        var replaced = try #require(library.task(for: base.id))
+        replaced.title = "Full Replaced"
+        try library.save(replaced)
+        #expect(!FileManager.default.fileExists(atPath: journalURL.path))
+        #expect(try TaskDocumentCodec.decode(Data(contentsOf: snapshotURL)).title == "Full Replaced")
+
+        // Verify crash between replaceSnapshot's rename and journal removal recovers cleanly without false conflict.
+        let currentAfter = try #require(library.task(for: base.id)).items[0]
+        var edited2 = currentAfter
+        try edited2.editSubtitle(comparedTo: currentAfter.cues[1], sourceText: currentAfter.cues[1].sourceText, translationText: "待覆盖")
+        try library.updateItem(edited2, taskID: base.id, comparedTo: currentAfter)
+        var structural = try #require(library.task(for: base.id))
+        structural.items.append(.init(title: "Extra", kind: .audio, source: .unassociated))
+        let (staged, targetDigest) = try TaskJournal.stageSnapshot(structural, alongside: snapshotURL)
+        try TaskJournal.appendCommitMarker(targetDigest: targetDigest, compactedSeq: .max, seq: 0, to: journalURL)
+        #expect(rename(staged.path, snapshotURL.path) == 0)
+
+        let recovered = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
+        #expect(recovered.task == structural && !recovered.hasPendingEntries)
+        #expect(!FileManager.default.fileExists(atPath: journalURL.path))
+    }
+
+    @Test func singleCueEditOnRichCheckpointWritesMinimalDeltaAndPreservesAllMetadata() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rich = try makeRichCheckpointTask()
+        let library = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        try library.save(rich)
+        let snapshotBytes = try Data(contentsOf: library.defaultURL(for: rich.id)).count
+        #expect(snapshotBytes > 50_000)
+
+        let current = try #require(library.task(for: rich.id)).items[0]
+        var edited = current
+        let targetCue = current.cues[250]
+        try edited.editSubtitle(comparedTo: targetCue, sourceText: targetCue.sourceText, translationText: "单句校对")
+        try library.updateItem(edited, taskID: rich.id, comparedTo: current)
+
+        let journalURL = root.appendingPathComponent(".journals/\(rich.id.uuidString).journal")
+        let journalBytes = try Data(contentsOf: journalURL).count
+        // Header + single-cue delta must not re-serialize the 100 chunks, 50 batches, or 40-term brief.
+        #expect(journalBytes < 2_048)
+
+        let reopened = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        let restored = try #require(reopened.task(for: rich.id))
+        #expect(restored.items[0].cues[250].translation == .succeeded(text: "单句校对", sourceRevision: 1))
+        #expect(restored.items[0].checkpoint == rich.items[0].checkpoint)
+        #expect(restored.items[0].translationBrief == rich.items[0].translationBrief)
     }
 
     @Test func proofreadingUpdateItemCoalescesSyncPublishAndFlushesExplicitly() async throws {
@@ -185,7 +307,6 @@ struct TaskJournalTests {
             try updated.editSubtitle(comparedTo: current.cues[i], sourceText: current.cues[i].sourceText, translationText: "校对 \(i)")
             try library.updateItem(updated, taskID: initial.id, comparedTo: current)
         }
-        // Still coalesced within the 10 s edit publish window, yet durable in recovery delta journal across restarts.
         #expect(docs.pendingURLs == [cloudURL.standardizedFileURL])
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: cloudURL)) == initial)
 
@@ -193,8 +314,7 @@ struct TaskJournalTests {
         let restored = try await restarted.readTaskAsync(cloudURL, recordSnapshot: false)
         #expect(restored.items[0].cues[2].translation == .succeeded(text: "校对 2", sourceRevision: 1))
 
-        // Explicit flushAndPublish publishes immediately.
-        try await library.flushAndPublish(taskID: initial.id)
+        await library.persistPendingChanges(taskID: initial.id)
         #expect(docs.pendingURLs.isEmpty)
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: cloudURL)).items[0].cues[2].translation == .succeeded(text: "校对 2", sourceRevision: 1))
     }

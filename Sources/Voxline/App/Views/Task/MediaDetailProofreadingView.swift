@@ -69,7 +69,7 @@ public struct MediaDetailProofreadingView: View {
         .onAppear { workspaceFocused = true }
         .onDisappear {
             playbackController.releaseMedia()
-            Task { try? await TaskLibrary.shared.flushAndPublish(taskID: taskID) }
+            Task { await TaskLibrary.shared.persistPendingChanges(taskID: taskID) }
         }
         .sheet(isPresented: $showSRTExportSheet) {
             SRTExportSheet(mediaTitle: item.media?.fileName ?? item.title, cues: item.cues, media: item.media, initialKind: initialOutputKind)

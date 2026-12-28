@@ -2,125 +2,101 @@ import CryptoKit
 import Foundation
 import VoxlineCore
 
+public enum TaskJournalError: Error, LocalizedError, Equatable, Sendable {
+    case snapshotConflict
+    public var errorDescription: String? {
+        String(localized: "任务文件已被外部修改，已保留原始文件与未合并的本地增量日志。", bundle: voxlineLocalizationBundle)
+    }
+}
+
 /// Local append-only delta journal paired with a canonical v10 `.voxline` snapshot.
-/// Uses SHA-256 line checksums and a two-phase `commitSnapshot` marker for crash-safe idempotent compaction.
+/// Uses SHA-256 line checksums and a two-phase `commit` marker for crash-safe idempotent compaction.
 enum TaskJournal {
     struct RecoveryResult: Sendable {
         let task: ProcessingTask
         let snapshotDigest: String
         let lastSequence: UInt64
         let entryCount: Int
-        let hasPendingEntries: Bool
-        let isConflict: Bool
+        let approxBytes: Int
+        var hasPendingEntries: Bool { entryCount > 0 }
     }
 
-    private enum FrameType: String, Codable {
-        case header, delta, commit
-    }
-
-    private struct HeaderFrame: Codable {
-        let type: FrameType
-        let seq: UInt64
-        let baseDigest: String
-    }
-
-    private struct DeltaFrame: Encodable {
-        let type: FrameType
-        let seq: UInt64
-        let delta: TaskDocumentDelta
-    }
-
-    private struct CommitFrame: Codable {
-        let type: FrameType
-        let seq: UInt64
-        let targetDigest: String
-        let compactedSeq: UInt64
-    }
-
-    private struct FrameEnvelope: Decodable {
-        let type: FrameType
-        let seq: UInt64
-        let baseDigest: String?
-        let targetDigest: String?
-        let compactedSeq: UInt64?
-    }
-
-    private struct DeltaEnvelope: DecodableWithConfiguration {
-        let delta: TaskDocumentDelta
-        private enum CodingKeys: String, CodingKey { case delta }
-        init(from decoder: any Decoder, configuration: TaskParameters) throws {
-            let values = try decoder.container(keyedBy: CodingKeys.self)
-            delta = try values.decode(TaskDocumentDelta.self, forKey: .delta, configuration: configuration)
-        }
-    }
-
-    private enum DecodedFrame {
+    private enum Frame: Encodable, DecodableWithConfiguration {
         case header(baseDigest: String)
         case delta(seq: UInt64, delta: TaskDocumentDelta)
         case commit(seq: UInt64, targetDigest: String, compactedSeq: UInt64)
+
+        private enum FrameType: String, Codable { case header, delta, commit }
+        private enum CodingKeys: String, CodingKey { case type, seq, baseDigest, delta, targetDigest, compactedSeq }
+
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            switch self {
+            case .header(let baseDigest):
+                try c.encode(FrameType.header, forKey: .type); try c.encode(UInt64(0), forKey: .seq)
+                try c.encode(baseDigest, forKey: .baseDigest)
+            case .delta(let seq, let delta):
+                try c.encode(FrameType.delta, forKey: .type); try c.encode(seq, forKey: .seq)
+                try c.encode(delta, forKey: .delta)
+            case .commit(let seq, let targetDigest, let compactedSeq):
+                try c.encode(FrameType.commit, forKey: .type); try c.encode(seq, forKey: .seq)
+                try c.encode(targetDigest, forKey: .targetDigest); try c.encode(compactedSeq, forKey: .compactedSeq)
+            }
+        }
+
+        init(from decoder: any Decoder, configuration: TaskParameters) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            switch try c.decode(FrameType.self, forKey: .type) {
+            case .header: self = .header(baseDigest: try c.decode(String.self, forKey: .baseDigest))
+            case .delta:
+                self = .delta(seq: try c.decode(UInt64.self, forKey: .seq),
+                              delta: try c.decode(TaskDocumentDelta.self, forKey: .delta, configuration: configuration))
+            case .commit:
+                self = .commit(seq: try c.decode(UInt64.self, forKey: .seq),
+                               targetDigest: try c.decode(String.self, forKey: .targetDigest),
+                               compactedSeq: try c.decode(UInt64.self, forKey: .compactedSeq))
+            }
+        }
     }
 
     nonisolated static func digest(of data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    nonisolated static func checksumPrefix(of data: Data) -> String {
+    nonisolated private static func checksumPrefix(of data: Data) -> String {
         SHA256.hash(data: data).prefix(8).map { String(format: "%02x", $0) }.joined()
     }
 
-    nonisolated private static func makeEncoder() -> JSONEncoder {
+    nonisolated private static func encodeLine(_ frame: Frame) throws -> Data {
         let encoder = JSONEncoder()
         encoder.nonConformingFloatEncodingStrategy = .convertToString(
             positiveInfinity: "+Infinity", negativeInfinity: "-Infinity", nan: "NaN")
-        return encoder
-    }
-
-    nonisolated private static func makeDecoder() -> JSONDecoder {
-        let decoder = JSONDecoder()
-        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
-            positiveInfinity: "+Infinity", negativeInfinity: "-Infinity", nan: "NaN")
-        return decoder
-    }
-
-    nonisolated private static func frameLine(for payload: Data) -> Data {
+        let payload = try encoder.encode(frame)
         var line = Data(capacity: 18 + payload.count)
         line.append(contentsOf: checksumPrefix(of: payload).utf8)
-        line.append(0x3A) // ':'
-        line.append(payload)
-        line.append(0x0A) // '\n'
+        line.append(0x3A); line.append(payload); line.append(0x0A)
         return line
     }
 
-    nonisolated static func encodeHeaderLine(baseDigest: String) throws -> Data {
-        try frameLine(for: makeEncoder().encode(HeaderFrame(type: .header, seq: 0, baseDigest: baseDigest)))
-    }
-
     nonisolated static func encodeDeltaLine(_ delta: TaskDocumentDelta, seq: UInt64) throws -> Data {
-        try frameLine(for: makeEncoder().encode(DeltaFrame(type: .delta, seq: seq, delta: delta)))
-    }
-
-    nonisolated static func encodeCommitLine(targetDigest: String, compactedSeq: UInt64, seq: UInt64) throws -> Data {
-        try frameLine(for: makeEncoder().encode(CommitFrame(type: .commit, seq: seq, targetDigest: targetDigest, compactedSeq: compactedSeq)))
+        try encodeLine(.delta(seq: seq, delta: delta))
     }
 
     nonisolated static func appendEncodedDelta(_ deltaLine: Data, baseDigest: String, to journalURL: URL) throws {
         let directory = journalURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard access(directory.path, W_OK) == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES)
-        }
-        let exists = FileManager.default.fileExists(atPath: journalURL.path)
+        // POSIX O_APPEND on an existing file does not check parent directory write permission.
+        guard access(directory.path, W_OK) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EACCES) }
         var bytes = Data()
-        if !exists {
-            bytes.append(try encodeHeaderLine(baseDigest: baseDigest))
+        if !FileManager.default.fileExists(atPath: journalURL.path) {
+            bytes.append(try encodeLine(.header(baseDigest: baseDigest)))
         }
         bytes.append(deltaLine)
         try appendBytes(bytes, to: journalURL)
     }
 
     nonisolated static func appendCommitMarker(targetDigest: String, compactedSeq: UInt64, seq: UInt64, to journalURL: URL) throws {
-        let line = try encodeCommitLine(targetDigest: targetDigest, compactedSeq: compactedSeq, seq: seq)
-        try appendBytes(line, to: journalURL)
+        try appendBytes(try encodeLine(.commit(seq: seq, targetDigest: targetDigest, compactedSeq: compactedSeq)), to: journalURL)
     }
 
     nonisolated private static func appendBytes(_ data: Data, to url: URL) throws {
@@ -129,23 +105,31 @@ enum TaskJournal {
         defer { close(fd) }
         try data.withUnsafeBytes { rawBuffer in
             guard let base = rawBuffer.baseAddress else { return }
-            var remaining = rawBuffer.count
             var offset = 0
-            while remaining > 0 {
-                let written = Darwin.write(fd, base.advanced(by: offset), remaining)
+            while offset < rawBuffer.count {
+                let written = Darwin.write(fd, base.advanced(by: offset), rawBuffer.count - offset)
                 if written < 0 {
                     if errno == EINTR { continue }
                     throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
                 offset += written
-                remaining -= written
             }
         }
     }
 
-    /// Stage a full snapshot temp file off the main actor; caller appends commit marker and atomically renames on the main actor.
+    nonisolated private static func atomicRename(from tempURL: URL, to targetURL: URL) throws {
+        guard rename(tempURL.path, targetURL.path) == 0 else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            try? FileManager.default.removeItem(at: tempURL)
+            throw error
+        }
+    }
+
     nonisolated static func stageSnapshot(_ task: ProcessingTask, alongside targetURL: URL) throws -> (tempURL: URL, digest: String) {
-        let data = try TaskDocumentCodec.encode(task)
+        try stageSnapshot(data: try TaskDocumentCodec.encode(task), alongside: targetURL)
+    }
+
+    nonisolated static func stageSnapshot(data: Data, alongside targetURL: URL) throws -> (tempURL: URL, digest: String) {
         let directory = targetURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let tempURL = directory.appendingPathComponent(".\(UUID().uuidString).tmp")
@@ -156,155 +140,143 @@ enum TaskJournal {
     /// Two-phase compaction: record target digest in journal, atomically swap snapshot, then remove or rotate journal.
     nonisolated static func finalizeCompaction(stagedURL: URL, targetDigest: String, compactedSeq: UInt64,
                                                commitSeq: UInt64, currentSeq: UInt64,
-                                               targetURL: URL, journalURL: URL,
-                                               trailingLines: [Data] = []) throws {
+                                               targetURL: URL, journalURL: URL, trailingLines: [Data] = []) throws {
         let journalExists = FileManager.default.fileExists(atPath: journalURL.path)
         if journalExists {
             try appendCommitMarker(targetDigest: targetDigest, compactedSeq: compactedSeq, seq: commitSeq, to: journalURL)
         }
-        guard rename(stagedURL.path, targetURL.path) == 0 else {
-            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            try? FileManager.default.removeItem(at: stagedURL)
-            throw error
+        try atomicRename(from: stagedURL, to: targetURL)
+        guard journalExists else { return }
+        if currentSeq == compactedSeq { try FileManager.default.removeItem(at: journalURL) }
+        else { try rotateJournal(at: journalURL, newBaseDigest: targetDigest, trailingLines: trailingLines) }
+    }
+
+    /// Unified full-snapshot replacement: uses two-phase commit whenever a companion journal exists.
+    @discardableResult
+    nonisolated static func replaceSnapshot(data: Data, targetURL: URL, journalURL: URL?, lastSeq: UInt64? = nil) throws -> String {
+        if let journalURL, FileManager.default.fileExists(atPath: journalURL.path) {
+            let (stagedURL, targetDigest) = try stageSnapshot(data: data, alongside: targetURL)
+            let compactedSeq = lastSeq ?? .max
+            try finalizeCompaction(stagedURL: stagedURL, targetDigest: targetDigest, compactedSeq: compactedSeq,
+                                   commitSeq: lastSeq.map { $0 + 1 } ?? 0, currentSeq: compactedSeq,
+                                   targetURL: targetURL, journalURL: journalURL)
+            return targetDigest
         }
-        if currentSeq == compactedSeq {
-            if journalExists { try FileManager.default.removeItem(at: journalURL) }
-        } else if journalExists {
-            try rotateJournal(at: journalURL, newBaseDigest: targetDigest, trailingLines: trailingLines)
-        }
+        try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: targetURL, options: .atomic)
+        return digest(of: data)
     }
 
     nonisolated static func rotateJournal(at journalURL: URL, newBaseDigest: String, trailingLines: [Data]) throws {
-        var bytes = try encodeHeaderLine(baseDigest: newBaseDigest)
+        var bytes = try encodeLine(.header(baseDigest: newBaseDigest))
         for line in trailingLines { bytes.append(line) }
         let tempURL = journalURL.appendingPathExtension("rot.\(UUID().uuidString)")
         try bytes.write(to: tempURL, options: .withoutOverwriting)
-        guard rename(tempURL.path, journalURL.path) == 0 else {
-            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            try? FileManager.default.removeItem(at: tempURL)
-            throw error
-        }
+        try atomicRename(from: tempURL, to: journalURL)
     }
 
-    nonisolated static func verifyRegularFile(at url: URL) throws -> (size: Int64, digest: String?) {
+    nonisolated static func verifyRegularFile(at url: URL) throws {
         var st = stat()
         guard stat(url.path, &st) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ENOENT) }
         guard (st.st_mode & S_IFMT) == S_IFREG else { throw POSIXError(.EISDIR) }
-        return (st.st_size, nil)
     }
 
     /// Reconstruct the latest task from a `.voxline` snapshot and optional local `.journal`.
-    /// Idempotently cleans up or rotates the journal if a crash occurred after snapshot replacement.
+    /// Idempotently cleans up, rotates, or truncates torn tails when `cleanStaleJournal` is true.
     nonisolated static func recover(snapshotURL: URL, journalURL: URL, cleanStaleJournal: Bool = true) throws -> RecoveryResult {
         let diskBytes = try Data(contentsOf: snapshotURL)
         let diskDigest = digest(of: diskBytes)
         let diskTask = try TaskDocumentCodec.decode(diskBytes)
         guard FileManager.default.fileExists(atPath: journalURL.path) else {
-            return RecoveryResult(task: diskTask, snapshotDigest: diskDigest, lastSequence: 0,
-                                  entryCount: 0, hasPendingEntries: false, isConflict: false)
+            return RecoveryResult(task: diskTask, snapshotDigest: diskDigest, lastSequence: 0, entryCount: 0, approxBytes: 0)
         }
         let raw = try Data(contentsOf: journalURL)
-        let (frames, rawDeltaLines) = try decodeFrames(from: raw, initialParameters: diskTask.parameters)
-        guard let first = frames.first, case .header(let baseDigest) = first else {
+        let decoded = try decodeFrames(from: raw, parameters: diskTask.parameters)
+        guard let first = decoded.frames.first, case .header(let baseDigest) = first else {
             if cleanStaleJournal { try? FileManager.default.removeItem(at: journalURL) }
-            return RecoveryResult(task: diskTask, snapshotDigest: diskDigest, lastSequence: 0,
-                                  entryCount: 0, hasPendingEntries: false, isConflict: false)
+            return RecoveryResult(task: diskTask, snapshotDigest: diskDigest, lastSequence: 0, entryCount: 0, approxBytes: 0)
         }
-
-        // Case 1: Snapshot was already swapped to a committed target before a crash cleaned up the journal.
-        if let matched = frames.last(where: {
+        let replayAfterSeq: UInt64
+        let matchedCommit: Bool
+        if let matched = decoded.frames.last(where: {
             if case .commit(_, let target, _) = $0 { return target == diskDigest }
             return false
         }), case .commit(_, _, let compactedSeq) = matched {
-            var task = diskTask
-            var trailingCount = 0
-            var maxSeq = compactedSeq
-            var trailingRawLines = [Data]()
-            for frame in frames {
-                if case .delta(let seq, let delta) = frame, seq > compactedSeq {
-                    try delta.apply(to: &task)
-                    trailingCount += 1
-                    maxSeq = max(maxSeq, seq)
-                    if let rawLine = rawDeltaLines[seq] { trailingRawLines.append(rawLine) }
-                }
-            }
-            if trailingCount > 0 { try task.validate() }
-            if cleanStaleJournal {
-                if trailingCount == 0 {
-                    try? FileManager.default.removeItem(at: journalURL)
-                } else {
-                    try? rotateJournal(at: journalURL, newBaseDigest: diskDigest, trailingLines: trailingRawLines)
-                }
-            }
-            return RecoveryResult(task: task, snapshotDigest: diskDigest, lastSequence: trailingCount == 0 ? 0 : maxSeq,
-                                  entryCount: trailingCount, hasPendingEntries: trailingCount > 0, isConflict: false)
+            replayAfterSeq = compactedSeq; matchedCommit = true
+        } else if diskDigest == baseDigest {
+            replayAfterSeq = 0; matchedCommit = false
+        } else {
+            throw TaskJournalError.snapshotConflict
         }
-
-        // Case 2: Disk snapshot matches the journal base; replay all valid delta entries.
-        if diskDigest == baseDigest {
-            var task = diskTask
-            var applied = 0
-            var maxSeq: UInt64 = 0
-            for frame in frames {
-                if case .delta(let seq, let delta) = frame {
-                    try delta.apply(to: &task)
-                    applied += 1
-                    maxSeq = max(maxSeq, seq)
+        var task = diskTask, appliedCount = 0, maxSeq = replayAfterSeq, approxBytes = 0
+        var trailingLines = [Data]()
+        for frame in decoded.frames {
+            guard case .delta(let seq, let delta) = frame, seq > replayAfterSeq else { continue }
+            try delta.apply(to: &task)
+            appliedCount += 1
+            maxSeq = max(maxSeq, seq)
+            if let rawLine = decoded.rawDeltaLines[seq] {
+                trailingLines.append(rawLine)
+                approxBytes += rawLine.count
+            }
+        }
+        if appliedCount > 0 { try task.validate() }
+        if cleanStaleJournal {
+            if appliedCount == 0 {
+                try? FileManager.default.removeItem(at: journalURL)
+            } else if matchedCommit {
+                try? rotateJournal(at: journalURL, newBaseDigest: diskDigest, trailingLines: trailingLines)
+            } else if decoded.validByteCount < raw.count {
+                // Truncate torn tail so future appends never concatenate onto a corrupt line.
+                guard truncate(journalURL.path, off_t(decoded.validByteCount)) == 0 else {
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
                 }
             }
-            if applied > 0 { try task.validate() }
-            return RecoveryResult(task: task, snapshotDigest: diskDigest, lastSequence: maxSeq,
-                                  entryCount: applied, hasPendingEntries: applied > 0, isConflict: false)
         }
-
-        // Case 3: Snapshot on disk was modified externally; do not blindly replay local deltas over it.
-        return RecoveryResult(task: diskTask, snapshotDigest: diskDigest, lastSequence: 0,
-                              entryCount: 0, hasPendingEntries: false, isConflict: true)
+        return RecoveryResult(task: task, snapshotDigest: diskDigest,
+                              lastSequence: appliedCount == 0 ? 0 : maxSeq,
+                              entryCount: appliedCount, approxBytes: appliedCount == 0 ? 0 : approxBytes)
     }
 
-    nonisolated private static func decodeFrames(from raw: Data, initialParameters: TaskParameters) throws -> ([DecodedFrame], [UInt64: Data]) {
-        let lines = raw.split(separator: 0x0A, omittingEmptySubsequences: true)
-        let decoder = makeDecoder()
-        var currentParameters = initialParameters
-        var frames = [DecodedFrame]()
-        var rawDeltaLines = [UInt64: Data]()
-        for (index, slice) in lines.enumerated() {
-            let line = Data(slice)
-            let isLast = index == lines.count - 1
-            guard line.count > 17, line[line.index(line.startIndex, offsetBy: 16)] == 0x3A else {
-                if isLast { break }
-                throw CocoaError(.fileReadCorruptFile)
+    nonisolated private static func decodeFrames(from raw: Data, parameters: TaskParameters) throws -> (
+        frames: [Frame], rawDeltaLines: [UInt64: Data], validByteCount: Int
+    ) {
+        let decoder = JSONDecoder()
+        decoder.nonConformingFloatDecodingStrategy = .convertFromString(
+            positiveInfinity: "+Infinity", negativeInfinity: "-Infinity", nan: "NaN")
+        var frames = [Frame](), rawDeltaLines = [UInt64: Data]()
+        var offset = raw.startIndex, validByteCount = 0
+        while offset < raw.endIndex {
+            let newline = raw[offset...].firstIndex(of: 0x0A)
+            let lineEnd = newline ?? raw.endIndex
+            let nextOffset = newline.map { raw.index(after: $0) } ?? raw.endIndex
+            let isLast = nextOffset == raw.endIndex
+            let line = Data(raw[offset..<lineEnd])
+            if line.isEmpty {
+                offset = nextOffset
+                if newline != nil { validByteCount = raw.distance(from: raw.startIndex, to: nextOffset) }
+                continue
             }
-            let expectedChecksum = String(decoding: line.prefix(16), as: UTF8.self)
-            let payload = Data(line.dropFirst(17))
-            guard checksumPrefix(of: payload) == expectedChecksum else {
+            // Any incomplete or checksum-mismatched final record is treated as a torn tail; mid-log corruption fails explicitly.
+            guard newline != nil, line.count > 17, line[line.index(line.startIndex, offsetBy: 16)] == 0x3A,
+                  checksumPrefix(of: Data(line.dropFirst(17))) == String(decoding: line.prefix(16), as: UTF8.self) else {
                 if isLast { break }
                 throw CocoaError(.fileReadCorruptFile)
             }
             do {
-                let envelope = try decoder.decode(FrameEnvelope.self, from: payload)
-                switch envelope.type {
-                case .header:
-                    guard let baseDigest = envelope.baseDigest else { throw CocoaError(.fileReadCorruptFile) }
-                    frames.append(.header(baseDigest: baseDigest))
-                case .delta:
-                    let decoded = try decoder.decode(DeltaEnvelope.self, from: payload, configuration: currentParameters)
-                    if let updatedParams = decoded.delta.parameters { currentParameters = updatedParams }
-                    frames.append(.delta(seq: envelope.seq, delta: decoded.delta))
-                    var terminated = line
-                    terminated.append(0x0A)
-                    rawDeltaLines[envelope.seq] = terminated
-                case .commit:
-                    guard let target = envelope.targetDigest, let compacted = envelope.compactedSeq else {
-                        throw CocoaError(.fileReadCorruptFile)
-                    }
-                    frames.append(.commit(seq: envelope.seq, targetDigest: target, compactedSeq: compacted))
+                let frame = try decoder.decode(Frame.self, from: Data(line.dropFirst(17)), configuration: parameters)
+                frames.append(frame)
+                if case .delta(let seq, _) = frame {
+                    var terminated = line; terminated.append(0x0A)
+                    rawDeltaLines[seq] = terminated
                 }
+                validByteCount = raw.distance(from: raw.startIndex, to: nextOffset)
+                offset = nextOffset
             } catch {
                 if isLast { break }
                 throw error
             }
         }
-        return (frames, rawDeltaLines)
+        return (frames, rawDeltaLines, validByteCount)
     }
 }

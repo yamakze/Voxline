@@ -124,7 +124,7 @@ struct IOSMediaDetailView: View {
             .onDisappear {
                 if !playerCoordinator.isFullScreen {
                     playback.releaseMedia()
-                    Task { try? await library.storage.flushAndPublish(taskID: taskID) }
+                    Task { await library.storage.persistPendingChanges(taskID: taskID) }
                 }
                 sharing.cancel(); photoLoadTask?.cancel()
                 discardUncommittedPhoto()

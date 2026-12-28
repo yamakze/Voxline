@@ -26,7 +26,7 @@ struct SharedTaskDocumentTests {
         let metadata = try Data(contentsOf: metadataURL)
         let metadataID = try metadataURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
         try library.commitCheckpoint(taskID: initial.id) { $0.title = "Latest checkpoint" }
-        let expectedDigest = try SharedTaskDocuments.digest(of: TaskDocumentCodec.encode(initial))
+        let expectedDigest = try TaskJournal.digest(of: TaskDocumentCodec.encode(initial))
         #expect(String(decoding: metadata, as: UTF8.self).contains(expectedDigest))
         #expect(try Data(contentsOf: metadataURL) == metadata)
         #expect((try metadataURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject) == metadataID)

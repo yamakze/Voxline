@@ -6,8 +6,8 @@ public struct ProcessingTask: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
     public var title: String
     public var items: [TaskMediaItem]
-    public internal(set) var parameters: TaskParameters
-    public internal(set) var startedAt: Date?
+    public private(set) var parameters: TaskParameters
+    public private(set) var startedAt: Date?
 
     public init(id: UUID = UUID(), title: String = String(localized: "未命名任务", bundle: voxlineLocalizationBundle), items: [TaskMediaItem] = [],
                 parameters: TaskParameters = .baseline) {
@@ -174,7 +174,7 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
     public let id: UUID
     public var title: String
     public let kind: TaskMediaKind
-    public internal(set) var source: TaskMediaSource
+    public private(set) var source: TaskMediaSource
     public var media: MediaIdentity? {
         if case .associated(let identity) = source { return identity }
         return nil

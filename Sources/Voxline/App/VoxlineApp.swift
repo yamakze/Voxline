@@ -43,7 +43,7 @@ struct VoxlineApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await TaskSyncCoordinator.shared.becameActive() } }
-                    else if phase == .background { Task { try? await TaskLibrary.shared.flushAndPublish() } }
+                    else if phase == .background { Task { await TaskLibrary.shared.persistPendingChanges() } }
                 }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -76,7 +76,7 @@ struct VoxlineApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await TaskSyncCoordinator.shared.becameActive() } }
-                    else if phase == .background { Task { try? await IOSTaskLibrary.shared.storage.flushAndPublish() } }
+                    else if phase == .background { Task { await IOSTaskLibrary.shared.storage.persistPendingChanges() } }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     Task { await WhisperModelStore.shared.unloadIfIdle() }

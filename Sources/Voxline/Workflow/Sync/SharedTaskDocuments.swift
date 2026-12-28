@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import CryptoKit
 import VoxlineCore
 
 public enum SharedDocumentError: Error, LocalizedError, Equatable {
@@ -29,12 +28,26 @@ public final class SharedTaskDocuments {
     private var snapshotDigests: [URL: String] = [:]
     private struct LocalCheckpoint: Sendable {
         let url: URL
-        let expectedCloudDigest: String?
-        let baseDigest: String
-        let task: ProcessingTask
-        let encodedData: Data?
-        let revision: UUID
-        let lastSeq: UInt64
+        var expectedCloudDigest: String?
+        var baseDigest: String
+        var task: ProcessingTask
+        var encodedData: Data?
+        var revision: UUID
+        var lastSeq: UInt64
+    }
+    private struct RecoveryPaths: Sendable {
+        let folder: URL
+        var metadata: URL { folder.appendingPathComponent("metadata.json") }
+        var latest: URL { folder.appendingPathComponent("latest.voxline") }
+        var journal: URL { folder.appendingPathComponent("delta.journal") }
+
+        init(for url: URL, in recoveryDirectory: URL) {
+            folder = recoveryDirectory.appendingPathComponent(url.lastPathComponent).appendingPathExtension("checkpoint")
+        }
+
+        init(folder: URL) {
+            self.folder = folder
+        }
     }
     private struct RecoveryMetadata: Codable, Sendable { let baselineDigest: String? }
     private let recoveryDirectory: URL?
@@ -137,13 +150,8 @@ public final class SharedTaskDocuments {
         snapshotDigests = pending.compactMapValues(\.expectedCloudDigest)
     }
 
-    nonisolated static func digest(of data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
     nonisolated private static func scopedRecoveryDirectory(for directory: URL, base: URL) -> URL {
-        base.appendingPathComponent(SHA256.hash(data: Data(directory.standardizedFileURL.path.utf8))
-            .map { String(format: "%02x", $0) }.joined(), isDirectory: true)
+        base.appendingPathComponent(TaskJournal.digest(of: Data(directory.standardizedFileURL.path.utf8)), isDirectory: true)
     }
 
     nonisolated private static func containsURL(_ url: URL, in directory: URL) -> Bool {
@@ -161,13 +169,10 @@ public final class SharedTaskDocuments {
             let url = directory.appendingPathComponent(folder.deletingPathExtension().lastPathComponent).standardizedFileURL
             do {
                 guard containsURL(url, in: directory) else { throw SharedDocumentError.changed }
-                let metadata = try JSONDecoder().decode(RecoveryMetadata.self,
-                    from: Data(contentsOf: folder.appendingPathComponent("metadata.json")))
-                let latestURL = folder.appendingPathComponent("latest.voxline")
-                let journalURL = folder.appendingPathComponent("delta.journal")
-                let recovered = try TaskJournal.recover(snapshotURL: latestURL, journalURL: journalURL)
-                guard !recovered.isConflict else { throw SharedDocumentError.changed }
-                let rawData = recovered.hasPendingEntries ? nil : try Data(contentsOf: latestURL)
+                let paths = RecoveryPaths(folder: folder)
+                let metadata = try JSONDecoder().decode(RecoveryMetadata.self, from: Data(contentsOf: paths.metadata))
+                let recovered = try TaskJournal.recover(snapshotURL: paths.latest, journalURL: paths.journal)
+                let rawData = recovered.hasPendingEntries ? nil : try Data(contentsOf: paths.latest)
                 recovery.records[url] = LocalCheckpoint(url: url, expectedCloudDigest: metadata.baselineDigest,
                     baseDigest: recovered.snapshotDigest, task: recovered.task, encodedData: rawData,
                     revision: UUID(), lastSeq: recovered.lastSequence)
@@ -217,7 +222,7 @@ public final class SharedTaskDocuments {
                         let data = try Self.coordinatedRead(job.url, presenter: presenter.value)
                         var task = try TaskDocumentCodec.decode(data)
                         task.interruptRunningItems()
-                        return (Self.digest(of: data), task)
+                        return (TaskJournal.digest(of: data), task)
                     }
                     return (job, result)
                 }
@@ -239,7 +244,7 @@ public final class SharedTaskDocuments {
 
     func writeValidated(_ data: Data, to url: URL) throws {
         let key = url.standardizedFileURL
-        let dataDigest = Self.digest(of: data)
+        let dataDigest = TaskJournal.digest(of: data)
         try Self.write(data, dataDigest: dataDigest, to: url, expectedDigest: snapshotDigests[key], presenter: presenterBox.value)
         snapshotDigests[key] = dataDigest
     }
@@ -248,7 +253,7 @@ public final class SharedTaskDocuments {
         let key = url.standardizedFileURL
         let expected = snapshotDigests[key]
         let dataDigest = try await Task.detached(priority: .utility) { [presenterBox] in
-            let digest = Self.digest(of: data)
+            let digest = TaskJournal.digest(of: data)
             try Self.write(data, dataDigest: digest, to: url, expectedDigest: expected, presenter: presenterBox.value)
             return digest
         }.value
@@ -270,9 +275,9 @@ public final class SharedTaskDocuments {
     func discardCheckpoint(at url: URL) throws {
         let key = url.standardizedFileURL
         guard pending[key] != nil, let recoveryDirectory else { return }
-        let folder = recoveryDirectory.appendingPathComponent(key.lastPathComponent).appendingPathExtension("checkpoint")
-        if FileManager.default.fileExists(atPath: folder.path) {
-            try FileManager.default.removeItem(at: folder)
+        let paths = RecoveryPaths(for: key, in: recoveryDirectory)
+        if FileManager.default.fileExists(atPath: paths.folder.path) {
+            try FileManager.default.removeItem(at: paths.folder)
         }
         pending[key] = nil
         publicationErrors[key] = nil
@@ -283,15 +288,26 @@ public final class SharedTaskDocuments {
     func saveCheckpoint(_ data: Data, task: ProcessingTask? = nil, to url: URL) throws {
         let key = url.standardizedFileURL
         if recoveryFailures[key] != nil { throw SharedDocumentError.changed }
-        let expected = pending[key]?.expectedCloudDigest ?? snapshotDigests[key]
-        let decoded = try task ?? TaskDocumentCodec.decode(data)
-        let dataDigest = Self.digest(of: data)
-        let checkpoint = LocalCheckpoint(url: key, expectedCloudDigest: expected, baseDigest: dataDigest,
-                                         task: decoded, encodedData: data, revision: UUID(), lastSeq: 0)
         guard let recoveryDirectory else { throw SharedDocumentError.missingFolder }
-        try Self.storeCheckpointFile(data: data, expectedCloudDigest: expected, for: key,
-                                     in: recoveryDirectory, creating: pending[key] == nil)
-        pending[key] = checkpoint
+        let decoded = try task ?? TaskDocumentCodec.decode(data)
+        if var existing = pending[key] {
+            let paths = RecoveryPaths(for: key, in: recoveryDirectory)
+            let digest = try TaskJournal.replaceSnapshot(data: data, targetURL: paths.latest,
+                                                         journalURL: paths.journal, lastSeq: existing.lastSeq)
+            existing.baseDigest = digest
+            existing.task = decoded
+            existing.encodedData = data
+            existing.revision = UUID()
+            existing.lastSeq = 0
+            pending[key] = existing
+        } else {
+            let expected = snapshotDigests[key]
+            try Self.createCheckpointFolder(for: key, in: recoveryDirectory, expectedCloudDigest: expected) { staging in
+                try data.write(to: staging.latest)
+            }
+            pending[key] = LocalCheckpoint(url: key, expectedCloudDigest: expected, baseDigest: TaskJournal.digest(of: data),
+                                           task: decoded, encodedData: data, revision: UUID(), lastSeq: 0)
+        }
         onPublicationStateChanged?()
     }
 
@@ -300,76 +316,55 @@ public final class SharedTaskDocuments {
         let key = url.standardizedFileURL
         if recoveryFailures[key] != nil { throw SharedDocumentError.changed }
         guard let recoveryDirectory else { throw SharedDocumentError.missingFolder }
-        let folder = recoveryDirectory.appendingPathComponent(key.lastPathComponent).appendingPathExtension("checkpoint")
-        let journalURL = folder.appendingPathComponent("delta.journal")
-        if let existing = pending[key] {
+        if var existing = pending[key] {
+            let paths = RecoveryPaths(for: key, in: recoveryDirectory)
             let nextSeq = existing.lastSeq + 1
             let line = try TaskJournal.encodeDeltaLine(delta, seq: nextSeq)
-            try TaskJournal.appendEncodedDelta(line, baseDigest: existing.baseDigest, to: journalURL)
-            pending[key] = LocalCheckpoint(url: key, expectedCloudDigest: existing.expectedCloudDigest,
-                baseDigest: existing.baseDigest, task: current, encodedData: nil, revision: UUID(), lastSeq: nextSeq)
-            onPublicationStateChanged?()
-            return
-        }
-        let expected = snapshotDigests[key]
-        let staging = recoveryDirectory.appendingPathComponent(".\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        let stagedLatest = staging.appendingPathComponent("latest.voxline")
-        let baseDigest: String
-        if let expected, FileManager.default.fileExists(atPath: url.path) {
-            // APFS clonefile copies the clean baseline without duplicating data blocks on disk.
-            try FileManager.default.copyItem(at: url, to: stagedLatest)
-            let clonedDigest = Self.digest(of: try Data(contentsOf: stagedLatest))
-            if clonedDigest == expected {
-                baseDigest = expected
-            } else {
-                try FileManager.default.removeItem(at: stagedLatest)
-                let fallback = try TaskDocumentCodec.encode(previous)
-                try fallback.write(to: stagedLatest)
-                baseDigest = Self.digest(of: fallback)
-            }
+            try TaskJournal.appendEncodedDelta(line, baseDigest: existing.baseDigest, to: paths.journal)
+            existing.task = current
+            existing.encodedData = nil
+            existing.revision = UUID()
+            existing.lastSeq = nextSeq
+            pending[key] = existing
         } else {
-            let fallback = try TaskDocumentCodec.encode(previous)
-            try fallback.write(to: stagedLatest)
-            baseDigest = Self.digest(of: fallback)
+            let expected = snapshotDigests[key]
+            var baseDigest = ""
+            try Self.createCheckpointFolder(for: key, in: recoveryDirectory, expectedCloudDigest: expected) { staging in
+                var cloned = false
+                if let expected, FileManager.default.fileExists(atPath: url.path) {
+                    // APFS clonefile copies the clean baseline without duplicating data blocks on disk.
+                    try FileManager.default.copyItem(at: url, to: staging.latest)
+                    if TaskJournal.digest(of: try Data(contentsOf: staging.latest)) == expected {
+                        baseDigest = expected
+                        cloned = true
+                    } else {
+                        try FileManager.default.removeItem(at: staging.latest)
+                    }
+                }
+                if !cloned {
+                    let fallback = try TaskDocumentCodec.encode(previous)
+                    try fallback.write(to: staging.latest)
+                    baseDigest = TaskJournal.digest(of: fallback)
+                }
+                let firstLine = try TaskJournal.encodeDeltaLine(delta, seq: 1)
+                try TaskJournal.appendEncodedDelta(firstLine, baseDigest: baseDigest, to: staging.journal)
+            }
+            pending[key] = LocalCheckpoint(url: key, expectedCloudDigest: expected, baseDigest: baseDigest,
+                                           task: current, encodedData: nil, revision: UUID(), lastSeq: 1)
         }
-        try JSONEncoder().encode(RecoveryMetadata(baselineDigest: expected))
-            .write(to: staging.appendingPathComponent("metadata.json"))
-        let firstLine = try TaskJournal.encodeDeltaLine(delta, seq: 1)
-        try TaskJournal.appendEncodedDelta(firstLine, baseDigest: baseDigest,
-                                           to: staging.appendingPathComponent("delta.journal"))
-        try FileManager.default.moveItem(at: staging, to: folder)
-        pending[key] = LocalCheckpoint(url: key, expectedCloudDigest: expected, baseDigest: baseDigest,
-                                       task: current, encodedData: nil, revision: UUID(), lastSeq: 1)
         onPublicationStateChanged?()
     }
 
-    /// Initial publication stores the baseline digest metadata and latest bytes together; later full saves replace latest and retire delta logs.
-    nonisolated private static func storeCheckpointFile(data: Data, expectedCloudDigest: String?, for url: URL,
-                                                        in recoveryDirectory: URL, creating: Bool) throws {
-        let folder = recoveryDirectory.appendingPathComponent(url.lastPathComponent).appendingPathExtension("checkpoint")
-        if !creating {
-            try data.write(to: folder.appendingPathComponent("latest.voxline"), options: .atomic)
-            let journal = folder.appendingPathComponent("delta.journal")
-            if FileManager.default.fileExists(atPath: journal.path) {
-                try FileManager.default.removeItem(at: journal)
-            }
-            return
-        }
-        let staging = recoveryDirectory.appendingPathComponent(".\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
-        defer { try? FileManager.default.removeItem(at: staging) }
-        try JSONEncoder().encode(RecoveryMetadata(baselineDigest: expectedCloudDigest))
-            .write(to: staging.appendingPathComponent("metadata.json"))
-        try data.write(to: staging.appendingPathComponent("latest.voxline"))
-        try FileManager.default.moveItem(at: staging, to: folder)
-    }
-
-    nonisolated private static func updateBaselineDigest(_ digest: String, for url: URL, in recoveryDirectory: URL) throws {
-        let folder = recoveryDirectory.appendingPathComponent(url.lastPathComponent).appendingPathExtension("checkpoint")
-        try JSONEncoder().encode(RecoveryMetadata(baselineDigest: digest))
-            .write(to: folder.appendingPathComponent("metadata.json"), options: .atomic)
+    nonisolated private static func createCheckpointFolder(for url: URL, in recoveryDirectory: URL,
+                                                           expectedCloudDigest: String?,
+                                                           populate: (RecoveryPaths) throws -> Void) throws {
+        let target = RecoveryPaths(for: url, in: recoveryDirectory)
+        let staging = RecoveryPaths(folder: recoveryDirectory.appendingPathComponent(".\(UUID().uuidString)", isDirectory: true))
+        try FileManager.default.createDirectory(at: staging.folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: staging.folder) }
+        try JSONEncoder().encode(RecoveryMetadata(baselineDigest: expectedCloudDigest)).write(to: staging.metadata)
+        try populate(staging)
+        try FileManager.default.moveItem(at: staging.folder, to: target.folder)
     }
 
     /// Publishes a pending checkpoint off the main actor; coalesces concurrent publishes per URL.
@@ -377,6 +372,7 @@ public final class SharedTaskDocuments {
         let key = url.standardizedFileURL
         if let existing = inFlightPublishes[key] { return try await existing.value }
         guard pending[key] != nil, let recoveryDirectory else { return }
+        let paths = RecoveryPaths(for: key, in: recoveryDirectory)
         let work = Task { @MainActor in
             defer { inFlightPublishes[key] = nil }
             do {
@@ -384,7 +380,7 @@ public final class SharedTaskDocuments {
                     let presenter = presenterBox
                     let publishedDigest = try await Task.detached(priority: .utility) {
                         let data = try checkpoint.encodedData ?? TaskDocumentCodec.encode(checkpoint.task)
-                        let digest = Self.digest(of: data)
+                        let digest = TaskJournal.digest(of: data)
                         try Self.write(data, dataDigest: digest, to: key, expectedDigest: checkpoint.expectedCloudDigest,
                                        presenter: presenter.value, replayingCheckpoint: true)
                         return digest
@@ -392,14 +388,13 @@ public final class SharedTaskDocuments {
                     snapshotDigests[key] = publishedDigest
                     // No suspension between comparing the saved revision and retiring its local checkpoint.
                     if pending[key]?.revision == checkpoint.revision {
-                        try FileManager.default.removeItem(at: recoveryDirectory.appendingPathComponent(key.lastPathComponent)
-                            .appendingPathExtension("checkpoint"))
+                        try FileManager.default.removeItem(at: paths.folder)
                         pending[key] = nil
-                    } else if let newer = pending[key] {
-                        try Self.updateBaselineDigest(publishedDigest, for: key, in: recoveryDirectory)
-                        pending[key] = LocalCheckpoint(url: key, expectedCloudDigest: publishedDigest,
-                            baseDigest: newer.baseDigest, task: newer.task, encodedData: newer.encodedData,
-                            revision: newer.revision, lastSeq: newer.lastSeq)
+                    } else if var newer = pending[key] {
+                        try JSONEncoder().encode(RecoveryMetadata(baselineDigest: publishedDigest))
+                            .write(to: paths.metadata, options: .atomic)
+                        newer.expectedCloudDigest = publishedDigest
+                        pending[key] = newer
                     }
                     publicationErrors[key] = nil
                     onPublicationStateChanged?()
@@ -425,7 +420,7 @@ public final class SharedTaskDocuments {
     nonisolated private static func write(_ data: Data, dataDigest: String, to url: URL, expectedDigest: String?,
                                           presenter: (any NSFilePresenter)?, replayingCheckpoint: Bool = false) throws {
         try NSFileCoordinator(filePresenter: presenter).write(at: url) { destination in
-            let currentDigest = try currentVersion(at: destination).map(Self.digest(of:))
+            let currentDigest = try currentVersion(at: destination).map(TaskJournal.digest(of:))
             // A crash can leave a successfully published checkpoint in local recovery.
             if replayingCheckpoint && currentDigest == dataDigest { return }
             guard currentDigest == expectedDigest else { throw SharedDocumentError.changed }
@@ -440,7 +435,7 @@ public final class SharedTaskDocuments {
         let presenter = presenterBox
         try await Task.detached(priority: .utility) {
             try NSFileCoordinator(filePresenter: presenter.value).write(at: url, options: .forDeleting) { coordinatedURL in
-                guard try Self.currentVersion(at: coordinatedURL).map(Self.digest(of:)) == expected else { throw SharedDocumentError.changed }
+                guard try Self.currentVersion(at: coordinatedURL).map(TaskJournal.digest(of:)) == expected else { throw SharedDocumentError.changed }
                 try FileManager.default.removeItem(at: coordinatedURL)
             }
         }.value
@@ -594,10 +589,10 @@ public final class SharedTaskDocuments {
 
     private func finishResolution(url: URL, chosenData: Data, extraSnapshots: [(URL, Data)]) throws {
         let key = url.standardizedFileURL
-        snapshotDigests[key] = Self.digest(of: chosenData)
-        for (extraURL, extraData) in extraSnapshots { snapshotDigests[extraURL] = Self.digest(of: extraData) }
+        snapshotDigests[key] = TaskJournal.digest(of: chosenData)
+        for (extraURL, extraData) in extraSnapshots { snapshotDigests[extraURL] = TaskJournal.digest(of: extraData) }
         if pending[key] != nil, let recoveryDirectory {
-            try FileManager.default.removeItem(at: recoveryDirectory.appendingPathComponent(url.lastPathComponent).appendingPathExtension("checkpoint"))
+            try FileManager.default.removeItem(at: RecoveryPaths(for: key, in: recoveryDirectory).folder)
             pending[key] = nil
             publicationErrors[key] = nil
         }
