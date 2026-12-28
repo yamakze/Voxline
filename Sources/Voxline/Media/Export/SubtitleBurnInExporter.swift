@@ -58,24 +58,24 @@ public enum BurnInError: LocalizedError, Equatable {
 public final class SubtitleBurnInPlan {
     public let asset: AVComposition
     public let videoComposition: AVVideoComposition
-    public let sourceURL: URL
+    public var sourceURL: URL { source.url }
     public let renderSize: CGSize
     public let sourceSize: CGSize
     public let duration: CMTime
-    fileprivate let sequence: SuperResolutionSequence?
-    fileprivate let captions: SubtitleEmbeddingExporter.Captions?
+    private let source: AVURLAsset
+    private var originalComposition: AVVideoComposition?
+    fileprivate let captions: VideoExportCaptions?
     private let hasScopedAccess: Bool
     private var accessReleased = false
     private let mediaLease: ManagedMediaLease?
 
-    fileprivate init(asset: AVComposition, videoComposition: AVVideoComposition, sourceSize: CGSize, sourceURL: URL,
-         sequence: SuperResolutionSequence?, captions: SubtitleEmbeddingExporter.Captions?, duration: CMTime, hasScopedAccess: Bool, mediaLease: ManagedMediaLease?) {
+    fileprivate init(asset: AVComposition, videoComposition: AVVideoComposition, sourceSize: CGSize, source: AVURLAsset,
+         captions: VideoExportCaptions?, duration: CMTime, hasScopedAccess: Bool, mediaLease: ManagedMediaLease?) {
         self.asset = asset
         self.videoComposition = videoComposition
-        self.sourceURL = sourceURL
+        self.source = source
         self.renderSize = videoComposition.renderSize
         self.sourceSize = sourceSize
-        self.sequence = sequence
         self.captions = captions
         self.duration = duration
         self.hasScopedAccess = hasScopedAccess
@@ -90,12 +90,15 @@ public final class SubtitleBurnInPlan {
 
     public func preview(atMilliseconds time: Int64, maximumSize: CGSize = .zero, original: Bool = false) async throws -> CGImage {
         // An interpolated composition includes an extra offset track. Compare against the original asset.
-        let previewAsset: AVAsset = original ? AVURLAsset(url: sourceURL) : asset
+        let previewAsset: AVAsset = original ? source : asset
         let generator = AVAssetImageGenerator(asset: previewAsset)
         if original {
-            generator.videoComposition = try await AVMutableVideoComposition.videoComposition(with: previewAsset) { request in
-                request.finish(with: request.sourceImage.cropped(to: CGRect(origin: .zero, size: request.renderSize)), context: nil)
+            if originalComposition == nil {
+                originalComposition = try await AVMutableVideoComposition.videoComposition(with: source) { request in
+                    request.finish(with: request.sourceImage.cropped(to: CGRect(origin: .zero, size: request.renderSize)), context: nil)
+                }
             }
+            generator.videoComposition = originalComposition
         } else {
             generator.videoComposition = videoComposition
         }
@@ -107,7 +110,6 @@ public final class SubtitleBurnInPlan {
             do { return try await generator.image(at: CMTime(value: time, timescale: 1000)) }
             catch {
                 try Task.checkCancellation()
-                if !original, let failure = sequence?.failure { throw failure }
                 throw error
             }
         } onCancel: { generator.cancelAllCGImageGeneration() }
@@ -155,17 +157,12 @@ public enum SubtitleBurnInExporter {
         guard identity.matchesContent(of: try inspection.identity(audioTrackID: identity.audioTrackID)) else {
             throw DomainValidationError.differentMedia
         }
+        let subtitles = options.enhancement?.subtitles ?? .burnedIn
+        let captions = subtitles == .none ? nil : try await VideoExportCaptions.snapshot(item.cues, media: identity, kind: options.kind)
         var renderer: BurnInTextRenderer?
-        var captions: SubtitleEmbeddingExporter.Captions?
-        switch options.enhancement?.subtitles ?? .burnedIn {
-        case .none: break
-        case .embedded:
-            captions = try SubtitleEmbeddingExporter.Captions(cues: SubtitleCue.clampedToMedia(item.cues, media: identity), kind: options.kind)
-        case .burnedIn:
-            guard !item.cues.isEmpty else { throw SubtitleExportError.emptyCues }
+        if subtitles == .burnedIn, let captions {
             guard options.fontSize.isFinite, options.fontSize > 0 else { throw EnhancementError.invalidGeometry }
-            let cues = try SubtitleCue.clampedToMedia(item.cues, media: identity)
-            renderer = try BurnInTextRenderer(cues: cues, options: options)
+            renderer = BurnInTextRenderer(captions: captions, fontSize: options.fontSize)
         }
         let source = AVURLAsset(url: bookmark.url)
         guard let video = try await source.loadTracks(withMediaType: .video).first,
@@ -190,7 +187,6 @@ public enum SubtitleBurnInExporter {
         let duration = try await composition.load(.duration)
         let videoComposition: AVVideoComposition
         let sourceSize: CGSize
-        var sequence: SuperResolutionSequence?
         if let enhancement = options.enhancement?.settings {
             let range = try await video.load(.timeRange)
             let step = try await video.load(.minFrameDuration)
@@ -209,7 +205,6 @@ public enum SubtitleBurnInExporter {
                 nextID: nextID, options: enhancement, mode: .export(downloadModel: downloadModel), overlay: renderer?.frame)
             videoComposition = instruction.composition()
             sourceSize = instruction.size
-            sequence = instruction.sequence
         } else {
             guard let renderer else { throw SubtitleExportError.emptyCues }
             let context = CIContext(options: [.cacheIntermediates: false])
@@ -232,43 +227,8 @@ public enum SubtitleBurnInExporter {
         try Task.checkCancellation()
         retained = true
         return SubtitleBurnInPlan(asset: composition, videoComposition: videoComposition, sourceSize: sourceSize,
-                                  sourceURL: bookmark.url, sequence: sequence,
-                                  captions: captions, duration: duration, hasScopedAccess: access, mediaLease: lease)
-    }
-
-    /// Decode the final MP4, including any subtitle remux. A dark scene in both movies is valid.
-    @concurrent
-    static func verifySuperResolution(movie: URL, source: URL, range: CMTimeRange,
-                                      beforeRemux: URL? = nil, visibleOutput: Bool = false) async throws {
-        func generator(_ url: URL) -> AVAssetImageGenerator {
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
-            generator.maximumSize = CGSize(width: 96, height: 96)
-            generator.requestedTimeToleranceBefore = .zero
-            generator.requestedTimeToleranceAfter = .zero
-            return generator
-        }
-        func peak(_ generator: AVAssetImageGenerator, at time: CMTime) async throws -> UInt8 {
-            try Task.checkCancellation()
-            let image = try await generator.image(at: time).image
-            return try image.peakGray()
-        }
-        let output = generator(movie)
-        let original = generator(source)
-        let offsets = [0.15, 0.5, 0.85].map { CMTimeMultiplyByFloat64(range.duration, multiplier: $0) }
-        var visible = 0
-        for offset in offsets {
-            if try await peak(output, at: offset) > 6 { return }
-            if try await peak(original, at: range.start + offset) > 32 { visible += 1 }
-        }
-        guard visible >= 2 else { return }
-        // Inspect the same offsets before subtitle embedding only if the finished MP4 is black.
-        if let beforeRemux {
-            let encoded = generator(beforeRemux)
-            for offset in offsets {
-                if try await peak(encoded, at: offset) > 6 { throw EnhancementError.blackRemux }
-            }
-        }
-        throw visibleOutput ? EnhancementError.blackEncoding : EnhancementError.blackFrames
+                                  source: source,
+                                  captions: subtitles == .embedded ? captions : nil, duration: duration, hasScopedAccess: access, mediaLease: lease)
     }
 
     @MainActor
@@ -339,15 +299,11 @@ public enum SubtitleBurnInExporter {
                         progress(encodingWeight + (1 - encodingWeight) * fraction)
                     }
             }
-            if let sequence = plan.sequence {
-                try await verifySuperResolution(movie: outputFile.temporaryURL, source: plan.sourceURL, range: exportRange,
-                    beforeRemux: plan.captions == nil ? nil : temporary, visibleOutput: sequence.visibleOutput)
-            }
             try outputFile.publish()
             progress(1)
         } catch {
             session.cancelExport()
-            try outputFile.discard(after: plan.sequence?.failure ?? error, failure: BurnInError.failure)
+            try outputFile.discard(after: error, failure: BurnInError.failure)
         }
     }
 }
@@ -368,10 +324,10 @@ final class BurnInTextRenderer: @unchecked Sendable {
     private let paragraphStyle: CTParagraphStyle
     private let textColor = CGColor(gray: 1, alpha: 1)
 
-    init(cues: [SubtitleCue], options: BurnInOptions) throws {
-        texts = try cues.map { try SubtitleExporter.subtitleText(for: $0, kind: options.kind) }
-        baseFontSize = options.fontSize
-        timeline = SubtitleTimeline(cues: cues)
+    init(captions: VideoExportCaptions, fontSize: Double) {
+        texts = captions.texts
+        baseFontSize = fontSize
+        timeline = captions.timeline
         var alignment = CTTextAlignment.center
         paragraphStyle = withUnsafePointer(to: &alignment) {
             CTParagraphStyleCreate([CTParagraphStyleSetting(spec: .alignment, valueSize: MemoryLayout<CTTextAlignment>.size, value: $0)], 1)

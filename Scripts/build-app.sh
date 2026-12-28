@@ -31,7 +31,20 @@ for index in "${!architectures[@]}"; do
     if [[ "$emit_localization" == "1" && "$index" -eq 0 ]]; then
         swift_flags+=(-Xswiftc -emit-localized-strings -Xswiftc -emit-localized-strings-path -Xswiftc "$localization_directory")
     fi
+    products=$(swift build --configuration "$configuration" --arch "$architecture" --show-bin-path)
+    if [[ "$products" == "$PWD/.build/out/Products/"* ]]; then
+        # Swift Build shares a product directory across architectures and emits
+        # localized strings in each target's intermediate directory.
+        for extra in "${architectures[@]:1}"; do swift_flags+=(--arch "$extra"); done
+        swift build "${swift_flags[@]}"
+        binary_directories+=("$products")
+        if [[ "$emit_localization" == "1" ]]; then
+            find ".build/out/Intermediates.noindex/Voxline.build/${products##*/}" \
+                -path "*/Objects-normal/$architecture/*.stringsdata" -exec cp {} "$localization_directory/" \;
+        fi
+        break
+    fi
     swift build "${swift_flags[@]}"
-    binary_directories+=("$(swift build --configuration "$configuration" --arch "$architecture" --show-bin-path)")
+    binary_directories+=("$products")
 done
 python3 Scripts/lib/package-app.py "$configuration" "${binary_directories[@]}"

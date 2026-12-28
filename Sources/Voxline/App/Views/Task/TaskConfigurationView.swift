@@ -108,7 +108,7 @@ public struct TaskConfigurationView: View {
             #endif
         }
         .task {
-            if #available(macOS 26, iOS 26, *) {
+            if #available(iOS 26, *) {
                 session.speechLanguages = await AppleSpeechProvider.supportedLanguages
             }
         }
@@ -351,7 +351,7 @@ public struct TaskConfigurationView: View {
                         Text(L("OpenAI")).tag(TranscriptionSettings.Provider.openAICompatible)
                     }
                     if session.transcriptionProvider == .appleSpeech {
-                        if #available(macOS 26, iOS 26, *) {
+                        if #available(iOS 26, *) {
                             AppleSpeechSettings(session: session)
                         } else {
                             Text(AppleSpeechError.unavailable.localizedDescription)

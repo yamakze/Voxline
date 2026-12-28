@@ -95,7 +95,10 @@ struct SubtitleBurnInTests {
         }
     }
 
-    @Test func anamorphicVideoHasMatchingPreviewAndEncodedFrameGeometry() async throws {
+    // Opt in on a device with the Apple model installed. Never download it during tests.
+    @Test(arguments: ProcessInfo.processInfo.environment["VOXLINE_TEST_APPLE_SR"] == "1"
+        ? [VideoEnhancement.Engine.coreImage, .apple] : [.coreImage])
+    func anamorphicVideoHasMatchingPreviewAndEncodedFrameGeometry(engine: VideoEnhancement.Engine) async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -111,7 +114,7 @@ struct SubtitleBurnInTests {
         options.kind = .source
         options.enhancement = .init()
         options.enhancement?.subtitles = .embedded
-        // Exercise the 4× composition and H.264 pipeline even on hosts without the Apple model.
+        options.enhancement?.settings.engine = engine
         options.enhancement?.settings.scale = 4
         let plan = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
         defer { plan.releaseAccess() }
@@ -131,69 +134,31 @@ struct SubtitleBurnInTests {
         }
     }
 
-    @Test nonisolated func superResolutionRecoversBrokenHistoryAndPreservesRealBlackScenes() async throws {
+    @Test nonisolated func superResolutionPreservesRGBWithUndefinedAlpha() throws {
         let context = CIContext()
         let rect = CGRect(x: 0, y: 0, width: 320, height: 180)
-        let white = CIImage(color: .white).cropped(to: rect)
-        let black = CIImage(color: .black).cropped(to: rect)
-        func buffer(_ image: CIImage, format: OSType) throws -> CVPixelBuffer {
-            var buffer: CVPixelBuffer?
-            let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()]
-            try #require(CVPixelBufferCreate(nil, 320, 180, format, attributes as CFDictionary, &buffer) == kCVReturnSuccess)
-            let frame = try #require(buffer)
-            try context.renderVideoFrame(image, to: frame)
-            return frame
-        }
-        let bright = try buffer(white, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-        let dark = try buffer(black, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
-        let sequence = SuperResolutionSequence()
-        var modes = [Bool]()
-        let result = try await sequence.upscale(bright, source: white, context: context, hasReference: true) { independent in
-            modes.append(independent)
-            return independent ? bright : dark
-        }
-        #expect(result.pixelBuffer === bright)
-        _ = try await sequence.upscale(bright, source: white, context: context, hasReference: true) { independent in
-            modes.append(independent)
-            return bright
-        }
-        #expect(modes == [false, true, true])
-        sequence.begin()
-        _ = try await sequence.upscale(dark, source: black, context: context, hasReference: false) { independent in
-            modes.append(independent)
-            return dark
-        }
-        #expect(modes == [false, true, true, false])
-        await #expect(throws: EnhancementError.blackScaler) {
-            try await sequence.upscale(bright, source: white, context: context, hasReference: false) { independent in
-                modes.append(independent)
-                return dark
+        let color = CIImage(color: CIColor(red: 0.75, green: 0.5, blue: 0.25)).cropped(to: rect)
+        var buffer: CVPixelBuffer?
+        let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()]
+        try #require(CVPixelBufferCreate(nil, 320, 180, kCVPixelFormatType_64RGBAHalf, attributes as CFDictionary, &buffer) == kCVReturnSuccess)
+        let output = try #require(buffer)
+        try context.renderVideoFrame(color, to: output)
+        let reference = try #require(context.createCGImage(CIImage(cvPixelBuffer: output), from: rect))
+        let expected = try Self.pixels(reference).prefix(4)
+        try #require(CVPixelBufferLockBaseAddress(output, []) == kCVReturnSuccess)
+        do {
+            defer { CVPixelBufferUnlockBaseAddress(output, []) }
+            let bytes = try #require(CVPixelBufferGetBaseAddress(output))
+            for y in 0..<180 {
+                let row = bytes.advanced(by: y * CVPixelBufferGetBytesPerRow(output)).assumingMemoryBound(to: UInt16.self)
+                for x in 0..<320 { row[4 * x + 3] = 0xffff }
             }
         }
-        #expect(modes == [false, true, true, false, false])
-        #expect(sequence.failure == .blackScaler)
-        sequence.begin()
-        #expect(sequence.failure == nil)
-        await #expect(throws: EnhancementError.blackInput) {
-            try await sequence.upscale(dark, source: white, context: context, hasReference: false) { _ in dark }
-        }
-        sequence.begin()
-        let stills = SuperResolutionSequence(imageMode: VideoEnhancement().appleImageMode)
-        var stillModes = [Bool]()
-        await #expect(throws: EnhancementError.blackScaler) {
-            try await stills.upscale(bright, source: white, context: context, hasReference: false) { independent in
-                stillModes.append(independent)
-                return dark
-            }
-        }
-        #expect(stillModes == [true])
-        let frame = try buffer(white, format: kCVPixelFormatType_32BGRA)
-        try sequence.checkComposite(frame, image: white, context: context)
-        #expect(sequence.visibleOutput)
-        try context.renderVideoFrame(black, to: frame)
-        #expect(throws: EnhancementError.blackComposite) {
-            try sequence.checkComposite(frame, image: white, context: context)
-        }
+        let image = try CIImage.superResolutionOutput(output)
+        let rendered = try #require(context.createCGImage(image, from: rect))
+        let actual = try Self.pixels(rendered).prefix(4)
+        #expect(expected[0] > expected[1] && expected[1] > expected[2])
+        for (a, b) in zip(actual, expected) { #expect(abs(Int(a) - Int(b)) <= 1) }
     }
 
     @Test func synchronizedRenderPreservesVisiblePixelsAcrossVideoBuffers() throws {
@@ -210,34 +175,6 @@ struct SubtitleBurnInTests {
         }
         let result = try #require(context.createCGImage(input, from: image.extent))
         #expect(try Self.pixels(result).allSatisfy { $0 > 220 })
-    }
-
-    @Test func superResolutionCheckDistinguishesBlackOutputFromBlackSource() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let store = LocalMediaStore(directory: root.appending(path: "access"))
-        _ = try await fixture(store: store, inspector: MediaInspector(), directory: root, repeatCount: 1, motion: true)
-        let sourceURL = root.appending(path: "input.mov")
-        let source = AVURLAsset(url: sourceURL)
-        let black = root.appending(path: "black.mp4")
-        let export = try #require(AVAssetExportSession(asset: source, presetName: AVAssetExportPresetHighestQuality))
-        export.videoComposition = try await AVMutableVideoComposition.videoComposition(with: source) { request in
-            request.finish(with: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: request.renderSize)), context: nil)
-        }
-        try await export.export(to: black, as: .mp4)
-        let range = CMTimeRange(start: .zero, duration: try await source.load(.duration))
-        try await SubtitleBurnInExporter.verifySuperResolution(movie: sourceURL, source: sourceURL, range: range)
-        try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: black, range: range)
-        await #expect(throws: EnhancementError.blackRemux) {
-            try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: sourceURL, range: range, beforeRemux: sourceURL)
-        }
-        await #expect(throws: EnhancementError.blackEncoding) {
-            try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: sourceURL, range: range, beforeRemux: black, visibleOutput: true)
-        }
-        await #expect(throws: EnhancementError.blackFrames) {
-            try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: sourceURL, range: range)
-        }
     }
 
     @Test func irregularFrameSpacingRejectsOnlyInterpolation() async throws {

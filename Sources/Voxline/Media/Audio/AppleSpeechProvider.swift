@@ -30,7 +30,7 @@ extension TranscriptionEvidence {
     }
 }
 
-@available(macOS 26, iOS 26, *)
+@available(iOS 26, *)
 public struct AppleSpeechProvider: TranscriptionProvider {
     private let settings: TranscriptionSettings
     private let progress: @Sendable (TranscriptionProgress) -> Void

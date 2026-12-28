@@ -57,7 +57,7 @@ metadata = {
     "CFBundleVersion": version,
     "CFBundleIconFile": "AppIcon",
     "CFBundleIconName": "AppIcon",
-    "LSMinimumSystemVersion": "15.0",
+    "LSMinimumSystemVersion": "26.0",
     "NSHighResolutionCapable": True,
     "NSPrincipalClass": "NSApplication",
     "SUFeedURL": "https://github.com/yamakze/Voxline/releases/latest/download/appcast.xml",

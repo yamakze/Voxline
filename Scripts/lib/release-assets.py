@@ -29,7 +29,7 @@ if command == "macos" and len(sys.argv) == 3:
     architectures = subprocess.check_output(["lipo", "-archs", str(app / "Contents" / "MacOS" / "Voxline")], text=True).strip()
     signing = "Developer ID signed and notarized" if mode == "notarized" else "ad-hoc signed; not notarized"
     (output / "PACKAGE_NOTES.md").write_text(
-        f"## Downloads\n\n- macOS 15+: `Voxline-{version}.zip` ({architectures}; {signing}).\n"
+        f"## Downloads\n\n- macOS 26+: `Voxline-{version}.zip` ({architectures}; {signing}).\n"
         f"- iOS / iPadOS 18+: `Voxline-iOS-{version}.ipa` (unsigned; sign with AltStore, SideStore or Xcode).\n"
         "- `SHA256SUMS.txt`: download integrity checksums.\n\n"
         "Keep the same signing account and Bundle ID when reinstalling the IPA to preserve app data.\n"

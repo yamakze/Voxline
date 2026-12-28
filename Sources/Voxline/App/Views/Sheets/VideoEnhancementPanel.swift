@@ -64,11 +64,6 @@ struct VideoEnhancementPanel: View {
             }
             if session.enhancementError == .modelRequired || session.enhancementError == .modelDownloadFailed {
                 Button(L("下载 Apple 模型并预览")) { session.refreshPreview(downloadModel: true) }.disabled(busy)
-            } else if session.enhancementError == .blackScaler && !video.settings.appleImageMode {
-                Button(L("改用逐帧图像模式并预览")) {
-                    session.options.enhancement?.settings.appleImageMode = true
-                    session.refreshPreview()
-                }.disabled(busy)
             } else if let sample = session.sample {
                 VStack(spacing: 4) {
                     #if os(macOS)
@@ -119,7 +114,7 @@ struct VideoEnhancementPanel: View {
                     adjustment(L("饱和度"), $video.settings.saturation, 0...1.5)
                 } else {
                     Toggle(L("Apple 逐帧图像模式"), isOn: $video.settings.appleImageMode)
-                    Text(L("逐帧处理可能出现闪烁。关闭后使用视频模型，部分设备可能出现黑屏。"))
+                    Text(L("默认使用视频模型。逐帧处理可能出现闪烁。"))
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Toggle(L("智能补帧至 60 fps"), isOn: $video.settings.interpolate).disabled(!VideoEnhancement.supportsInterpolation)

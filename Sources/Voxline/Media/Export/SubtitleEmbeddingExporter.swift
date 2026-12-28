@@ -18,6 +18,21 @@ public enum SubtitleEmbeddingError: LocalizedError {
     }
 }
 
+/// Freeze the same cue boundaries and text for a selectable track or a rendered overlay.
+struct VideoExportCaptions: Sendable {
+    let timeline: SubtitleTimeline
+    let texts: [String]
+
+    @concurrent
+    static func snapshot(_ cues: [SubtitleCue], media: MediaIdentity, kind: SRTOutputKind) async throws -> Self {
+        try Task.checkCancellation()
+        let clipped = try SubtitleCue.clampedToMedia(cues, media: media)
+        guard !clipped.isEmpty else { throw SubtitleExportError.emptyCues }
+        let texts = try clipped.map { try SubtitleExporter.subtitleText(for: $0, kind: kind) }
+        return Self(timeline: SubtitleTimeline(cues: clipped), texts: texts)
+    }
+}
+
 /// Remux encoded media and one selectable tx3g track without drawing into video frames.
 public enum SubtitleEmbeddingExporter {
     @MainActor
@@ -36,8 +51,7 @@ public enum SubtitleEmbeddingExporter {
         }
         let inspection = try await inspector.inspect(bookmark.url)
         guard identity.matchesContent(of: try inspection.identity(audioTrackID: identity.audioTrackID)) else { throw MediaAccessError.fileChanged }
-        let cues = try SubtitleCue.clampedToMedia(item.cues, media: identity)
-        let captions = try Captions(cues: cues, kind: kind)
+        let captions = try await VideoExportCaptions.snapshot(item.cues, media: identity, kind: kind)
         let output = try VideoExportDestination(destination: destination, source: bookmark.url, allowOverwrite: allowOverwrite)
         try await remux(captions, sourceURL: bookmark.url, audioTrackID: identity.audioTrackID,
                         outputFile: output, languageTag: languageTag, progress: progress)
@@ -45,20 +59,9 @@ public enum SubtitleEmbeddingExporter {
         progress(1)
     }
 
-    struct Captions: Sendable {
-        let timeline: SubtitleTimeline
-        let texts: [String]
-
-        init(cues: [SubtitleCue], kind: SRTOutputKind) throws {
-            guard !cues.isEmpty else { throw SubtitleExportError.emptyCues }
-            timeline = SubtitleTimeline(cues: cues)
-            texts = try cues.map { try SubtitleExporter.subtitleText(for: $0, kind: kind) }
-        }
-    }
-
     /// Stage the original tracks or the encoded enhancement for validation before publication.
     @concurrent
-    static func remux(_ captions: Captions, sourceURL: URL, audioTrackID: CMPersistentTrackID,
+    static func remux(_ captions: VideoExportCaptions, sourceURL: URL, audioTrackID: CMPersistentTrackID,
                       outputFile: VideoExportDestination, languageTag: String, startMilliseconds: Int64 = 0,
                       progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
         try Task.checkCancellation()

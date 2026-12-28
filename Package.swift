@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "Voxline",
     defaultLocalization: "zh-Hans",
-    platforms: [.macOS(.v15)],
+    platforms: [.macOS(.v26)],
     products: [.executable(name: "Voxline", targets: ["VoxlineApp"])],
     dependencies: [
         .package(url: "https://github.com/argmaxinc/argmax-oss-swift", revision: "1e2a163736dfa5a198e637ae44c114e1c6d5cc2d"),

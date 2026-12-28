@@ -301,8 +301,6 @@ struct TaskProcessingQueueTests {
             #expect(failure.cause as? AppleSpeechError == .unavailable)
             #expect(failure.evidence.settings == settings)
             #expect(failure.evidence.outcome == .failed)
-        } catch AppleSpeechError.unavailable {
-            if #available(macOS 26, iOS 26, *) { Issue.record("Missing Apple Speech failure evidence") }
         }
     }
 

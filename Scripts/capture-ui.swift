@@ -299,9 +299,7 @@ func captureSimulator(_ options: CaptureOptions) throws {
         guard NSWorkspace.shared.frontmostApplication?.processIdentifier == application.processIdentifier else {
             throw CaptureFailure("Voxline lost foreground focus; stop capture to avoid including another application")
         }
-        guard #available(macOS 15.2, *) else { throw CaptureFailure("Native window-region capture requires macOS 15.2 or later") }
-        // A sheet's desktopIndependentWindow filter can capture its parent on macOS 15.
-        // Capture its actual visible screen rectangle instead, including native window corners.
+        // Capture the focused sheet's visible screen rectangle, including native window corners.
         let image = try await SCScreenshotManager.captureImage(in: bounds(focused))
         let file = page + ".png"
         let url = output.appendingPathComponent(file)

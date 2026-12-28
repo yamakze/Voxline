@@ -24,7 +24,7 @@ enum AppleSubtitleTranslationError: Error, LocalizedError, Equatable {
     }
 }
 
-/// View sessions stay inside the stable root's translationTask on macOS 15 / iOS 18.
+/// View sessions stay inside the stable root's translationTask.
 /// Cancelling a queue request waits for the SDK call to end before releasing the queue.
 @MainActor @Observable
 final class AppleTranslationCoordinator {
@@ -118,7 +118,7 @@ final class AppleTranslationCoordinator {
             guard await LanguageAvailability().status(from: current.source, to: current.target) == .installed else {
                 throw AppleSubtitleTranslationError.languagesNotInstalled
             }
-            if #available(macOS 26, iOS 26, *) {
+            if #available(iOS 26, *) {
                 session = TranslationSession(installedSource: current.source, target: current.target)
                 cancelSession = { session.cancel() }
             } else { session = viewSession }

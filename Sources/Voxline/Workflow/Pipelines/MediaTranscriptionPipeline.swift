@@ -78,7 +78,7 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
         switch settings.provider {
         case .appleSpeech:
             // Fail explicitly when unavailable instead of silently falling back to another transcription engine.
-            guard #available(macOS 26, iOS 26, *) else { throw AppleSpeechError.unavailable }
+            guard #available(iOS 26, *) else { throw AppleSpeechError.unavailable }
             provider = try AppleSpeechProvider(settings: settings, progress: progress)
         case .openAICompatible:
             provider = try CloudTranscriptionProvider(

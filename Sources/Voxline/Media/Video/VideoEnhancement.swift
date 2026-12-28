@@ -8,7 +8,7 @@ import VoxlineCore
 public struct VideoEnhancement: Sendable, Equatable {
     public enum Engine: Sendable { case coreImage, apple }
     public var engine: Engine = .coreImage
-    public var appleImageMode = true
+    public var appleImageMode = false
     public var scale = 2
     public var noiseReduction = 0.005
     public var sharpness = 1.0
@@ -36,7 +36,7 @@ public struct VideoEnhancement: Sendable, Equatable {
 
     public static var appleScales: [Int] {
         #if !targetEnvironment(simulator)
-        if #available(macOS 26, iOS 26, *), VTSuperResolutionScalerConfiguration.isSupported {
+        if #available(iOS 26, *), VTSuperResolutionScalerConfiguration.isSupported {
             return VTSuperResolutionScalerConfiguration.supportedScaleFactors.filter { $0 > 1 }
         }
         #endif
@@ -45,18 +45,14 @@ public struct VideoEnhancement: Sendable, Equatable {
 
     public static var supportsRealtime: Bool {
         #if !targetEnvironment(simulator)
-        if #available(macOS 26, iOS 26, *) { return VTLowLatencySuperResolutionScalerConfiguration.isSupported }
+        if #available(iOS 26, *) { return VTLowLatencySuperResolutionScalerConfiguration.isSupported }
         #endif
         return false
     }
 
     public static var supportsInterpolation: Bool {
         #if !targetEnvironment(simulator)
-        if #available(macOS 26, iOS 26, *) { return VTFrameRateConversionConfiguration.isSupported }
-        #if os(macOS)
-        // The 26 SDK declares isSupported for 15.4, but macOS 15 implements only processorSupported.
-        if #available(macOS 15.4, *) { return VTFrameRateConversionConfiguration.processorSupported }
-        #endif
+        if #available(iOS 26, *) { return VTFrameRateConversionConfiguration.isSupported }
         #endif
         return false
     }
@@ -65,7 +61,6 @@ public struct VideoEnhancement: Sendable, Equatable {
 public enum EnhancementError: LocalizedError, Equatable {
     case videoRequired, unsupportedColor, invalidGeometry
     case unsupported, interpolation, modelRequired, modelDownloadFailed, downloading, buffer
-    case blackFrames, blackInput, blackScaler, blackComposite, blackEncoding, blackRemux
     public var errorDescription: String? {
         switch self {
         case .videoRequired: String(localized: "请选取包含视频轨的媒体。", bundle: voxlineLocalizationBundle)
@@ -76,115 +71,8 @@ public enum EnhancementError: LocalizedError, Equatable {
         case .modelRequired: String(localized: "需要先下载 Apple 超分模型。", bundle: voxlineLocalizationBundle)
         case .downloading: String(localized: "系统正在下载超分模型，完成后请重新预览。", bundle: voxlineLocalizationBundle)
         case .modelDownloadFailed: String(localized: "Apple 超分模型下载失败（-19743）。请检查网络后重试。", bundle: voxlineLocalizationBundle)
-        case .blackFrames: String(localized: "超分成品抽检为黑屏，原片有画面。未确认合成器收到有效视频帧。", bundle: voxlineLocalizationBundle)
-        case .blackInput: String(localized: "原画有画面，但写入 Apple 超分的输入缓冲区为黑屏。", bundle: voxlineLocalizationBundle)
-        case .blackScaler: String(localized: "Apple 超分输入缓冲区有画面，输出缓冲区为黑屏。", bundle: voxlineLocalizationBundle)
-        case .blackComposite: String(localized: "Apple 超分帧正常，写入视频合成缓冲区后变黑。", bundle: voxlineLocalizationBundle)
-        case .blackEncoding: String(localized: "合成画面正常，编码后的视频抽检为黑屏。请尝试另一种编码。", bundle: voxlineLocalizationBundle)
-        case .blackRemux: String(localized: "增强视频有画面，内封字幕后抽检为黑屏。", bundle: voxlineLocalizationBundle)
         case .buffer: String(localized: "无法创建或处理视频帧，请检查视频尺寸和可用内存。", bundle: voxlineLocalizationBundle)
         }
-    }
-}
-
-extension CGImage {
-    func peakGray() throws -> UInt8 {
-        var pixels = [UInt8](repeating: 0, count: self.width * self.height)
-        try pixels.withUnsafeMutableBytes { bytes in
-            guard let canvas = CGContext(data: bytes.baseAddress, width: self.width, height: self.height,
-                bitsPerComponent: 8, bytesPerRow: self.width, space: CGColorSpaceCreateDeviceGray(),
-                bitmapInfo: CGImageAlphaInfo.none.rawValue) else { throw EnhancementError.buffer }
-            canvas.draw(self, in: CGRect(x: 0, y: 0, width: self.width, height: self.height))
-        }
-        return pixels.max() ?? 0
-    }
-}
-
-/// Only the serialized compositor mutates frame history. Preserve the failure across
-/// AVFoundation's NSError wrapping so the sheet can report the stage that lost the picture.
-final class SuperResolutionSequence: Sendable {
-    private struct State {
-        var independent = false
-        var frames = 0
-        var failure: EnhancementError?
-        var visibleOutput = false
-    }
-    private let state = Mutex(State())
-    private let imageMode: Bool
-    init(imageMode: Bool = false) { self.imageMode = imageMode }
-    var failure: EnhancementError? { state.withLock { $0.failure } }
-    var visibleOutput: Bool { state.withLock { $0.visibleOutput } }
-
-    func begin() { state.withLock { $0 = State() } }
-
-    // Inspect the actual buffers crossing the VideoToolbox boundary. Rendering the
-    // source CIImage alone cannot tell whether its conversion into a pool buffer worked.
-    func upscale(_ input: CVPixelBuffer, source: CIImage, context: CIContext, hasReference: Bool,
-                 render: (Bool) async throws -> CVPixelBuffer) async throws -> CIImage {
-        let (independent, check) = state.withLock { state in
-            defer { state.frames += 1 }
-            return (imageMode || state.independent, state.frames < 4 || state.frames.isMultiple(of: 30))
-        }
-        let output = try await render(independent)
-        guard check, try peak(output, context) <= 6 else { return CIImage(cvPixelBuffer: output) }
-        let inputPeak = try peak(input, context)
-        if inputPeak <= 6, try imagePeak(source, context) > 32 {
-            state.withLock { $0.failure = .blackInput }
-            throw EnhancementError.blackInput
-        }
-        guard inputPeak > 32 else { return CIImage(cvPixelBuffer: output) }
-        // Only a temporal submission can benefit from dropping its references.
-        if hasReference && !independent {
-            let retry = try await render(true)
-            if try peak(retry, context) > 6 {
-                state.withLock { $0.independent = true }
-                return CIImage(cvPixelBuffer: retry)
-            }
-        }
-        state.withLock { $0.failure = .blackScaler }
-        throw EnhancementError.blackScaler
-    }
-
-    func checkComposite(_ output: CVPixelBuffer, image: CIImage, context: CIContext) throws {
-        let frames = state.withLock { $0.frames }
-        guard frames <= 4 || frames % 30 == 1 else { return }
-        if try peak(output, context) > 6 {
-            state.withLock { $0.visibleOutput = true }
-        } else if try imagePeak(image, context) > 32 {
-            state.withLock { $0.failure = .blackComposite }
-            throw EnhancementError.blackComposite
-        }
-    }
-
-    private func peak(_ buffer: CVPixelBuffer, _ context: CIContext) throws -> UInt8 {
-        let format = CVPixelBufferGetPixelFormatType(buffer)
-        let bgra = format == kCVPixelFormatType_32BGRA
-        let limited = format == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
-        guard bgra || limited || format == kCVPixelFormatType_420YpCbCr8BiPlanarFullRange else {
-            return try imagePeak(CIImage(cvPixelBuffer: buffer), context)
-        }
-        guard CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess else { throw EnhancementError.buffer }
-        defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
-        let strideBytes = bgra ? CVPixelBufferGetBytesPerRow(buffer) : CVPixelBufferGetBytesPerRowOfPlane(buffer, 0)
-        guard let base = bgra ? CVPixelBufferGetBaseAddress(buffer) : CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
-        else { throw EnhancementError.buffer }
-        let width = CVPixelBufferGetWidth(buffer), height = CVPixelBufferGetHeight(buffer)
-        var maximum: UInt8 = 0
-        for y in stride(from: 0, to: height, by: max(1, height / 36)) {
-            let row = base.advanced(by: y * strideBytes).assumingMemoryBound(to: UInt8.self)
-            for x in stride(from: 0, to: width, by: max(1, width / 64)) {
-                let value = bgra ? max(row[x*4], row[x*4+1], row[x*4+2]) : row[x]
-                maximum = max(maximum, value)
-            }
-        }
-        return limited ? max(16, maximum) - 16 : maximum
-    }
-
-    private func imagePeak(_ image: CIImage, _ context: CIContext) throws -> UInt8 {
-        let small = image.transformed(by: CGAffineTransform(scaleX: 64 / image.extent.width, y: 36 / image.extent.height))
-        guard let sample = context.createCGImage(small, from: CGRect(x: 0, y: 0, width: 64, height: 36))
-        else { throw EnhancementError.buffer }
-        return try sample.peakGray()
     }
 }
 
@@ -209,7 +97,6 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
     private let pending = Mutex<Task<Void, Never>?>(nil)
     private let filters: [any NativeFrameFilter]
     private var lastBatch: CompositionBatch?
-    let sequence: SuperResolutionSequence?
 
     @MainActor init(track: AVAssetTrack, sourceID: CMPersistentTrackID, duration: CMTime, range: CMTimeRange, step: CMTime, nextID: CMPersistentTrackID?,
          options: VideoEnhancement, mode: Mode, overlay: (@Sendable (CIImage, Double) throws -> CIImage)? = nil) async throws {
@@ -228,8 +115,6 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
             .concatenating(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -bounds.minX, ty: bounds.maxY))
             .concatenating(CGAffineTransform(scaleX: size.width / bounds.width, y: size.height / bounds.height))
         self.overlay = overlay
-        if case .export = mode, options.engine == .apple { sequence = SuperResolutionSequence(imageMode: options.appleImageMode) }
-        else { sequence = nil }
         context = CIContext(options: [.cacheIntermediates: false])
         self.options = options
         self.step = step
@@ -238,7 +123,7 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
         timeRange = CMTimeRange(start: .zero, duration: duration)
         self.sourceID = sourceID
         requiredSourceTrackIDs = [sourceID, nextID].compactMap { $0.map { NSNumber(value: $0) } }
-        filters = try await nativeFilters(size: size, options: options, mode: mode, sequence: sequence)
+        filters = try await nativeFilters(size: size, options: options, mode: mode)
     }
 
     func composition() -> AVVideoComposition {
@@ -262,12 +147,8 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
                     return
                 }
                 do {
-                    // A still, a trial and a full export each start a new temporal sequence.
-                    if let sequence, lastBatch !== batch {
-                        sequence.begin()
-                        if lastBatch != nil {
-                            for filter in filters { try filter.restartSequence() }
-                        }
+                    if lastBatch !== batch {
+                        for filter in filters { filter.resetReferences() }
                         lastBatch = batch
                     }
                     try await render(request)
@@ -289,12 +170,7 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
             image = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: request.renderContext.size))
         }
         let rendered = try overlay?(image, time.seconds) ?? image
-        if let sequence {
-            try context.renderVideoFrame(rendered, to: output)
-            try sequence.checkComposite(output, image: rendered, context: context)
-        } else {
-            context.render(rendered, to: output)
-        }
+        context.render(rendered, to: output)
         request.finish(withComposedVideoFrame: output)
     }
 
@@ -312,16 +188,18 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
                 .clampedToExtent().transformed(by: display).cropped(to: rect)
         }
         var image = try orientedFrame(source)
-        let index = CMTimeGetSeconds(time - sourceRange.start) / step.seconds
-        let start = sourceRange.start + CMTimeMultiply(step, multiplier: Int32(floor(index)))
-        let phase = Float(index - floor(index))
-        var next: CIImage?
-        if let nextID, phase > 0.0001, phase < 0.9999, time + step < sourceRange.end,
-           let buffer = request.sourceFrame(byTrackID: nextID) {
-            next = try orientedFrame(buffer)
-        }
-        for filter in filters {
-            image = try await filter.process(image, next: next, phase: phase, start: start, time: time, step: step, context: context)
+        if !filters.isEmpty {
+            let index = (time - sourceRange.start).seconds / step.seconds
+            let start = sourceRange.start + CMTimeMultiply(step, multiplier: Int32(floor(index)))
+            let phase = Float(index - floor(index))
+            var next: CIImage?
+            if let nextID, phase > 0.0001, phase < 0.9999, time + step < sourceRange.end,
+               let buffer = request.sourceFrame(byTrackID: nextID) {
+                next = try orientedFrame(buffer)
+            }
+            for filter in filters {
+                image = try await filter.process(image, next: next, phase: phase, start: start, time: time, step: step, context: context)
+            }
         }
         if options.engine == .coreImage {
             if options.noiseReduction > 0 {

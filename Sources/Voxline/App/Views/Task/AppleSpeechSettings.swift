@@ -2,7 +2,7 @@ import Speech
 import SwiftUI
 import VoxlineMedia
 
-@available(macOS 26, iOS 26, *)
+@available(iOS 26, *)
 struct AppleSpeechSettings: View {
     @Bindable var session: TaskConfigurationSession
     @State private var status: AssetInventory.Status?

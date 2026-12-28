@@ -86,8 +86,6 @@ final class SubtitleBurnInSession: VideoExportSession {
         enhancementError = nil
         isPreparing = true
         errorMessage = nil
-        exportedURL = nil
-        temporaryExport = nil
         operation = Task { @MainActor in
             defer { isPreparing = false; operation = nil }
             do {
@@ -98,10 +96,14 @@ final class SubtitleBurnInSession: VideoExportSession {
                 }
                 guard let plan else { throw EnhancementError.invalidGeometry }
                 let limit = zoom == .fit ? CGSize(width: 1280, height: 720) : .zero
+                let time = previewTime
+                async let enhanced = plan.preview(atMilliseconds: time, maximumSize: limit)
                 if options.enhancement != nil, originalImage == nil {
-                    originalImage = try await plan.preview(atMilliseconds: previewTime, maximumSize: limit, original: true)
+                    let original = try await plan.preview(atMilliseconds: time, maximumSize: limit, original: true)
+                    try Task.checkCancellation()
+                    originalImage = original
                 }
-                let image = try await plan.preview(atMilliseconds: previewTime, maximumSize: limit)
+                let image = try await enhanced
                 try Task.checkCancellation()
                 previewImage = image
             } catch {

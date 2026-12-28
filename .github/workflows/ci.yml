@@ -50,7 +50,7 @@ jobs:
   macos:
     needs: plan
     if: needs.plan.outputs.scope != 'release'
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 30
     env:
       SWIFTPM_DEPS: |

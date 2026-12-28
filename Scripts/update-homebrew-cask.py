@@ -40,7 +40,7 @@ cask "voxline" do
     strategy :github_latest
   end
 
-{auto_updates}  depends_on macos: :sequoia
+{auto_updates}  depends_on macos: :tahoe
 
   app "Voxline.app"
 end

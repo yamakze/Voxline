@@ -75,10 +75,14 @@ struct ExportSessionIntegrationTests {
         while session.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
         try #require(session.originalImage === original && session.previewImage != nil)
         let file = try TemporaryExportFile(fileName: session.fileName)
-        session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false)
+        session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
         while session.isExporting { try await Task.sleep(for: .milliseconds(10)) }
         #expect(session.errorMessage == nil && session.exportedURL == file.url)
         #expect(session.plan == nil && session.previewImage == nil && session.originalImage == nil)
+        session.position = 0.25
+        session.refreshPreview()
+        while session.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(session.previewImage != nil && session.temporaryExport === file && session.exportedURL == file.url)
     }
 
     @Test(.timeLimit(.minutes(1))) func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {

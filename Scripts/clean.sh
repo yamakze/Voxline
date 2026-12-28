@@ -23,7 +23,7 @@ if [[ "${1:-}" != simulator ]]; then
         rm -rf "$path"/{arm64,x86_64}-apple-macosx "$path"/{debug,release,plugins} \
             "$path"/{debug,release,plugin-tools}.yaml "$path"/build.db
     done
-    rm -rf .build/{localization,packaging}
+    rm -rf .build/{localization,packaging,out}
 fi
 # Preserve SourcePackages so the next preview works offline.
 for platform in "${platforms[@]}"; do

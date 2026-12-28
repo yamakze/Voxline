@@ -11,19 +11,33 @@ extension CIContext {
     }
 }
 
+extension CIImage {
+    static func superResolutionOutput(_ buffer: CVPixelBuffer) throws -> CIImage {
+        let image = CIImage(cvPixelBuffer: buffer)
+        guard CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_64RGBAHalf else { return image }
+        // VideoToolbox can leave half-float alpha at 0xffff (NaN). Normalize before
+        // color matching without modifying the buffer used as the next frame's reference.
+        let raw = CIImage(cvPixelBuffer: buffer, options: [.colorSpace: NSNull()])
+        guard let space = image.colorSpace,
+              let matched = raw.settingAlphaOne(in: raw.extent).matchedToWorkingSpace(from: space)
+        else { throw EnhancementError.buffer }
+        return matched
+    }
+}
+
 protocol NativeFrameFilter: Sendable {
-    func restartSequence() throws
+    func resetReferences()
     func process(_ image: CIImage, next: CIImage?, phase: Float, start: CMTime, time: CMTime, step: CMTime, context: CIContext) async throws -> CIImage
 }
 
 // Model loading and session startup must stay off the main actor.
 @concurrent
-func nativeFilters(size: CGSize, options: VideoEnhancement, mode: EnhancementInstruction.Mode, sequence: SuperResolutionSequence?) async throws -> [any NativeFrameFilter] {
+func nativeFilters(size: CGSize, options: VideoEnhancement, mode: EnhancementInstruction.Mode) async throws -> [any NativeFrameFilter] {
     var filters: [any NativeFrameFilter] = []
     #if !targetEnvironment(simulator)
     let w = Int(size.width), h = Int(size.height)
     if options.interpolate {
-        guard #available(macOS 15.4, iOS 26, *), VideoEnhancement.supportsInterpolation,
+        guard #available(iOS 26, *), VideoEnhancement.supportsInterpolation,
               let config = VTFrameRateConversionConfiguration(frameWidth: w, frameHeight: h, usePrecomputedFlow: false,
                   qualityPrioritization: .normal, revision: VTFrameRateConversionConfiguration.defaultRevision)
         else { throw EnhancementError.interpolation }
@@ -31,7 +45,7 @@ func nativeFilters(size: CGSize, options: VideoEnhancement, mode: EnhancementIns
     }
     if options.engine == .apple {
         // Fail explicitly when Apple super-resolution is unavailable instead of silently falling back to Core Image.
-        guard #available(macOS 26, iOS 26, *) else { throw EnhancementError.unsupported }
+        guard #available(iOS 26, *) else { throw EnhancementError.unsupported }
         switch mode {
         case .playback:
             guard VTLowLatencySuperResolutionScalerConfiguration.isSupported,
@@ -66,10 +80,10 @@ func nativeFilters(size: CGSize, options: VideoEnhancement, mode: EnhancementIns
                         if config.configurationModelStatus == .downloadRequired { throw EnhancementError.modelDownloadFailed }
                     }
                 }
-                if Task.isCancelled { throw EnhancementError.downloading }
+                try Task.checkCancellation()
             }
             guard config.configurationModelStatus == .ready else { throw EnhancementError.downloading }
-            filters.append(try AppleFrameFilter(config, width: w, height: h, scale: options.scale, interpolated: options.interpolate, sequence: sequence))
+            filters.append(try AppleFrameFilter(config, width: w, height: h, scale: options.scale, interpolated: options.interpolate))
         }
     }
     #else
@@ -80,20 +94,18 @@ func nativeFilters(size: CGSize, options: VideoEnhancement, mode: EnhancementIns
 }
 
 #if !targetEnvironment(simulator)
-@available(macOS 15.4, iOS 26, *)
+@available(iOS 26, *)
 private final class AppleFrameFilter: NativeFrameFilter, @unchecked Sendable {
-    private var processor = VTFrameProcessor()
+    private let processor = VTFrameProcessor()
     private let config: any VTFrameProcessorConfiguration
     private let interpolated: Bool
-    private let sequence: SuperResolutionSequence?
     private let sourcePool: CVPixelBufferPool
     private let outputPool: CVPixelBufferPool
     // Access is serialized by the composition instruction, including jumps between preview and export.
     private var references: (first: VTFrameProcessorFrame, second: VTFrameProcessorFrame, time: CMTime)?
     private var previous: (input: VTFrameProcessorFrame, output: VTFrameProcessorFrame)?
 
-    init(_ config: any VTFrameProcessorConfiguration, width: Int, height: Int, scale: Int, interpolated: Bool = false, sequence: SuperResolutionSequence? = nil) throws {
-        self.sequence = sequence
+    init(_ config: any VTFrameProcessorConfiguration, width: Int, height: Int, scale: Int, interpolated: Bool = false) throws {
         self.interpolated = interpolated
         self.config = config
         func pool(_ attributes: [String: any Sendable], scale: Int) throws -> CVPixelBufferPool {
@@ -123,12 +135,10 @@ private final class AppleFrameFilter: NativeFrameFilter, @unchecked Sendable {
 
     deinit { processor.endSession() }
 
-    func restartSequence() throws {
+    // The next .random submission resets VideoToolbox’s temporal history.
+    func resetReferences() {
         references = nil
         previous = nil
-        processor.endSession()
-        processor = VTFrameProcessor()
-        try processor.startSession(configuration: config)
     }
 
     func process(_ image: CIImage, next: CIImage?, phase: Float, start: CMTime, time: CMTime, step: CMTime, context: CIContext) async throws -> CIImage {
@@ -138,7 +148,7 @@ private final class AppleFrameFilter: NativeFrameFilter, @unchecked Sendable {
                   let buffer
             else { throw EnhancementError.buffer }
             if let image {
-                if #available(macOS 26, *), config is VTSuperResolutionScalerConfiguration {
+                if config is VTSuperResolutionScalerConfiguration {
                     try context.renderVideoFrame(image, to: buffer)
                 } else {
                     context.render(image, to: buffer)
@@ -148,8 +158,6 @@ private final class AppleFrameFilter: NativeFrameFilter, @unchecked Sendable {
             else { throw EnhancementError.buffer }
             return frame
         }
-        let parameters: (any VTFrameProcessorParameters)?
-        let output: VTFrameProcessorFrame
         if config is VTFrameRateConversionConfiguration {
             guard let next else { return image }
             let first, second: VTFrameProcessorFrame
@@ -167,35 +175,29 @@ private final class AppleFrameFilter: NativeFrameFilter, @unchecked Sendable {
                 }
                 second = try frame(sourcePool, at: start + step, image: next)
             }
-            output = try frame(outputPool, at: time)
-            parameters = VTFrameRateConversionParameters(sourceFrame: first, nextFrame: second, opticalFlow: nil,
+            let output = try frame(outputPool, at: time)
+            let parameters = VTFrameRateConversionParameters(sourceFrame: first, nextFrame: second, opticalFlow: nil,
                 interpolationPhase: [phase], submissionMode: mode, destinationFrames: [output])
-        } else if #available(macOS 26, *) {
-            let input = try frame(sourcePool, at: time, image: image)
-            if let sequence {
-                let interval = interpolated ? CMTime(value: 1, timescale: 60) : step
-                let prior = previous.flatMap { $0.input.presentationTimeStamp + interval == time ? $0 : nil }
-                previous = nil
-                return try await sequence.upscale(input.buffer, source: image, context: context, hasReference: prior != nil) { independent in
-                    let reference = independent ? nil : prior
-                    let destination = try frame(self.outputPool, at: time)
-                    let parameters = VTSuperResolutionScalerParameters(sourceFrame: input, previousFrame: reference?.input,
-                        previousOutputFrame: reference?.output, opticalFlow: nil, submissionMode: reference == nil ? .random : .sequential,
-                        destinationFrame: destination)
-                    try await self.submit(parameters)
-                    if !independent { self.previous = (input, destination) }
-                    return destination.buffer
-                }
-            }
-            output = try frame(outputPool, at: time)
-            parameters = VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output)
-        } else { throw EnhancementError.unsupported }
-        references = nil
-        try await submit(parameters)
-        if let conversion = parameters as? VTFrameRateConversionParameters, let next = conversion.nextFrame {
-            references = (conversion.sourceFrame, next, time)
+            references = nil
+            try await submit(parameters)
+            references = (first, second, time)
+            return CIImage(cvPixelBuffer: output.buffer)
         }
-        return CIImage(cvPixelBuffer: output.buffer)
+
+        let input = try frame(sourcePool, at: time, image: image)
+        let output = try frame(outputPool, at: time)
+        if let scaler = config as? VTSuperResolutionScalerConfiguration {
+            let interval = interpolated ? CMTime(value: 1, timescale: 60) : step
+            let prior = previous.flatMap { $0.input.presentationTimeStamp + interval == time ? $0 : nil }
+            let parameters = VTSuperResolutionScalerParameters(sourceFrame: input, previousFrame: prior?.input,
+                previousOutputFrame: prior?.output, opticalFlow: nil, submissionMode: prior == nil ? .random : .sequential,
+                destinationFrame: output)
+            try await submit(parameters)
+            if scaler.inputType == .video { previous = (input, output) }
+        } else {
+            try await submit(VTLowLatencySuperResolutionScalerParameters(sourceFrame: input, destinationFrame: output))
+        }
+        return try CIImage.superResolutionOutput(output.buffer)
     }
 
     private func submit(_ parameters: (any VTFrameProcessorParameters)?) async throws {

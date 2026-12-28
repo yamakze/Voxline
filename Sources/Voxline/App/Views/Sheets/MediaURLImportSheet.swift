@@ -438,17 +438,18 @@ struct MediaURLImportSheet: View {
                 }
                 let resolverID = resolved.resolverID
                 var fractions = Array(repeating: 0.0, count: chosen.count)
+                let updateProgress: @MainActor @Sendable (Int, Double?) -> Void = { index, fraction in
+                    guard isDownloading else { return }
+                    if let fraction { fractions[index] = max(fractions[index], fraction) }
+                    let completed = fractions.count { $0 == 1 }
+                    downloadStatusText = chosen.count == 1 ? chosen[0].title : L("已下载 \(completed)/\(chosen.count) 项")
+                    let total = fractions.reduce(0, +)
+                    downloadProgress = total > 0 ? total / Double(chosen.count) : nil
+                }
                 let sources = try await materializer.materialize(selections, subtitleTransformer: { subtitle in
                     try await store.resolveSubtitle(subtitle, resolverID: resolverID)
                 }) { index, fraction in
-                    Task { @MainActor in
-                        guard isDownloading else { return }
-                        if let fraction { fractions[index] = max(fractions[index], fraction) }
-                        let completed = fractions.count { $0 == 1 }
-                        downloadStatusText = chosen.count == 1 ? chosen[0].title : L("已下载 \(completed)/\(chosen.count) 项")
-                        let total = fractions.reduce(0, +)
-                        downloadProgress = total > 0 ? total / Double(chosen.count) : nil
-                    }
+                    Task { @MainActor in updateProgress(index, fraction) }
                 }
                 guard !Task.isCancelled else {
                     ManagedMediaStore.shared.discard(sources.map(\.url))

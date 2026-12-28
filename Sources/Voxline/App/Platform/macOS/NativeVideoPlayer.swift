@@ -3,7 +3,6 @@ import AVKit
 import SwiftUI
 import VoxlineMedia
 
-/// The AppKit player surface keeps macOS 15 playback independent of _AVKit_SwiftUI metadata.
 struct NativeVideoPlayer: NSViewRepresentable {
     let player: AVPlayer
     let pausedFrame: CGImage?

@@ -14,7 +14,7 @@
 
 Native SwiftUI · WhisperKit · Apple Translation · Hard & Soft Subtitle Export · iCloud Sync
 
-[![Platform](https://img.shields.io/badge/platform-macOS%2015%2B%20%7C%20iOS%2018%2B-blue?logo=apple)](#building)
+[![Platform](https://img.shields.io/badge/platform-macOS%2026%2B%20%7C%20iOS%2018%2B-blue?logo=apple)](#building)
 [![Swift](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)](Package.swift)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -57,7 +57,7 @@ It supports an end-to-end on-device workflow—local media and link import, Whis
 
 ## Features
 
-- 📂 **Batch Media & Link Import** — Multi-file local media queue (MP4, MOV, M4V, M4A, MP3, WAV), iOS Photos video import, and URL import for direct links, HLS, Podcast RSS / Apple Podcasts / Xiaoyuzhou, Bilibili (parts, quality selection, DASH muxing and captions), self-hosted Cobalt / yt-dlp bridges, or custom JavaScript resolvers; automatically inspects formats, durations, file sizes, and audio tracks.
+- 📂 **Batch Media & Link Import** — Multi-file local media queue (MP4, MOV, M4V, M4A, MP3, WAV), iOS Photos video import, and URL import for direct links, HLS, Podcast RSS / Apple Podcasts / Xiaoyuzhou, Bilibili (parts, quality selection, DASH muxing, and captions), self-hosted Cobalt / yt-dlp bridges, or custom JavaScript resolvers; automatically inspects formats, durations, file sizes, and audio tracks.
 - 🎙️ **On-Device WhisperKit Transcription** — Native WhisperKit integration with Core ML hardware acceleration, supporting Tiny, Base, Small, Turbo, Large v3, Large v3 Full, and Distil Large v3 models, with pause-guided speech chunking and preserved language detection on resume.
 - 🎧 **On-Device Apple Speech Transcription** — Built-in speech recognition with on-demand language packs (macOS 26+ and iOS 26+, on supported devices).
 - ☁️ **Cloud Audio Transcription** — Cloud transcription supporting OpenAI Audio Transcriptions, Deepgram Nova, ElevenLabs Scribe, Google Gemini, and Alibaba Cloud DashScope native transcription protocols, with lossless FLAC uploads and speaker labels in proofreading when returned by the service.
@@ -71,7 +71,7 @@ It supports an end-to-end on-device workflow—local media and link import, Whis
   - **SRT Export**: Export source, translated, or bilingual SRT subtitle files;
   - **Soft Subtitle Embedding**: Lossless MP4 muxing with selectable subtitle tracks;
   - **Hard Subtitle Burn-in**: Native GPU rendering via Core Image and AVAssetExportSession for SDR video with frame preview and configurable subtitle track, H.264/HEVC codec, output quality, and font size.
-- **Video Enhancement** — Compare original and enhanced SDR frames in the proofreading player’s Export menu. Inspect detail at 100% or 200%, pan both frames together and render a five-second sample. Export with a selectable subtitle track, burned-in captions or no subtitles. Core Image offers denoising, sharpening, color adjustment and 2× scaling. Compatible devices also support 60 fps interpolation for constant-frame-rate video and, on macOS 26 or iOS 26, Apple Super Resolution. Apple exports use the image model frame by frame by default. Turn off Image Mode to try the video model. Playback enhancement is independent of export and leaves the source untouched.
+- ✨ **Video Enhancement** — Independent SDR enhancement for playback and export via Core Image (denoising, sharpening, color adjustment, and 2× scaling), 60 fps frame interpolation, and Apple Super Resolution (macOS 26+ and iOS 26+, on supported devices), with side-by-side frame preview, sample rendering, and optional soft or burned-in subtitles.
 - 🛡️ **Atomic Checkpoints & Recovery** — Transcription segments, translation batches, and interrupted revisions persist atomically, ensuring crashes, app quits, or cancellations never destroy finished work.
 - 📲 **Multi-Device Continuity & Storage** — Export and import portable `.voxline` documents between macOS and iOS, sync tasks and subtitle progress via user-selected iCloud Drive folders, and inspect or clean managed media, caches, models, and unused files in Storage settings.
 - 🔄 **App Updates** — Sparkle checks and installs signature-verified Mac updates, waiting for active processing to stop before restarting. iOS provides version checks and IPA downloads for manual installation.
@@ -79,7 +79,7 @@ It supports an end-to-end on-device workflow—local media and link import, Whis
 
 ## Installation
 
-System requirements: macOS 15+ (Apple Silicon and Intel), iOS / iPadOS 18+.
+System requirements: macOS 26+ (Apple Silicon and Intel), iOS / iPadOS 18+.
 
 ### macOS
 
@@ -124,7 +124,7 @@ Each release also includes an unsigned `ipa` for manual sideloading with [Sidelo
 
 ## Building
 
-Requires macOS 15+ and Xcode 26.2+ (Swift 6.2).
+Requires macOS 26+ and Xcode 26.2+ (Swift 6.2).
 
 ```bash
 # macOS

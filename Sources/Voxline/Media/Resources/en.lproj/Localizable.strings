@@ -93,9 +93,3 @@
 "系统正在下载超分模型，完成后请重新预览。" = "The system is downloading the model. Preview again when the download finishes.";
 "无法创建或处理视频帧，请检查视频尺寸和可用内存。" = "Cannot process video frames. Check the dimensions and available memory.";
 "Apple 超分模型下载失败（-19743）。请检查网络后重试。" = "Apple Super Resolution model download failed (-19743). Check your connection and try again.";
-"超分成品抽检为黑屏，原片有画面。未确认合成器收到有效视频帧。" = "The upscaled movie is black where the source has visible content. No visible compositor frames were confirmed.";
-"Apple 超分帧正常，写入视频合成缓冲区后变黑。" = "The Apple upscaled frame was visible but the compositor buffer was black.";
-"合成画面正常，编码后的视频抽检为黑屏。请尝试另一种编码。" = "Composed frames were visible but the encoded video sampled black. Try the other codec.";
-"增强视频有画面，内封字幕后抽检为黑屏。" = "The enhanced video was visible but sampled black after subtitle embedding.";
-"原画有画面，但写入 Apple 超分的输入缓冲区为黑屏。" = "The source is visible, but the Apple Super Resolution input buffer is black.";
-"Apple 超分输入缓冲区有画面，输出缓冲区为黑屏。" = "Apple Super Resolution received visible pixels but returned a black buffer.";

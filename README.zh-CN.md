@@ -14,7 +14,7 @@
 
 SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 · iCloud 同步
 
-[![Platform](https://img.shields.io/badge/平台-macOS%2015%2B%20%7C%20iOS%2018%2B-blue?logo=apple)](#构建与运行)
+[![Platform](https://img.shields.io/badge/平台-macOS%2026%2B%20%7C%20iOS%2018%2B-blue?logo=apple)](#构建与运行)
 [![Swift](https://img.shields.io/badge/Swift-6.2-F05138?logo=swift&logoColor=white)](Package.swift)
 [![License](https://img.shields.io/badge/许可-MIT-green)](LICENSE)
 
@@ -71,7 +71,7 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
   - **SRT 导出**：导出原文、译文或双语 SRT 外挂字幕文件；
   - **内封软字幕**：无损封装含独立字幕轨的 MP4 视频；
   - **硬字幕压制**：基于 Core Image 与 AVAssetExportSession 原生 GPU 烧录 SDR 视频，提供画面预览，支持选择字幕类型、H.264/HEVC 编码、输出质量与字号。
-- **视频画质增强** — 在校对页的「导出」中对比 SDR 原画与增强效果，可按 100% 或 200% 同步拖动查看细节，试算 5 秒。导出可选内封字幕、烧录字幕或无字幕。Core Image 支持降噪、锐化、色彩调整和 2× 放大。兼容设备可将恒定帧率视频补帧至 60 fps，或在 macOS 26、iOS 26 上使用 Apple 超分。Apple 超分导出默认逐帧处理，关闭「Apple 逐帧图像模式」可尝试视频模型。播放画质可单独切换，不修改原文件。
+- ✨ **视频画质增强** — 支持独立切换播放画质与增强导出 SDR 视频，提供 Core Image 降噪、锐化、色彩调整与 2× 放大、60 fps 补帧及 Apple 超分（macOS 26+、iOS 26+，需设备支持），支持原画对照预览、片段试算以及可选无字幕、内封或烧录字幕导出。
 - 🛡️ **原子检查点与断点续做** — 转写分段、翻译批次与中断的重译/润色任务持久化落地，保证应用退出、崩溃或手动取消不损坏已完成成果。
 - 📲 **跨设备协同与本机存储** — 支持通过 `.voxline` 文档在 macOS 与 iOS 之间导入导出，通过用户授权的 iCloud Drive 共享文件夹同步任务与字幕进度，并在存储管理中分类查看和清理受管媒体、处理缓存、模型与未引用文件。
 - 🔄 **应用更新** — Mac 通过 Sparkle 检查更新、验证更新包签名并安装，正在处理任务时等待队列停止后重启；iOS 支持版本检查与 IPA 下载，安装由用户自行完成。
@@ -79,7 +79,7 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
 
 ## 安装与使用
 
-系统要求：macOS 15+（支持 Apple Silicon 与 Intel 架构）、iOS / iPadOS 18+。
+系统要求：macOS 26+（支持 Apple Silicon 与 Intel 架构）、iOS / iPadOS 18+。
 
 ### macOS
 
@@ -124,7 +124,7 @@ https://raw.githubusercontent.com/yamakze/Voxline/master/altstore-source.json
 
 ## 构建与运行
 
-要求 macOS 15+ 与 Xcode 26.2+（Swift 6.2）。
+要求 macOS 26+ 与 Xcode 26.2+（Swift 6.2）。
 
 ```bash
 # macOS

@@ -232,14 +232,10 @@ private struct WorkspaceTitle: ToolbarContent {
     let title: String
 
     var body: some ToolbarContent {
-        let item = ToolbarItem(placement: .principal) {
+        ToolbarItem(placement: .principal) {
             Text(title).font(.headline).lineLimit(1).truncationMode(.middle)
         }
-        if #available(macOS 26, *) {
-            item.sharedBackgroundVisibility(.hidden)
-        } else {
-            item
-        }
+        .sharedBackgroundVisibility(.hidden)
     }
 }
 
