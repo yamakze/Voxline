@@ -159,6 +159,19 @@ public struct ResolvedMediaStream: Identifiable, Equatable, Sendable {
     public let url: URL
     public let headers: [String: String]
     public let byteCount: Int64?
+    var rangeSupport = RangeSupport.unknown
+
+    enum RangeSupport: Equatable, Sendable {
+        case unknown, unsupported, supported(etag: String)
+
+        init(acceptsBytes: Bool, etag: String?) {
+            if acceptsBytes, let etag, etag.hasPrefix("\""), etag.hasSuffix("\"") {
+                self = .supported(etag: etag)
+            } else {
+                self = .unsupported
+            }
+        }
+    }
 
     public init(id: UUID = UUID(), label: String, kind: TaskMediaKind, format: ResolvedMediaFormat,
                 url: URL, headers: [String: String] = [:], byteCount: Int64? = nil) {

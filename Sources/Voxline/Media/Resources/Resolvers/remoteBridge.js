@@ -1,7 +1,7 @@
 defineResolver({
   id: "dev.voxline.remote-bridge",
   name: localized("远程解析服务", "Remote Bridge"),
-  version: "1.0.0",
+  version: "1.0.1",
   summary: localized("对接自建 Cobalt 或兼容 JSON API 的 yt-dlp 远程解析服务，适合 YouTube、X 等站点。", "Use a self-hosted Cobalt or compatible yt-dlp JSON endpoint."),
   author: "Voxline",
   hosts: ["*"],
@@ -21,6 +21,12 @@ defineResolver({
     if (ctx.settings.apiKey) {
       var key = String(ctx.settings.apiKey).trim();
       headers["Authorization"] = key.indexOf(" ") >= 0 ? key : (mode === "cobalt" ? ("Api-Key " + key) : ("Bearer " + key));
+    }
+
+    // Approximate sizes cannot be used to validate byte ranges.
+    function byteCount(entry) {
+      var size = entry.byteCount || entry.filesize;
+      return Number.isSafeInteger(size) && size > 0 ? size : undefined;
     }
 
     function guessFormat(url, fallback) {
@@ -54,6 +60,7 @@ defineResolver({
             kind: customData.kind || (input.preferAudioOnly ? "audio" : "video"),
             format: cFormat,
             url: customData.url,
+            byteCount: byteCount(customData),
             headers: customData.headers || {}
           }]
         }]
@@ -90,7 +97,8 @@ defineResolver({
             label: fmt.toUpperCase(),
             kind: input.preferAudioOnly ? "audio" : (fmt === "mp3" || fmt === "m4a" || fmt === "wav" ? "audio" : "video"),
             format: fmt,
-            url: data.url
+            url: data.url,
+            byteCount: byteCount(data)
           }]
         }]
       };
@@ -107,7 +115,8 @@ defineResolver({
             label: entryFmt.toUpperCase(),
             kind: entry.type === "audio" ? "audio" : "video",
             format: entryFmt,
-            url: entry.url
+            url: entry.url,
+            byteCount: byteCount(entry)
           }]
         });
       }

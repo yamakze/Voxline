@@ -147,6 +147,78 @@ struct MediaResolutionTests {
         }
     }
 
+    @Test func multipartBilibiliKeepsCallbacksAliveAndReturnsPartsInOrder() async throws {
+        let pages = (1...92).map { #"{"page":\#($0),"cid":\#($0)}"# }.joined(separator: ",")
+        let padding = String(repeating: "x", count: 36_000)
+        let client = MockResolverHTTPClient { request in
+            let json: String
+            if request.url.path == "/x/web-interface/view" {
+                json = #"{"code":0,"data":{"bvid":"BV1xx411c7mD","title":"Demo","pages":[\#(pages)]}}"#
+            } else {
+                let query = URLComponents(url: request.url, resolvingAgainstBaseURL: false)?.queryItems
+                let cid = try #require(query?.first { $0.name == "cid" }?.value)
+                if cid == "1" { try await Task.sleep(for: .milliseconds(50)) }
+                if query?.contains(URLQueryItem(name: "fnval", value: "16")) == true {
+                    json = #"{"code":0,"data":{"dash":{"audio":[{"baseUrl":"https://cdn.example.com/\#(cid).m4a"}],"extra":"\#(padding)"}}}"#
+                } else {
+                    json = #"{"code":0,"data":{"durl":[{"url":"https://cdn.example.com/\#(cid).mp4"}]}}"#
+                }
+            }
+            return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+        }
+        let result = try await JSResolverRuntime(httpClient: client, timeoutSeconds: 5).resolve(
+            script: BuiltinMediaResolvers.Script.bilibili.source(),
+            input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!))
+        #expect(result.items.map(\.title) == (1...20).map { "Demo - P\($0)" })
+        for (index, item) in result.items.enumerated() {
+            #expect(item.streams.map { $0.url.lastPathComponent } == ["\(index + 1).mp4", "\(index + 1).m4a"])
+        }
+        #expect(await client.recordedRequests.count == 41)
+    }
+
+    @Test func podcastPrefixStopsAtFiftyCompleteEpisodesOrReloadsTheFeed() async throws {
+        let script = try BuiltinMediaResolvers.Script.podcast.source()
+        let url = URL(string: "https://podcast.example.com/feed.xml")!
+        let episodes = (1...51).map {
+            #"<item><title>Episode \#($0)</title><enclosure url="https://cdn.example.com/\#($0).mp3"/></item>"#
+        }
+        let xml = "<channel><title>Series</title>" + episodes.joined() + "</channel>"
+        for count in [49, 50] {
+            let prefix = "<channel><title>Series</title>" + episodes.prefix(count).joined() + "<item><title>Incomplete"
+            let client = MockResolverHTTPClient { request in
+                if request.headers["Range"] != nil {
+                    return ResolverHTTPResponse(status: 206, url: url,
+                                                headers: ["content-range": "bytes 0-\(prefix.utf8.count - 1)/\(xml.utf8.count)"],
+                                                body: Data(prefix.utf8))
+                }
+                return ResolverHTTPResponse(status: 200, url: url, body: Data(xml.utf8))
+            }
+            let result = try await JSResolverRuntime(httpClient: client).resolve(script: script, input: .init(url: url))
+            #expect(result.items.count == 50)
+            #expect(result.items.last?.title == "Episode 50")
+            #expect(await client.recordedRequests.count == (count == 50 ? 1 : 2))
+        }
+    }
+
+    @Test func remoteBridgePreservesExactSizesWithoutProbingPickerFiles() async throws {
+        let client = MockResolverHTTPClient { request in
+            let json = request.url.path == "/custom"
+                ? #"{"url":"https://cdn.example.com/video.mp4","filesize":23971246}"#
+                : #"{"status":"picker","picker":[{"url":"https://cdn.example.com/a.mp4","byteCount":17000000},{"url":"https://cdn.example.com/b.mp4","filesize_approx":18000000}]}"#
+            return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+        }
+        let runtime = JSResolverRuntime(httpClient: client)
+        let script = try BuiltinMediaResolvers.Script.remoteBridge.source()
+        let input = MediaResolverInput(url: URL(string: "https://example.com/watch")!)
+        let custom = try await runtime.resolve(script: script, input: input,
+                                               settings: ["endpoint": "https://bridge.example/custom", "mode": "custom"])
+        #expect(custom.items.first?.streams.first?.byteCount == 23_971_246)
+        let picker = try await runtime.resolve(script: script, input: input,
+                                               settings: ["endpoint": "https://bridge.example/cobalt"])
+        #expect(picker.items.map { $0.streams.first?.byteCount } == [17_000_000, nil])
+        #expect(await client.recordedRequests.count == 2)
+    }
+
     @Test func builtInPodcastBilibiliAndRemoteBridgeResolveAndTransformSubtitles() async throws {
         let client = MockResolverHTTPClient { request in
             let url = request.url.absoluteString
@@ -371,8 +443,19 @@ struct MediaResolutionTests {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let base = try #require(URL(string: "http://127.0.0.1:\(port)"))
 
-        let result = try await BuiltinMediaResolvers.resolveDirect(input: .init(url: base.appending(path: "entry")),
-                                                                   httpClient: URLSessionResolverHTTPClient())
+        let client = URLSessionResolverHTTPClient()
+        let ignoredRange = try await BuiltinMediaResolvers.resolveDirect(
+            input: .init(url: base.appending(path: "ignores-range")), httpClient: client)
+        #expect(ignoredRange.items.first?.streams.first?.byteCount == 16_777_233)
+        let entry = base.appending(path: "entry")
+        let redirect = try await client.send(.init(url: entry, followRedirects: false))
+        #expect(redirect.status == 302)
+        for path in ["oversize", "unbounded"] {
+            await #expect(throws: MediaResolverError.responseTooLarge) {
+                _ = try await client.send(.init(url: base.appending(path: path)))
+            }
+        }
+        let result = try await BuiltinMediaResolvers.resolveDirect(input: .init(url: entry), httpClient: client)
         let stream = try #require(result.items.first?.streams.first)
         #expect(result.items.first?.title == "Weekly Talk")
         #expect(stream.format == .mp3 && stream.kind == .audio && stream.byteCount == 5 && stream.url.path == "/media")
@@ -387,6 +470,39 @@ struct MediaResolutionTests {
         #expect(storage.isContainerActive(url))
         saved.first?.lease?.release()
         storage.discard([url])
+
+        let parts: [RemoteMediaMaterializer.Selection] = (0..<6).map { i in
+            ("P\(i)", .init(label: "MP4", kind: .video, format: .mp4, url: base.appending(path: "part/\(i)")), nil)
+        }
+        let downloaded = try await loader.materialize(parts) { _, _ in }
+        #expect(downloaded.map(\.title) == parts.map(\.title))
+        for (i, source) in downloaded.enumerated() {
+            #expect(try Data(contentsOf: source.url) == Data([UInt8(i)]))
+            source.lease?.release()
+            storage.discard([source.url])
+        }
+
+        let mib = 1_048_576
+        let direct = try await BuiltinMediaResolvers.resolveDirect(input: .init(url: base.appending(path: "large")),
+                                                                    httpClient: client)
+        let large = try #require(direct.items.first?.streams.first)
+        let files = try await loader.materialize([("large", large, nil)]) { _, _ in }
+        let file = try #require(files.first)
+        let bytes = try Data(contentsOf: file.url, options: .mappedIfSafe)
+        try #require(bytes.count == 16 * mib + 17)
+        for i in 0...16 {
+            let block = bytes[(i * mib)..<min((i + 1) * mib, bytes.count)]
+            #expect(block == Data(repeating: UInt8(i), count: block.count))
+        }
+        file.lease?.release()
+        storage.discard([file.url])
+
+        let changed = ResolvedMediaStream(label: "MP4", kind: .video, format: .mp4,
+                                          url: base.appending(path: "large-changed"), byteCount: large.byteCount)
+        await #expect(throws: MediaResolverError.self) {
+            _ = try await loader.materialize([("changed", changed, nil)]) { _, _ in }
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: containers.path).isEmpty)
 
         let missing = ResolvedMediaSubtitle(label: "missing", format: .srt, url: base.appending(path: "missing"))
         await #expect(throws: MediaResolverError.downloadFailed("HTTP 404")) {

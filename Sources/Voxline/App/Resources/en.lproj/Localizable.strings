@@ -648,7 +648,7 @@
 "支持媒体直链、播客 RSS、Bilibili 及自定义解析器" = "Supports direct media links, Podcast RSS, Bilibili, and custom resolvers";
 "媒体将下载到本机后加入任务，便于离线转写、校对与字幕导出。" = "Media is downloaded locally before joining the task for offline transcription, proofreading, and export.";
 "不导入字幕" = "Do Not Import Subtitle";
-"正在下载 %lld/%lld：%@" = "Downloading %1$lld/%2$lld: %3$@";
+"已下载 %lld/%lld 项" = "Downloaded %1$lld of %2$lld";
 "从链接…" = "From URL…";
 "安装解析器？" = "Install this resolver?";
 "安装" = "Install";

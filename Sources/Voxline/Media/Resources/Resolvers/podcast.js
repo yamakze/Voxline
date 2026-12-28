@@ -1,7 +1,7 @@
 defineResolver({
   id: "dev.voxline.podcast",
   name: "Podcast / RSS",
-  version: "1.0.0",
+  version: "1.0.1",
   summary: localized("解析标准播客 RSS Feed、Apple Podcasts 及小宇宙单集音频。", "RSS, Apple Podcasts, and Xiaoyuzhou episodes."),
   author: "Voxline",
   hosts: ["podcasts.apple.com", "xiaoyuzhoufm.com", "www.xiaoyuzhoufm.com", "*"],
@@ -54,40 +54,56 @@ defineResolver({
       };
     }
 
-    // Generic RSS / Atom XML feed
-    var feedRes = await ctx.fetch(url, {
-      headers: { "Accept": "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8" }
-    });
-    if (!feedRes.ok) throw new Error(localized("RSS 请求失败，HTTP ", "RSS request failed, HTTP ") + feedRes.status);
-    var xml = await feedRes.text();
-    var channelTitleMatch = xml.match(/<channel[\s\S]*?<title>([\s\S]*?)<\/title>/i);
-    var feedTitle = channelTitleMatch ? decodeEntities(channelTitleMatch[1]) : "Podcast";
-    var itemRegex = /<item\b[\s\S]*?<\/item>/gi;
-    var items = [];
-    var match;
-    while ((match = itemRegex.exec(xml)) !== null && items.length < 50) {
-      var block = match[0];
-      var encMatch = block.match(/<enclosure\b([^>]+)\/?>/i);
-      if (!encMatch) continue;
-      var attrs = encMatch[1];
-      var urlAttr = attrs.match(/\burl=["']([^"']+)["']/i);
-      if (!urlAttr) continue;
-      var typeAttr = attrs.match(/\btype=["']([^"']+)["']/i);
-      var lenAttr = attrs.match(/\blength=["'](\d+)["']/i);
-      var tMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
-      var mediaURL = decodeEntities(urlAttr[1]);
-      var mime = typeAttr ? typeAttr[1] : "";
-      var bytes = lenAttr ? parseInt(lenAttr[1], 10) : 0;
-      items.push({
-        title: tMatch ? decodeEntities(tMatch[1]) : (feedTitle + " #" + (items.length + 1)),
-        streams: [{
-          mimeType: mime,
-          url: mediaURL,
-          byteCount: bytes > 0 ? bytes : undefined
-        }]
-      });
+    // Try the first 512 KiB before downloading the entire archive.
+    // Never return a partial list if the prefix ends before the 50th enclosure.
+    var accept = "application/rss+xml, application/xml, text/xml;q=0.9, */*;q=0.8";
+    var feedRes = await ctx.fetch(url, { headers: { "Accept": accept, "Range": "bytes=0-524287" } });
+    var incomplete = false;
+    if (feedRes.status === 206) {
+      var range = /^bytes 0-(\d+)\/(\d+)$/i.exec(feedRes.headers["content-range"] || "");
+      if (range && Number(range[1]) + 1 < Number(range[2])) {
+        var preview = parseFeed(await feedRes.text());
+        if (preview.items.length === 50) return preview;
+      }
+      incomplete = !range || Number(range[1]) + 1 !== Number(range[2]);
     }
-    if (!items.length) throw new Error(localized("该链接不是包含音频附件的 RSS Feed。", "This feed has no playable enclosures."));
-    return { title: feedTitle, items: items };
+    if (incomplete || feedRes.status === 403 || feedRes.status === 416) {
+      feedRes = await ctx.fetch(url, { headers: { "Accept": accept } });
+    }
+    if (!feedRes.ok) throw new Error(localized("RSS 请求失败，HTTP ", "RSS request failed, HTTP ") + feedRes.status);
+    var feed = parseFeed(await feedRes.text());
+    if (!feed.items.length) throw new Error(localized("该链接不是包含音频附件的 RSS Feed。", "This feed has no playable enclosures."));
+    return feed;
+
+    function parseFeed(xml) {
+      var channelTitleMatch = xml.match(/<channel[\s\S]*?<title>([\s\S]*?)<\/title>/i);
+      var feedTitle = channelTitleMatch ? decodeEntities(channelTitleMatch[1]) : "Podcast";
+      var itemRegex = /<item\b[\s\S]*?<\/item>/gi;
+      var items = [];
+      var match;
+      while (items.length < 50 && (match = itemRegex.exec(xml)) !== null) {
+        var block = match[0];
+        var encMatch = block.match(/<enclosure\b([^>]+)\/?>/i);
+        if (!encMatch) continue;
+        var attrs = encMatch[1];
+        var urlAttr = attrs.match(/\burl=["']([^"']+)["']/i);
+        if (!urlAttr) continue;
+        var typeAttr = attrs.match(/\btype=["']([^"']+)["']/i);
+        var lenAttr = attrs.match(/\blength=["'](\d+)["']/i);
+        var tMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
+        var mediaURL = decodeEntities(urlAttr[1]);
+        var mime = typeAttr ? typeAttr[1] : "";
+        var bytes = lenAttr ? parseInt(lenAttr[1], 10) : 0;
+        items.push({
+          title: tMatch ? decodeEntities(tMatch[1]) : (feedTitle + " #" + (items.length + 1)),
+          streams: [{
+            mimeType: mime,
+            url: mediaURL,
+            byteCount: bytes > 0 ? bytes : undefined
+          }]
+        });
+      }
+      return { title: feedTitle, items: items };
+    }
   }
 });

@@ -7,7 +7,7 @@ public enum BuiltinMediaResolvers {
     public static let directManifest = MediaResolverManifest(
         id: directID,
         name: "Direct URL",
-        version: "1.0.0",
+        version: "1.0.1",
         summary: String(localized: "直接识别 MP4、MOV、M4V、M4A、MP3、WAV 静态直链及 HLS 播放列表。", bundle: voxlineLocalizationBundle),
         author: "Voxline",
         hosts: ["*"]
@@ -33,12 +33,15 @@ public enum BuiltinMediaResolvers {
         var finalURL = input.url
         var byteCount: Int64?
         var suggestedFileName: String?
+        var rangeSupport = ResolvedMediaStream.RangeSupport.unknown
 
         // Probe headers to discover redirected URL, Content-Type, filename, and byte size.
         do {
-            let probe = try await probeHeaders(url: input.url, httpClient: httpClient)
+            let (probe, acceptsBytes) = try await probeHeaders(url: input.url, httpClient: httpClient)
+            try Task.checkCancellation()
             guard (200..<300).contains(probe.status) else { throw MediaResolverError.networkFailed("HTTP \(probe.status)") }
             finalURL = probe.url
+            rangeSupport = .init(acceptsBytes: acceptsBytes, etag: probe.headers["etag"])
             if let contentType = probe.headers["content-type"],
                let mimeFormat = ResolvedMediaFormat.from(mimeType: contentType) {
                 format = mimeFormat
@@ -65,13 +68,14 @@ public enum BuiltinMediaResolvers {
         let rawName = suggestedFileName ?? finalURL.deletingPathExtension().lastPathComponent
         let title = rawName.isEmpty || rawName == "/" ? (finalURL.host ?? "Direct Media") : rawName
         let kind: TaskMediaKind = input.preferAudioOnly && resolvedFormat == .hls ? .audio : resolvedFormat.defaultKind
-        let stream = ResolvedMediaStream(
+        var stream = ResolvedMediaStream(
             label: resolvedFormat.rawValue.uppercased(),
             kind: kind,
             format: resolvedFormat,
             url: finalURL,
             byteCount: byteCount
         )
+        stream.rangeSupport = rangeSupport
         return ResolvedMediaCollection(
             resolverID: directID,
             resolverName: directManifest.name,
@@ -80,13 +84,15 @@ public enum BuiltinMediaResolvers {
         )
     }
 
-    private static func probeHeaders(url: URL, httpClient: any ResolverHTTPClient) async throws -> ResolverHTTPResponse {
+    private static func probeHeaders(url: URL, httpClient: any ResolverHTTPClient) async throws -> (ResolverHTTPResponse, Bool) {
         let head = try await httpClient.send(ResolverHTTPRequest(url: url, method: "HEAD"))
-        if (200..<400).contains(head.status) { return head }
         if head.status == 405 || head.status == 403 || head.status == 501 {
-            return try await httpClient.send(ResolverHTTPRequest(url: url, method: "GET", headers: ["Range": "bytes=0-0"]))
+            var probe = ResolverHTTPRequest(url: url, headers: ["Range": "bytes=0-0"])
+            probe.headersOnly = true
+            let response = try await httpClient.send(probe)
+            return (response, response.status == 206)
         }
-        return head
+        return (head, head.headers["accept-ranges"]?.lowercased() == "bytes")
     }
 
     private static func parseDispositionFilename(_ header: String) -> String? {

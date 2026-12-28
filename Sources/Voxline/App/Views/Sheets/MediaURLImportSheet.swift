@@ -251,7 +251,7 @@ struct MediaURLImportSheet: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let resolved {
             ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
+                LazyVStack(alignment: .leading, spacing: 10) {
                     resolvedItems(resolved)
                 }
                 .padding(14)
@@ -456,12 +456,17 @@ struct MediaURLImportSheet: View {
                     return (item.title, stream, item.subtitles.first { $0.id == selectedSubtitleIDs[item.id] })
                 }
                 let resolverID = resolved.resolverID
+                var fractions = Array(repeating: 0.0, count: chosen.count)
                 let sources = try await materializer.materialize(selections, subtitleTransformer: { subtitle in
                     try await store.resolveSubtitle(subtitle, resolverID: resolverID)
                 }) { index, fraction in
                     Task { @MainActor in
-                        downloadStatusText = L("正在下载 \(index + 1)/\(chosen.count)：\(chosen[index].title)")
-                        downloadProgress = fraction
+                        guard isDownloading else { return }
+                        if let fraction { fractions[index] = max(fractions[index], fraction) }
+                        let completed = fractions.count { $0 == 1 }
+                        downloadStatusText = chosen.count == 1 ? chosen[0].title : L("已下载 \(completed)/\(chosen.count) 项")
+                        let total = fractions.reduce(0, +)
+                        downloadProgress = total > 0 ? total / Double(chosen.count) : nil
                     }
                 }
                 guard !Task.isCancelled else {

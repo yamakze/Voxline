@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import os
 import VoxlineCore
 
 public struct MediaImportSource: Sendable {
@@ -36,31 +37,51 @@ public actor RemoteMediaMaterializer {
     public func materialize(_ selections: [Selection],
                             subtitleTransformer: SubtitleTransformer? = nil,
                             progress: @escaping @Sendable (Int, Double?) -> Void) async throws -> [MediaImportSource] {
+        // Reuse CDN connections within this import, without carrying cookies between selected streams.
+        let configuration = URLSessionConfiguration.ephemeral
+        if selections.count > 1 {
+            configuration.httpCookieStorage = nil
+            configuration.urlCredentialStorage = nil
+        }
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
         var files = [URL]()
         do {
-            var sources = [MediaImportSource]()
-            for (index, selection) in selections.enumerated() {
-                try Task.checkCancellation()
-                progress(index, nil)
-                let (container, lease) = try storage.createLeasedContainer()
-                files.append(container)
-                let url = try await download(in: container, stream: selection.stream, suggestedTitle: selection.title) { progress(index, $0) }
-                var subtitle: SubtitleImportSelection?
-                if let selected = selection.subtitle {
-                    subtitle = try await downloadSubtitle(selected, transformer: subtitleTransformer)
+            // Keep native HLS exports serial. Direct downloads share a three-transfer budget.
+            let limit = selections.contains { $0.stream.format == .hls } ? 1 : 3
+            return try await withThrowingTaskGroup(of: (Int, MediaImportSource).self) { group in
+                var sources = [(Int, MediaImportSource)]()
+                for (index, selection) in selections.enumerated() {
+                    if index >= limit, let finished = try await group.next() { sources.append(finished) }
+                    try Task.checkCancellation()
+                    let (container, lease) = try storage.createLeasedContainer()
+                    files.append(container)
+                    group.addTask {
+                        progress(index, nil)
+                        let url = try await self.download(in: container, session: session, stream: selection.stream,
+                                                          suggestedTitle: selection.title, allowRanges: selections.count == 1) {
+                            progress(index, $0)
+                        }
+                        var subtitle: SubtitleImportSelection?
+                        if let selected = selection.subtitle {
+                            subtitle = try await self.downloadSubtitle(selected, transformer: subtitleTransformer)
+                        }
+                        progress(index, 1)
+                        return (index, MediaImportSource(url: url, lease: lease, title: selection.title, subtitle: subtitle))
+                    }
                 }
-                sources.append(.init(url: url, lease: lease, title: selection.title, subtitle: subtitle))
+                for try await finished in group { sources.append(finished) }
+                try Task.checkCancellation()
+                return sources.sorted { $0.0 < $1.0 }.map(\.1)
             }
-            try Task.checkCancellation()
-            return sources
         } catch {
             storage.discard(files)
             throw error
         }
     }
 
-    private func download(in container: URL, stream: ResolvedMediaStream, suggestedTitle: String,
-                          onProgress: @escaping @Sendable (Double?) -> Void = { _ in }) async throws -> URL {
+    private func download(in container: URL, session: URLSession, stream: ResolvedMediaStream, suggestedTitle: String, allowRanges: Bool,
+                          onProgress: @escaping @Sendable (Double?) -> Void) async throws -> URL {
         guard let scheme = stream.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
@@ -69,7 +90,7 @@ public actor RemoteMediaMaterializer {
             return try await exportHLS(stream: stream, baseName: baseName, container: container, onProgress: onProgress)
         }
         let destination = container.appendingPathComponent("\(baseName).\(stream.format.fileExtension)")
-        try await downloadDirectFile(stream: stream, to: destination, onProgress: onProgress)
+        try await downloadDirectFile(stream: stream, session: session, to: destination, allowRanges: allowRanges, onProgress: onProgress)
         return destination
     }
 
@@ -102,28 +123,88 @@ public actor RemoteMediaMaterializer {
         return bounded.isEmpty ? "media" : bounded
     }
 
-    private func downloadDirectFile(stream: ResolvedMediaStream, to destination: URL,
+    private func downloadDirectFile(stream: ResolvedMediaStream, session: URLSession, to destination: URL, allowRanges: Bool,
                                     onProgress: @escaping @Sendable (Double?) -> Void) async throws {
         var request = URLRequest(url: stream.url)
         request.httpMethod = "GET"
         for (key, value) in stream.headers {
             request.setValue(value, forHTTPHeaderField: key)
         }
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 60
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
         do {
+            // Only split a lone large download when the server identifies a stable representation.
+            if allowRanges, let size = stream.byteCount, size >= 16 * 1_048_576,
+               request.value(forHTTPHeaderField: "Range") == nil {
+                var support = stream.rangeSupport
+                if support == .unknown {
+                    var probe = request
+                    probe.httpMethod = "HEAD"
+                    probe.timeoutInterval = 5
+                    do {
+                        if let response = try await session.data(for: probe).1 as? HTTPURLResponse,
+                           response.statusCode == 200, response.expectedContentLength == size {
+                            support = .init(acceptsBytes: response.value(forHTTPHeaderField: "Accept-Ranges")?.lowercased() == "bytes",
+                                            etag: response.value(forHTTPHeaderField: "ETag"))
+                        }
+                    } catch let error as URLError where error.code != .cancelled {
+                        // HEAD is optional for signed URLs. The original GET remains authoritative.
+                        try Task.checkCancellation()
+                    }
+                }
+                if case .supported(let tag) = support {
+                    try await downloadRanges(request, session: session, size: size, tag: tag,
+                                             destination: destination, onProgress: onProgress)
+                    return
+                }
+            }
             let (file, response) = try await session.download(for: request, delegate: DownloadDelegate(onProgress))
             defer { if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) } }
             try Task.checkCancellation()
             guard let http = response as? HTTPURLResponse else { throw MediaResolverError.downloadFailed("Non-HTTP response") }
             guard (200..<300).contains(http.statusCode) else { throw MediaResolverError.downloadFailed("HTTP \(http.statusCode)") }
             try FileManager.default.moveItem(at: file, to: destination)
-            onProgress(1)
         } catch let error as URLError where error.code == .cancelled {
             throw CancellationError()
         }
+    }
+
+    private func downloadRanges(_ request: URLRequest, session: URLSession, size: Int64, tag: String,
+                                destination: URL, onProgress: @escaping @Sendable (Double?) -> Void) async throws {
+        let delegate = DownloadDelegate(onProgress, size: size)
+        let files = [destination, destination.appendingPathExtension("1"), destination.appendingPathExtension("2")]
+        let length = size / Int64(files.count)
+        try await withThrowingDiscardingTaskGroup { group in
+            for (index, target) in files.enumerated() {
+                let start = length * Int64(index)
+                let end = index == files.count - 1 ? size - 1 : start + length - 1
+                group.addTask {
+                    var part = request
+                    part.setValue("bytes=\(start)-\(end)", forHTTPHeaderField: "Range")
+                    part.setValue(tag, forHTTPHeaderField: "If-Range")
+                    let (file, response) = try await session.download(for: part, delegate: delegate)
+                    defer { if FileManager.default.fileExists(atPath: file.path) { try? FileManager.default.removeItem(at: file) } }
+                    try Task.checkCancellation()
+                    guard let http = response as? HTTPURLResponse, http.statusCode == 206,
+                          http.value(forHTTPHeaderField: "ETag") == tag,
+                          http.value(forHTTPHeaderField: "Content-Range") == "bytes \(start)-\(end)/\(size)",
+                          try file.resourceValues(forKeys: [.fileSizeKey]).fileSize == Int(end - start + 1) else {
+                        throw MediaResolverError.downloadFailed(URLError(.badServerResponse).localizedDescription)
+                    }
+                    try FileManager.default.moveItem(at: file, to: target)
+                }
+            }
+        }
+        let output = try FileHandle(forWritingTo: destination)
+        try output.seekToEnd()
+        for part in files.dropFirst() {
+            let input = try FileHandle(forReadingFrom: part)
+            while let data = try input.read(upToCount: 1_048_576) {
+                try Task.checkCancellation()
+                try output.write(contentsOf: data)
+            }
+            try input.close()
+            try FileManager.default.removeItem(at: part)
+        }
+        try output.close()
     }
 
     private func exportHLS(stream: ResolvedMediaStream, baseName: String, container: URL,
@@ -168,7 +249,6 @@ public actor RemoteMediaMaterializer {
 
         do {
             try await exporter.export(to: destination, as: fileType)
-            onProgress(1.0)
             return destination
         } catch is CancellationError {
             throw CancellationError()
@@ -179,7 +259,13 @@ public actor RemoteMediaMaterializer {
 
     private final class DownloadDelegate: NSObject, URLSessionDownloadDelegate {
         let onProgress: @Sendable (Double?) -> Void
-        init(_ progress: @escaping @Sendable (Double?) -> Void) { onProgress = progress }
+        let size: Int64?
+        private let progress = OSAllocatedUnfairLock(initialState: (bytes: Int64(0), next: ContinuousClock.now))
+
+        init(_ progress: @escaping @Sendable (Double?) -> Void, size: Int64? = nil) {
+            onProgress = progress
+            self.size = size
+        }
 
         // The async URLSession API transfers the downloaded file to its caller.
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {}
@@ -187,11 +273,16 @@ public actor RemoteMediaMaterializer {
         func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
                         didWriteData bytesWritten: Int64, totalBytesWritten: Int64,
                         totalBytesExpectedToWrite: Int64) {
-            if totalBytesExpectedToWrite > 0 {
-                onProgress(min(1.0, max(0.0, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite))))
-            } else {
-                onProgress(nil)
+            let total = size ?? totalBytesExpectedToWrite
+            guard total > 0 else { return }
+            let fraction: Double? = progress.withLock {
+                $0.bytes += bytesWritten
+                let now = ContinuousClock.now
+                guard now >= $0.next else { return nil }
+                $0.next = now.advanced(by: .milliseconds(100))
+                return min(0.99, Double($0.bytes) / Double(total))
             }
+            if let fraction { onProgress(fraction) }
         }
     }
 }

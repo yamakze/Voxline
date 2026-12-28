@@ -10,6 +10,7 @@ public struct ResolverHTTPRequest: Equatable, Sendable {
     public let headers: [String: String]
     public let body: Data?
     public let followRedirects: Bool
+    var headersOnly = false
 
     public init(url: URL, method: String = "GET", headers: [String: String] = [:],
                 body: Data? = nil, followRedirects: Bool = true) {
@@ -43,66 +44,99 @@ public protocol ResolverHTTPClient: Sendable {
 
 public struct URLSessionResolverHTTPClient: ResolverHTTPClient {
     public static let maxResponseBytes = 8 * 1_048_576
-    private let timeoutInterval: TimeInterval
+    private let session: URLSession
 
     public init(timeoutInterval: TimeInterval = 20) {
-        self.timeoutInterval = timeoutInterval
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.timeoutIntervalForRequest = timeoutInterval
+        configuration.timeoutIntervalForResource = timeoutInterval * 2
+        // Pool connections without sharing cookies, credentials or cached responses across scripts.
+        configuration.httpCookieStorage = nil
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        session = URLSession(configuration: configuration)
     }
 
     public func send(_ request: ResolverHTTPRequest) async throws -> ResolverHTTPResponse {
         guard let scheme = request.url.scheme?.lowercased(), scheme == "http" || scheme == "https" else {
             throw MediaResolverError.unsupportedScheme
         }
-        var urlRequest = URLRequest(url: request.url, timeoutInterval: timeoutInterval)
+        var urlRequest = URLRequest(url: request.url, timeoutInterval: session.configuration.timeoutIntervalForRequest)
         urlRequest.httpMethod = request.method
         for (key, value) in request.headers {
             urlRequest.setValue(value, forHTTPHeaderField: key)
         }
         urlRequest.httpBody = request.body
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = timeoutInterval
-        configuration.timeoutIntervalForResource = timeoutInterval * 2
-        let delegate = RedirectDelegate(followRedirects: request.followRedirects)
-        let session = URLSession(configuration: configuration, delegate: delegate, delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
-        do {
-            let (bytes, response) = try await session.bytes(for: urlRequest)
-            guard let http = response as? HTTPURLResponse else {
-                throw MediaResolverError.networkFailed("Non-HTTP response")
+        let pending = OSAllocatedUnfairLock<URLSessionDataTask?>(initialState: nil)
+        return try await withTaskCancellationHandler {
+            try Task.checkCancellation()
+            return try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: urlRequest)
+                task.delegate = ResponseDelegate(request: request, continuation: continuation)
+                pending.withLock { $0 = task }
+                if Task.isCancelled { task.cancel() } else { task.resume() }
             }
-            if request.method != "HEAD", http.expectedContentLength > Int64(Self.maxResponseBytes) {
-                throw MediaResolverError.responseTooLarge
-            }
-            var data = Data()
-            if request.method != "HEAD", http.expectedContentLength > 0 {
-                data.reserveCapacity(Int(http.expectedContentLength))
-            }
-            for try await byte in bytes {
-                data.append(byte)
-                if data.count > Self.maxResponseBytes {
-                    throw MediaResolverError.responseTooLarge
-                }
-            }
-            var normalizedHeaders: [String: String] = [:]
-            for (key, value) in http.allHeaderFields {
-                normalizedHeaders[String(describing: key).lowercased()] = String(describing: value)
-            }
-            return ResolverHTTPResponse(status: http.statusCode, url: http.url ?? request.url,
-                                        headers: normalizedHeaders, body: data)
-        } catch let error as URLError where error.code == .cancelled {
-            throw CancellationError()
-        } catch let error as MediaResolverError {
-            throw error
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch {
-            throw MediaResolverError.networkFailed(error.localizedDescription)
+        } onCancel: {
+            pending.withLock { $0 }?.cancel()
         }
     }
 
-    private final class RedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    // URLSession's serial delegate queue owns the buffer. Append network chunks, never individual bytes.
+    private final class ResponseDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         let followRedirects: Bool
-        init(followRedirects: Bool) { self.followRedirects = followRedirects }
+        let headersOnly: Bool
+        var probeResponse: HTTPURLResponse?
+        let continuation: CheckedContinuation<ResolverHTTPResponse, any Error>
+        var data = Data()
+        var tooLarge = false
+
+        init(request: ResolverHTTPRequest, continuation: CheckedContinuation<ResolverHTTPResponse, any Error>) {
+            followRedirects = request.followRedirects
+            headersOnly = request.headersOnly
+            self.continuation = continuation
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            // Some servers ignore Range and send the entire media file. Stop at its headers.
+            if headersOnly, let http = response as? HTTPURLResponse {
+                probeResponse = http
+                completionHandler(.cancel)
+                return
+            }
+            tooLarge = dataTask.originalRequest?.httpMethod != "HEAD" && response.expectedContentLength > maxResponseBytes
+            completionHandler(tooLarge ? .cancel : .allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive chunk: Data) {
+            guard chunk.count <= maxResponseBytes - data.count else {
+                tooLarge = true
+                dataTask.cancel()
+                return
+            }
+            data.append(chunk)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: (any Error)?) {
+            if tooLarge {
+                continuation.resume(throwing: MediaResolverError.responseTooLarge)
+            } else if let error, probeResponse == nil || (error as? URLError)?.code != .cancelled {
+                if (error as? URLError)?.code == .cancelled {
+                    continuation.resume(throwing: CancellationError())
+                } else {
+                    continuation.resume(throwing: MediaResolverError.networkFailed(error.localizedDescription))
+                }
+            } else if let http = probeResponse ?? (task.response as? HTTPURLResponse), let url = http.url {
+                var headers: [String: String] = [:]
+                for (key, value) in http.allHeaderFields {
+                    headers[String(describing: key).lowercased()] = String(describing: value)
+                }
+                continuation.resume(returning: ResolverHTTPResponse(status: http.statusCode, url: url,
+                                                                     headers: headers, body: data))
+            } else {
+                continuation.resume(throwing: MediaResolverError.networkFailed("Non-HTTP response"))
+            }
+        }
 
         func urlSession(_ session: URLSession, task: URLSessionTask,
                         willPerformHTTPRedirection response: HTTPURLResponse,
@@ -367,9 +401,8 @@ public struct JSResolverRuntime: Sendable {
                 body = nil
             }
             let followRedirects = (opts["followRedirects"] as? Bool) ?? true
-            let managedResolve = JSManagedValue(value: resolveCallback)!
-            let managedReject = JSManagedValue(value: rejectCallback)!
-            state.addManaged(managedResolve, managedReject)
+            // Pending promises need strong roots until their network callback runs on the JS queue.
+            let callbacks = UncheckedSendable((resolveCallback, rejectCallback))
 
             let task = Task {
                 do {
@@ -377,7 +410,7 @@ public struct JSResolverRuntime: Sendable {
                         url: url, method: method, headers: headers, body: body, followRedirects: followRedirects
                     ))
                     queue.async {
-                        guard !state.isFinished, let callback = managedResolve.value else { return }
+                        guard !state.isFinished else { return }
                         let payload: [String: Any] = [
                             "status": response.status,
                             "ok": (200..<300).contains(response.status),
@@ -385,12 +418,12 @@ public struct JSResolverRuntime: Sendable {
                             "headers": response.headers,
                             "_body": response.text
                         ]
-                        callback.call(withArguments: [payload])
+                        callbacks.value.0.call(withArguments: [payload])
                     }
                 } catch {
                     queue.async {
-                        guard !state.isFinished, let callback = managedReject.value else { return }
-                        callback.call(withArguments: [error.localizedDescription])
+                        guard !state.isFinished else { return }
+                        callbacks.value.1.call(withArguments: [error.localizedDescription])
                     }
                 }
             }
@@ -532,7 +565,6 @@ public struct JSResolverRuntime: Sendable {
             var tasks: [Task<Void, Never>] = []
             var vm: JSVirtualMachine?
             var context: JSContext?
-            var managed: [JSManagedValue] = []
         }
         private let queue: DispatchQueue
         private let lock = OSAllocatedUnfairLock(initialState: Storage())
@@ -558,16 +590,6 @@ public struct JSResolverRuntime: Sendable {
             }
         }
 
-        func addManaged(_ values: JSManagedValue...) {
-            lock.withLock { state in
-                guard !state.finished, let vm = state.vm, let context = state.context else { return }
-                for value in values {
-                    vm.addManagedReference(value, withOwner: context)
-                    state.managed.append(value)
-                }
-            }
-        }
-
         func track(_ task: Task<Void, Never>) {
             let cancelImmediately = lock.withLock { state -> Bool in
                 if state.finished { return true }
@@ -578,21 +600,20 @@ public struct JSResolverRuntime: Sendable {
         }
 
         func finish(_ result: Result<ResultValue, any Error>) {
-            let (continuation, tasks, retained) = lock.withLock { state -> (CheckedContinuation<ResultValue, any Error>?, [Task<Void, Never>], (JSVirtualMachine?, JSContext?, [JSManagedValue])) in
-                guard !state.finished else { return (nil, [], (nil, nil, [])) }
+            let (continuation, tasks, retained) = lock.withLock { state -> (CheckedContinuation<ResultValue, any Error>?, [Task<Void, Never>], (JSVirtualMachine?, JSContext?)) in
+                guard !state.finished else { return (nil, [], (nil, nil)) }
                 state.finished = true
                 let cont = state.continuation
                 state.continuation = nil
                 let tracked = state.tasks
                 state.tasks.removeAll()
-                let jsObjects = (state.vm, state.context, state.managed)
-                state.managed.removeAll()
+                let jsObjects = (state.vm, state.context)
                 state.context = nil
                 state.vm = nil
                 return (cont, tracked, jsObjects)
             }
             for task in tasks { task.cancel() }
-            if retained.0 != nil || retained.1 != nil || !retained.2.isEmpty {
+            if retained.0 != nil || retained.1 != nil {
                 queue.async { _ = retained }
             }
             continuation?.resume(with: result)

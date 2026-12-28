@@ -1,7 +1,7 @@
 defineResolver({
   id: "dev.voxline.bilibili",
   name: "Bilibili",
-  version: "1.0.0",
+  version: "1.0.1",
   summary: localized("解析 Bilibili 视频与分 P（支持 b23.tv 短链，可选 Cookie 获取更高清晰度与字幕）。", "Videos and parts, including b23.tv links. An optional cookie enables captions and additional quality options."),
   author: "Voxline",
   hosts: ["bilibili.com", "*.bilibili.com", "b23.tv"],
@@ -132,13 +132,17 @@ defineResolver({
       return { title: itemTitle, streams: streams, subtitles: subtitles };
     }
 
-    var items = [];
-    for (var offset = 0; offset < pages.length; offset += 5) {
-      var batch = await Promise.all(pages.slice(offset, offset + 5).map(resolvePage));
-      for (var j = 0; j < batch.length; j++) {
-        if (batch[j]) items.push(batch[j]);
+    // Keep five parts in flight without making subsequent parts wait for the slowest in a batch.
+    var next = 0;
+    var results = new Array(pages.length);
+    async function worker() {
+      while (next < pages.length) {
+        var index = next++;
+        results[index] = await resolvePage(pages[index]);
       }
     }
+    await Promise.all(pages.slice(0, 5).map(worker));
+    var items = results.filter(Boolean);
     if (!items.length) throw new Error(localized("未获取到可下载的 Bilibili 音视频流。", "No downloadable streams found."));
     var collectionTitle = requestedPage === 0 && allPages.length > maxPages
       ? (video.title + localized("（仅展示前 " + maxPages + " / 共 " + allPages.length + " 集，可加 ?p=N 指定）", " (first " + maxPages + " of " + allPages.length + "; add ?p=N)"))
