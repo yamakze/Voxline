@@ -159,6 +159,7 @@ public struct ResolvedMediaStream: Identifiable, Equatable, Sendable {
     public let url: URL
     public let headers: [String: String]
     public let byteCount: Int64?
+    public let audioURL: URL?
     var rangeSupport = RangeSupport.unknown
 
     enum RangeSupport: Equatable, Sendable {
@@ -174,7 +175,7 @@ public struct ResolvedMediaStream: Identifiable, Equatable, Sendable {
     }
 
     public init(id: UUID = UUID(), label: String, kind: TaskMediaKind, format: ResolvedMediaFormat,
-                url: URL, headers: [String: String] = [:], byteCount: Int64? = nil) {
+                url: URL, headers: [String: String] = [:], byteCount: Int64? = nil, audioURL: URL? = nil) {
         self.id = id
         self.label = label
         self.kind = kind
@@ -182,6 +183,7 @@ public struct ResolvedMediaStream: Identifiable, Equatable, Sendable {
         self.url = url
         self.headers = headers
         self.byteCount = byteCount
+        self.audioURL = audioURL
     }
 }
 
@@ -211,6 +213,10 @@ public struct ResolvedMediaItem: Identifiable, Equatable, Sendable {
     public let title: String
     public let streams: [ResolvedMediaStream]
     public let subtitles: [ResolvedMediaSubtitle]
+
+    public func preferredStream(audioOnly: Bool) -> ResolvedMediaStream? {
+        streams.first { $0.kind == (audioOnly ? .audio : .video) }
+    }
 
     public init(id: UUID = UUID(), title: String, streams: [ResolvedMediaStream],
                 subtitles: [ResolvedMediaSubtitle] = []) {

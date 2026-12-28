@@ -1,4 +1,5 @@
 import Foundation
+import AVFoundation
 import Testing
 import VoxlineCore
 @testable import VoxlineMedia
@@ -251,6 +252,10 @@ struct MediaResolutionTests {
                 return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
             }
             if url.contains("fnval=16") {
+                if request.headers["Cookie"] == "variants" {
+                    let json = #"{"code":0,"data":{"dash":{"video":[{"height":720,"codecs":"avc1","baseUrl":"https://cdn.test/720"},{"height":1080,"codecs":"hev1","base_url":"https://cdn.test/1080"}],"audio":[{"baseUrl":"https://cdn.test/audio"}]}}}"#
+                    return ResolverHTTPResponse(status: 200, url: request.url, body: Data(json.utf8))
+                }
                 let json = """
                 {"code":0,"data":{"dash":{"audio":[{"bandwidth":128000,"baseUrl":"https://upos.bilivideo.com/a.m4s"}]}}}
                 """
@@ -294,6 +299,14 @@ struct MediaResolutionTests {
         #expect(bilibili.items.first?.title == "Bili Demo")
         #expect(bilibili.items.first?.streams.map(\.format) == [.mp4, .m4a])
 
+        let variants = try await runtime.resolve(script: bilibiliScript,
+            input: .init(url: URL(string: "https://www.bilibili.com/video/BV1xx411c7mD")!), settings: ["cookie": "variants"])
+        let streams = try #require(variants.items.first?.streams)
+        #expect(streams.prefix(2).map(\.label) == ["1080p · HEVC", "720p · H.264"])
+        #expect(streams.first?.audioURL?.path == "/audio")
+        #expect(variants.items.first?.preferredStream(audioOnly: false)?.id == streams.first?.id)
+        #expect(variants.items.first?.preferredStream(audioOnly: true)?.kind == .audio)
+        #expect(streams.first?.headers["Cookie"] == nil)
         let caption = try #require(bilibili.items.first?.subtitles.first)
         #expect(caption.format == .srt && caption.usesResolverTransform)
         let selection = try await RemoteMediaMaterializer(httpClient: client).downloadSubtitle(caption) { sub in
@@ -497,12 +510,25 @@ struct MediaResolutionTests {
         file.lease?.release()
         storage.discard([file.url])
 
-        let changed = ResolvedMediaStream(label: "MP4", kind: .video, format: .mp4,
-                                          url: base.appending(path: "large-changed"), byteCount: large.byteCount)
-        await #expect(throws: MediaResolverError.self) {
-            _ = try await loader.materialize([("changed", changed, nil)]) { _, _ in }
+        for path in ["large-changed", "large-ignored"] {
+            let invalid = ResolvedMediaStream(label: "MP4", kind: .video, format: .mp4,
+                                              url: base.appending(path: path), byteCount: large.byteCount)
+            await #expect(throws: MediaResolverError.self) {
+                _ = try await loader.materialize([(path, invalid, nil)]) { _, _ in }
+            }
         }
         #expect(try FileManager.default.contentsOfDirectory(atPath: containers.path).isEmpty)
+
+        let split = ResolvedMediaStream(label: "DASH", kind: .video, format: .mp4,
+                                        url: base.appending(path: "video"), audioURL: base.appending(path: "audio"))
+        let merged = try await loader.materialize([("DASH", split, nil)]) { _, _ in }
+        let movie = try #require(merged.first)
+        let asset = AVURLAsset(url: movie.url)
+        #expect(try await asset.loadTracks(withMediaType: .video).count == 1)
+        #expect(try await asset.loadTracks(withMediaType: .audio).count == 1)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: movie.url.deletingLastPathComponent().path) == ["DASH.mp4"])
+        movie.lease?.release()
+        storage.discard([movie.url])
 
         let missing = ResolvedMediaSubtitle(label: "missing", format: .srt, url: base.appending(path: "missing"))
         await #expect(throws: MediaResolverError.downloadFailed("HTTP 404")) {

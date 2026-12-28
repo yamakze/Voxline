@@ -1,13 +1,14 @@
 defineResolver({
   id: "dev.voxline.remote-bridge",
   name: localized("远程解析服务", "Remote Bridge"),
-  version: "1.0.1",
+  version: "1.1.0",
   summary: localized("对接自建 Cobalt 或兼容 JSON API 的 yt-dlp 远程解析服务，适合 YouTube、X 等站点。", "Use a self-hosted Cobalt or compatible yt-dlp JSON endpoint."),
   author: "Voxline",
   hosts: ["*"],
   settings: [
     { key: "endpoint", label: localized("服务地址", "Endpoint"), placeholder: "http://127.0.0.1:9000", secret: false, required: true },
     { key: "apiKey", label: "API Key", placeholder: localized("可选，将写入 Authorization", "Optional Authorization header"), secret: true, required: false },
+    { key: "videoQuality", label: localized("Cobalt 视频画质", "Cobalt video quality"), placeholder: "max / 2160 / 1440 / 1080 / 720 / 480 / 360", defaultValue: "max" },
     { key: "mode", label: localized("协议模式", "Protocol"), placeholder: localized("cobalt 或 custom", "cobalt or custom"), secret: false, required: false, defaultValue: "cobalt" }
   ],
   async resolve(input, ctx) {
@@ -68,11 +69,15 @@ defineResolver({
     }
 
     // Cobalt API (POST /)
+    var quality = String(ctx.settings.videoQuality || "max").trim();
+    if (!/^(max|2160|1440|1080|720|480|360)$/.test(quality)) {
+      throw new Error(localized("不支持的 Cobalt 视频画质：", "Unsupported Cobalt video quality: ") + quality);
+    }
     var cobaltBody = {
       url: input.url,
       downloadMode: input.preferAudioOnly ? "audio" : "auto",
       audioFormat: "mp3",
-      videoQuality: "1080",
+      videoQuality: quality,
       youtubeVideoCodec: "h264"
     };
     var res = await ctx.fetch(endpoint, {

@@ -1,7 +1,7 @@
 defineResolver({
   id: "dev.voxline.bilibili",
   name: "Bilibili",
-  version: "1.0.1",
+  version: "1.1.0",
   summary: localized("解析 Bilibili 视频与分 P（支持 b23.tv 短链，可选 Cookie 获取更高清晰度与字幕）。", "Videos and parts, including b23.tv links. An optional cookie enables captions and additional quality options."),
   author: "Voxline",
   hosts: ["bilibili.com", "*.bilibili.com", "b23.tv"],
@@ -52,7 +52,7 @@ defineResolver({
     async function resolvePage(page) {
       var streams = [];
       var dashPromise = ctx.fetch(
-        "https://api.bilibili.com/x/player/playurl?bvid=" + video.bvid + "&cid=" + page.cid + "&fnval=16&fourk=0",
+        "https://api.bilibili.com/x/player/playurl?bvid=" + video.bvid + "&cid=" + page.cid + "&fnval=16&fourk=1",
         { headers: headers }
       ).then(function(r) { return r.json(); });
 
@@ -76,8 +76,8 @@ defineResolver({
       var subJson = settled[2];
 
       if (dashJson && dashJson.code === 0 && dashJson.data && dashJson.data.dash && dashJson.data.dash.audio && dashJson.data.dash.audio.length) {
-        var audios = dashJson.data.dash.audio.slice().sort(function(a, b) { return (b.bandwidth || 0) - (a.bandwidth || 0); });
-        var audioUrl = audios[0].baseUrl || audios[0].base_url;
+        var audios = dashJson.data.dash.audio.filter(function(a) { return !a.codecs || /^mp4a/i.test(a.codecs); }).sort(function(a, b) { return (b.bandwidth || 0) - (a.bandwidth || 0); });
+        var audioUrl = audios.length && (audios[0].baseUrl || audios[0].base_url);
         if (audioUrl) {
           streams.push({
             label: localized("仅音频 M4A", "M4A audio"),
@@ -100,8 +100,10 @@ defineResolver({
       if (mp4Json && mp4Json.code === 0 && mp4Json.data && mp4Json.data.durl && mp4Json.data.durl.length === 1) {
         var durl = mp4Json.data.durl[0];
         if (durl.url) {
+          var qualityIndex = (mp4Json.data.accept_quality || []).indexOf(mp4Json.data.quality);
+          var mp4Quality = (mp4Json.data.accept_description || [])[qualityIndex];
           var mp4Stream = {
-            label: localized("视频 MP4", "MP4 video"),
+            label: mp4Quality ? mp4Quality + " · MP4" : localized("视频 MP4", "MP4 video"),
             kind: "video",
             format: "mp4",
             url: durl.url,
@@ -112,6 +114,32 @@ defineResolver({
         }
       }
 
+      // Only expose video tracks that can be remuxed with the selected AAC stream.
+      if (!input.preferAudioOnly && audioUrl) {
+        var tracks = (dashJson.data.dash.video || []).filter(function(v) {
+          return (v.baseUrl || v.base_url) && v.height > 0 && /^(avc1|hev1|hvc1)/i.test(v.codecs);
+        }).sort(function(a, b) {
+          return b.height - a.height || (b.bandwidth || 0) - (a.bandwidth || 0);
+        });
+        var seen = {};
+        var variants = [];
+        for (var i = 0; i < tracks.length; i++) {
+          var v = tracks[i];
+          var key = v.id || v.height;
+          if (seen[key]) continue;
+          seen[key] = true;
+          var quality = (dashJson.data.support_formats || []).find(function(f) { return f.quality === v.id; });
+          variants.push({
+            label: (quality && quality.new_description || (v.height + "p")) + " · " + (/^avc1/i.test(v.codecs) ? "H.264" : "HEVC"),
+            kind: "video", format: "mp4", url: v.baseUrl || v.base_url, audioURL: audioUrl,
+            headers: { "Referer": headers["Referer"], "User-Agent": headers["User-Agent"] }
+          });
+        }
+        if (variants.length && mp4Stream && mp4Json.data.quality >= tracks[0].id) {
+          variants.unshift(streams.shift());
+        }
+        streams = variants.concat(streams);
+      }
       if (!streams.length) return null;
       var subtitles = [];
       var rawSubs = (subJson && subJson.data && subJson.data.subtitle && subJson.data.subtitle.subtitles) || [];

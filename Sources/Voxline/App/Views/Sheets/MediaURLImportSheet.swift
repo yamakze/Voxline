@@ -120,24 +120,13 @@ struct MediaURLImportSheet: View {
         .onChange(of: selectedResolverID) { if !isDownloading { clearResults() } }
         .onChange(of: preferAudioOnly) { _, audioOnly in
             guard !isDownloading, let resolved else { return }
-            if audioOnly {
-                if resolved.items.allSatisfy({ $0.streams.contains(where: { $0.kind == .audio }) }) {
-                    for item in resolved.items {
-                        if let audio = item.streams.first(where: { $0.kind == .audio }) {
-                            selectedStreamIDs[item.id] = audio.id
-                        }
-                    }
-                } else {
+            for item in resolved.items {
+                guard let stream = item.preferredStream(audioOnly: audioOnly) else {
+                    // The resolver may have returned only the previously requested kind.
                     clearResults()
+                    return
                 }
-            } else if resolved.items.allSatisfy({ $0.streams.contains(where: { $0.kind == .video }) }) {
-                for item in resolved.items {
-                    if let video = item.streams.first(where: { $0.kind == .video }) {
-                        selectedStreamIDs[item.id] = video.id
-                    }
-                }
-            } else {
-                clearResults()
+                selectedStreamIDs[item.id] = stream.id
             }
         }
         .onChange(of: store.resolvers) { previous, current in
@@ -418,11 +407,8 @@ struct MediaURLImportSheet: View {
                 }
                 resolved = collection
                 for item in collection.items {
-                    if preferAudioOnly, let audio = item.streams.first(where: { $0.kind == .audio }) {
-                        selectedStreamIDs[item.id] = audio.id
-                    } else if let first = item.streams.first {
-                        selectedStreamIDs[item.id] = first.id
-                    }
+                    let preferred = item.preferredStream(audioOnly: preferAudioOnly)
+                    selectedStreamIDs[item.id] = (preferred ?? item.streams.first)?.id
                     if let firstSub = item.subtitles.first {
                         selectedSubtitleIDs[item.id] = firstSub.id
                     }

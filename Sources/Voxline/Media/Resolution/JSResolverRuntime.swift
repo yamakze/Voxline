@@ -521,8 +521,16 @@ public struct JSResolverRuntime: Sendable {
                 } else {
                     byteCount = nil
                 }
+                var audioURL: URL?
+                if let value = rawStream["audioURL"] {
+                    guard format == .mp4, kind == .video, let text = value as? String, let audio = URL(string: text),
+                          let scheme = audio.scheme?.lowercased(), ["http", "https"].contains(scheme) else {
+                        throw MediaResolverError.invalidURL
+                    }
+                    audioURL = audio
+                }
                 streams.append(ResolvedMediaStream(label: label, kind: kind, format: format,
-                                                   url: url, headers: headers, byteCount: byteCount))
+                                                   url: url, headers: headers, byteCount: byteCount, audioURL: audioURL))
             }
             guard !streams.isEmpty else { continue }
             var subtitles: [ResolvedMediaSubtitle] = []
