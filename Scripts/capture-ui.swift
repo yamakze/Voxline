@@ -169,7 +169,10 @@ func captureSimulator(_ options: CaptureOptions) throws {
         self.ax = AXUIElementCreateApplication(application.processIdentifier)
         AXUIElementSetMessagingTimeout(ax, 2)
         output = URL(fileURLWithPath: options.output).standardizedFileURL
-        let strings = appURL.appendingPathComponent("Contents/Resources/Voxline_VoxlineApp.bundle/en.lproj/Localizable.strings")
+        let appBundle = Bundle(url: appURL.appendingPathComponent("Contents/Resources/Voxline_VoxlineApp.bundle"))
+        guard let strings = appBundle?.url(forResource: "Localizable", withExtension: "strings", subdirectory: nil, localization: "en") else {
+            throw CaptureFailure("Cannot find VoxlineApp en.lproj/Localizable.strings in \(appURL.path)")
+        }
         let data = try Data(contentsOf: strings)
         translations = try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: String] ?? [:]
     }
@@ -474,7 +477,7 @@ func captureSimulator(_ options: CaptureOptions) throws {
         for (item, page) in [("导出字幕文件…", "09-export-subtitles"), ("内封软字幕…", "10-embed-subtitles"), ("烧录硬字幕…", "11-burn-subtitles")] {
             try await optional(page) {
                 try await sheet(page) {
-                    try await click("导出字幕或包含字幕的媒体文件")
+                    try await click("导出字幕或视频")
                     try await menu(item)
                 }
             }
