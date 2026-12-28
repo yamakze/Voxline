@@ -30,6 +30,7 @@ func nativeFilters(size: CGSize, options: VideoEnhancement, mode: EnhancementIns
         filters.append(try AppleFrameFilter(config, width: w, height: h, scale: 1))
     }
     if options.engine == .apple {
+        // Fail explicitly when Apple super-resolution is unavailable instead of silently falling back to Core Image.
         guard #available(macOS 26, iOS 26, *) else { throw EnhancementError.unsupported }
         switch mode {
         case .playback:

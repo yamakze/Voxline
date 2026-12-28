@@ -41,6 +41,7 @@ public struct CloudTranscriptionConfiguration: Codable, Equatable, Sendable {
         self.protocolKind = protocolKind
     }
 
+    // Validate URL shape only; accept any OpenAI-compatible endpoint and model ID without hardcoded provider allowlists.
     public func validate() throws {
         guard ["http", "https"].contains(baseURL.scheme?.lowercased()),
               baseURL.host?.isEmpty == false, baseURL.user == nil, baseURL.password == nil,

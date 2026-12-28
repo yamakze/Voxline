@@ -159,6 +159,7 @@ struct IOSMediaDetailView: View {
     private func playerSection(_ item: TaskMediaItem, height: CGFloat?) -> some View {
         if let player = playback.player, !playback.isMediaUnavailable {
             Group {
+                // Only video enters native AVKit full screen; audio stays inline.
                 if item.kind == .video {
                     IOSProofreadingPlayer(player: player, coordinator: playerCoordinator, session: session)
                 } else {

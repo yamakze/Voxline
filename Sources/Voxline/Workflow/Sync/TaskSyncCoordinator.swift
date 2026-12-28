@@ -3,6 +3,7 @@ import Observation
 import VoxlineCore
 import VoxlineMedia
 
+// Sync uses a user-selected shared folder instead of a native iCloud Ubiquity Container so sideloaded iOS builds work without paid-team entitlements.
 @Observable @MainActor
 public final class TaskSyncCoordinator {
     public private(set) var isEnabled = false

@@ -29,6 +29,7 @@ public struct MainWindowView: View {
     }
 
     public var body: some View {
+        // Keep the two-pane workspace with window tabs; a three-column task/media/proofreading split obscured processing state.
         NavigationSplitView {
             sidebarContent.navigationSplitViewColumnWidth(min: 220, ideal: 240, max: 280)
         } detail: {

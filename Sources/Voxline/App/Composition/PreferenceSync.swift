@@ -3,7 +3,7 @@ import Observation
 import VoxlineCore
 import VoxlineWorkflow
 
-/// Per-device files merge by field, so an unrelated edit cannot erase another device's change.
+/// Per-device files merge by field for a single active sync library; cross-library switch state machines are intentionally omitted.
 @Observable @MainActor
 final class PreferenceSync {
     enum Domain {

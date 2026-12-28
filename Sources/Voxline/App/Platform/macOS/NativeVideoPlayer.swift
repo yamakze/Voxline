@@ -22,6 +22,7 @@ struct NativeVideoPlayer: NSViewRepresentable {
         let view = PausedFramePlayerView()
         // Rely on native AVKit transport controls instead of custom scrubbers or speed bars; proofreading-only tools stay outside the player.
         view.controlsStyle = .inline
+        // Full screen is enabled only for video proofreading; audio keeps the inline waveform layout.
         view.showsFullScreenToggleButton = isVideo
         // AVKit takes its content overlay into full screen along with the existing player.
         if let container = view.contentOverlayView {
