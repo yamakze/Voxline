@@ -36,29 +36,36 @@ public enum SubtitleEmbeddingExporter {
         }
         let inspection = try await inspector.inspect(bookmark.url)
         guard identity.matchesContent(of: try inspection.identity(audioTrackID: identity.audioTrackID)) else { throw MediaAccessError.fileChanged }
-        let sourceURL = bookmark.url
-        let work = Task.detached(priority: .utility) {
-            try await remux(item: item, identity: identity, sourceURL: sourceURL, kind: kind,
-                            destination: destination, languageTag: languageTag,
-                            allowOverwrite: allowOverwrite, progress: progress)
-        }
-        try await withTaskCancellationHandler {
-            try await work.value
-        } onCancel: { work.cancel() }
+        let cues = try SubtitleCue.clampedToMedia(item.cues, media: identity)
+        let captions = try Captions(cues: cues, kind: kind)
+        let output = try VideoExportDestination(destination: destination, source: bookmark.url, allowOverwrite: allowOverwrite)
+        try await remux(captions, sourceURL: bookmark.url, audioTrackID: identity.audioTrackID,
+                        outputFile: output, languageTag: languageTag, progress: progress)
+        try output.publish()
+        progress(1)
     }
 
-    /// Owns the reader/writer and file publication off the main actor for the full export lifetime.
-    private static func remux(item: TaskMediaItem, identity: MediaIdentity, sourceURL: URL,
-                              kind: SRTOutputKind, destination: URL, languageTag: String,
-                              allowOverwrite: Bool, progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
-        let cues = try SubtitleCue.clampedToMedia(item.cues, media: identity)
-        guard !cues.isEmpty else { throw SubtitleExportError.emptyCues }
-        let texts = try cues.map { try SubtitleExporter.subtitleText(for: $0, kind: kind) }
-        let outputFile = try VideoExportDestination(destination: destination, source: sourceURL, allowOverwrite: allowOverwrite)
+    struct Captions: Sendable {
+        let timeline: SubtitleTimeline
+        let texts: [String]
+
+        init(cues: [SubtitleCue], kind: SRTOutputKind) throws {
+            guard !cues.isEmpty else { throw SubtitleExportError.emptyCues }
+            timeline = SubtitleTimeline(cues: cues)
+            texts = try cues.map { try SubtitleExporter.subtitleText(for: $0, kind: kind) }
+        }
+    }
+
+    /// Stage the original tracks or the encoded enhancement for validation before publication.
+    @concurrent
+    static func remux(_ captions: Captions, sourceURL: URL, audioTrackID: CMPersistentTrackID,
+                      outputFile: VideoExportDestination, languageTag: String, startMilliseconds: Int64 = 0,
+                      progress: @escaping @MainActor @Sendable (Double) -> Void) async throws {
+        try Task.checkCancellation()
         let asset = AVURLAsset(url: sourceURL)
         let duration = try await asset.load(.duration)
         guard let video = try await asset.loadTracks(withMediaType: .video).first,
-              let audio = try await asset.loadTracks(withMediaType: .audio).first(where: { $0.trackID == identity.audioTrackID }) else { throw SubtitleEmbeddingError.videoRequired }
+              let audio = try await asset.loadTracks(withMediaType: .audio).first(where: { $0.trackID == audioTrackID }) else { throw SubtitleEmbeddingError.videoRequired }
         let size = try await video.load(.naturalSize)
         let transform = try await video.load(.preferredTransform)
         let displaySize = CGRect(origin: .zero, size: size).applying(transform).standardized.size
@@ -93,16 +100,20 @@ public enum SubtitleEmbeddingExporter {
         // Explicit empty samples clear captions in gaps and before the first cue.
         var samples: [CMSampleBuffer] = []
         var previousEnd: Int64 = 0
-        for interval in SubtitleTimeline(cues: cues).intervals {
-            if interval.startMilliseconds > previousEnd {
-                samples.append(try textSample("", start: previousEnd, end: interval.startMilliseconds, format: format))
+        let length = Int64((duration.seconds * 1000).rounded())
+        for interval in captions.timeline.intervals {
+            let start = max(0, interval.startMilliseconds - startMilliseconds)
+            let end = min(length, interval.endMilliseconds - startMilliseconds)
+            guard start < end else { continue }
+            if start > previousEnd {
+                samples.append(try textSample("", start: previousEnd, end: start, format: format))
             }
-            let text = interval.cueIndices.map { texts[$0] }.joined(separator: "\n")
-            samples.append(try textSample(text, start: interval.startMilliseconds, end: interval.endMilliseconds, format: format))
-            previousEnd = interval.endMilliseconds
+            let text = interval.cueIndices.map { captions.texts[$0] }.joined(separator: "\n")
+            samples.append(try textSample(text, start: start, end: end, format: format))
+            previousEnd = end
         }
-        if previousEnd < identity.durationMilliseconds {
-            samples.append(try textSample("", start: previousEnd, end: identity.durationMilliseconds, format: format))
+        if previousEnd < length {
+            samples.append(try textSample("", start: previousEnd, end: length, format: format))
         }
         do {
             await progress(0)
@@ -168,8 +179,6 @@ public enum SubtitleEmbeddingExporter {
             guard try await result.loadTracks(withMediaType: .subtitle).count == 1 else { throw SubtitleEmbeddingError.invalidOutput }
             let expectedDuration = max(duration.seconds, videoRange.end.seconds, audioRange.end.seconds)
             _ = try await outputFile.validatedTracks(in: result, duration: expectedDuration, invalid: SubtitleEmbeddingError.invalidOutput)
-            try outputFile.publish()
-            await progress(1)
         } catch {
             reader.cancelReading(); writer.cancelWriting()
             try outputFile.discard(after: error, failure: SubtitleEmbeddingError.failure)

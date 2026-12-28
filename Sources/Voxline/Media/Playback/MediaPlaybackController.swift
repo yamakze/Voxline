@@ -24,6 +24,8 @@ public final class MediaPlaybackController {
     }
 
     public private(set) var player: AVPlayer?
+    public private(set) var playbackEnhancement: VideoEnhancement.Engine?
+    public private(set) var changingEnhancement = false
     public private(set) var isReady = false
     public private(set) var isLoading = false
     public private(set) var isPlaying = false
@@ -259,6 +261,7 @@ public final class MediaPlaybackController {
         timeObserver = nil
         setLoop(nil)
         player = nil
+        playbackEnhancement = nil
         if mediaAccessStarted { mediaURL?.stopAccessingSecurityScopedResource() }
         mediaURL = nil
         mediaAccessStarted = false
@@ -290,6 +293,34 @@ public final class MediaPlaybackController {
     #if os(iOS)
     private var audioSessionActive = false
     #endif
+
+    public func setPlaybackEnhancement(_ engine: VideoEnhancement.Engine?) async throws {
+        guard let item = player?.currentItem, !changingEnhancement, engine != playbackEnhancement else { return }
+        changingEnhancement = true
+        defer { changingEnhancement = false }
+        var composition: AVVideoComposition?
+        if let engine {
+            guard let url = mediaURL, let source = try await AVURLAsset(url: url).loadTracks(withMediaType: .video).first,
+                  let track = try await item.asset.loadTracks(withMediaType: .video).first else { throw EnhancementError.videoRequired }
+            try await VideoEnhancement.requireSDR(source)
+            var options = VideoEnhancement()
+            options.engine = engine
+            options.scale = engine == .apple ? 2 : 1
+            let instruction = try await EnhancementInstruction(track: source, sourceID: track.trackID,
+                duration: item.asset.load(.duration), range: source.load(.timeRange), step: source.load(.minFrameDuration),
+                nextID: nil, options: options, mode: .playback)
+            composition = instruction.composition()
+        }
+        try Task.checkCancellation()
+        guard player?.currentItem === item else { return }
+        #if os(macOS)
+        pausedFrameTask?.cancel()
+        pausedVideoFrame = nil
+        #endif
+        item.videoComposition = composition
+        playbackEnhancement = engine
+        if player?.timeControlStatus == .paused { seek(to: currentTimeSeconds) }
+    }
 
     public func togglePlayPause() {
         guard isReady, let player else { return }
@@ -353,7 +384,7 @@ public final class MediaPlaybackController {
         #if os(macOS)
         pausedFrameTask?.cancel()
         pausedVideoFrame = nil
-        guard player.timeControlStatus == .paused, let source = pausedFrameSource else { return }
+        guard playbackEnhancement == nil, player.timeControlStatus == .paused, let source = pausedFrameSource else { return }
         pausedFrameTask = Task { [weak self] in
             do {
                 try await Task.sleep(for: .milliseconds(120))

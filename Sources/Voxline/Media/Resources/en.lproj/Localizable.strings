@@ -8,10 +8,10 @@
 "媒体播放中断，未播放到结束。" = "Media playback was interrupted before reaching the end.";
 "字幕图像未生成。" = "The subtitle image has not been rendered.";
 "字幕文本无法编码为内封字幕。" = "Subtitle text cannot be encoded for embedding.";
-"字幕烧录需要包含画面的视频。" = "Subtitle burn-in requires a video track.";
+"请选取包含视频轨的媒体。" = "Select media with a video track.";
 "导出文件的编码、尺寸、时长或音轨不符合所选输出。" = "The encoding, size, duration or audio track of the exported file do not match the selected output.";
 "尚未关联本地媒体文件。" = "The local media files have not been linked yet.";
-"当前烧录仅支持 SDR 视频；HDR 或广色域输入不会自动转换。" = "Subtitle burn-in supports SDR video. HDR and wide color gamut sources are not converted automatically.";
+"仅支持 SDR 视频，无法处理 HDR 或广色域输入。" = "Only SDR video is supported. HDR and wide color gamut sources cannot be processed.";
 "当前系统无法解码任何音轨。" = "At present, the system cannot decode any audio tracks.";
 "当前系统无法解码视频轨。" = "The current system cannot decode the video track.";
 "所选音轨不存在或无法解码，请重新选择。" = "The selected audio track is missing or can’t be decoded. Choose another track.";
@@ -31,7 +31,7 @@
 "本地媒体未关联，请先重新关联并确认音轨。" = "Relink the local media file and confirm the audio track.";
 "检查期间媒体发生变化，请重试。" = "The media changed during inspection. Please try again.";
 "源尺寸 · 最高质量" = "Source size · Highest quality";
-"烧录失败：%@" = "Subtitle burn-in failed: %1$@";
+"视频导出失败：%@" = "Video export failed: %1$@";
 "系统不支持将当前音视频封装为 MP4 软字幕。" = "The system cannot package this media as an MP4 with soft subtitles.";
 "系统不支持所选编码与质量，请选择其他输出设置。" = "The system does not support the selected encoding and quality. Please select other output settings.";
 "系统播放器无法播放此媒体。" = "The system player cannot play this media.";
@@ -87,3 +87,15 @@
 "媒体正在使用中，无法移除。" = "Media is currently in use and cannot be removed.";
 "已跳过符号链接目录。" = "Skipped symbolic link directory.";
 "目标路径不在受管本地媒体目录内。" = "Target path is outside the app-managed media directory.";
+"此系统、设备或视频尺寸不支持所选超分倍率。" = "This OS, device or frame size does not support the selected scale factor.";
+"此设备、视频尺寸或源帧率不支持补帧至 60 fps。" = "This device, video size or frame rate does not support interpolation to 60 fps.";
+"需要先下载 Apple 超分模型。" = "Download the Apple Super Resolution model first.";
+"系统正在下载超分模型，完成后请重新预览。" = "The system is downloading the model. Preview again when the download finishes.";
+"无法创建或处理视频帧，请检查视频尺寸和可用内存。" = "Cannot process video frames. Check the dimensions and available memory.";
+"Apple 超分模型下载失败（-19743）。请检查网络后重试。" = "Apple Super Resolution model download failed (-19743). Check your connection and try again.";
+"超分成品抽检为黑屏，原片有画面。未确认合成器收到有效视频帧。" = "The upscaled movie is black where the source has visible content. No visible compositor frames were confirmed.";
+"Apple 超分帧正常，写入视频合成缓冲区后变黑。" = "The Apple upscaled frame was visible but the compositor buffer was black.";
+"合成画面正常，编码后的视频抽检为黑屏。请尝试另一种编码。" = "Composed frames were visible but the encoded video sampled black. Try the other codec.";
+"增强视频有画面，内封字幕后抽检为黑屏。" = "The enhanced video was visible but sampled black after subtitle embedding.";
+"原画有画面，但写入 Apple 超分的输入缓冲区为黑屏。" = "The source is visible, but the Apple Super Resolution input buffer is black.";
+"Apple 超分输入缓冲区有画面，输出缓冲区为黑屏。" = "Apple Super Resolution received visible pixels but returned a black buffer.";

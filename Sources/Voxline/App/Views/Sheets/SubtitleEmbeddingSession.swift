@@ -16,10 +16,7 @@ final class SubtitleEmbeddingSession: VideoExportSession {
         super.init(item: item, mediaStore: mediaStore, suffix: "embedded")
     }
 
-    var languageTag: String {
-        let code = selectedKind == .source ? parameters?.transcription.languageCode : parameters?.translation?.targetLanguage
-        return code.flatMap { $0.isEmpty ? nil : $0 } ?? "und"
-    }
+    var languageTag: String { selectedKind.subtitleLanguageTag(parameters) }
 
     func startExport(to destination: URL, accessDirectory directory: URL, allowOverwrite: Bool,
                      temporaryFile: TemporaryExportFile? = nil) {
@@ -28,5 +25,12 @@ final class SubtitleEmbeddingSession: VideoExportSession {
             try await SubtitleEmbeddingExporter.export(item: item, kind: selectedKind, to: destination,
                 languageTag: languageTag, allowOverwrite: allowOverwrite, mediaStore: mediaStore, progress: progress)
         }
+    }
+}
+
+extension SRTOutputKind {
+    func subtitleLanguageTag(_ parameters: TaskParameters?) -> String {
+        let code = self == .source ? parameters?.transcription.languageCode : parameters?.translation?.targetLanguage
+        return code.flatMap { $0.isEmpty ? nil : $0 } ?? "und"
     }
 }

@@ -4,7 +4,7 @@ import VoxlineMedia
 import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
-    case original, translation, unmatched, offset, embedding, burnIn, brief
+    case original, translation, unmatched, offset, embedding, burnIn, enhance, brief
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -20,6 +20,7 @@ enum ProofreadingSheet: Identifiable {
         case .timing: 8
         case .splitting: 9
         case .merging: 10
+        case .enhance: 11
         }
     }
 }
@@ -35,7 +36,7 @@ struct ProofreadingSheets: ViewModifier {
 
     func body(content: Content) -> some View {
         content
-            .errorAlert(L("无法更新“\(item.title)”的字幕"), message: $session.errorMessage)
+            .errorAlert(L("任务操作失败"), message: $session.errorMessage)
             .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
                 await playback.loadMedia(for: item)
             }
@@ -67,6 +68,7 @@ struct ProofreadingSheets: ViewModifier {
                     }
                 case .embedding: SubtitleEmbeddingSheet(item: item, task: library.task(for: taskID))
                 case .burnIn: SubtitleBurnInSheet(item: item)
+                case .enhance: SubtitleBurnInSheet(item: item, enhance: true, parameters: library.task(for: taskID)?.parameters)
                 case .brief:
                     TranslationBriefSheet(initialBrief: item.effectiveBrief) { brief in
                         try edit { $0.translationBrief = brief ?? TranslationBrief() }
@@ -196,5 +198,26 @@ struct CloudOriginalDownload: View {
             default: EmptyView()
             }
         }
+    }
+}
+
+struct PlaybackQualityMenu: View {
+    let playback: MediaPlaybackController
+    let session: ProofreadingSession
+
+    var body: some View {
+        Menu(L("播放画质"), systemImage: "wand.and.stars") {
+            Picker(L("播放画质"), selection: Binding(get: { playback.playbackEnhancement }, set: { engine in
+                Task {
+                    do { try await playback.setPlaybackEnhancement(engine) }
+                    catch { session.errorMessage = error.localizedDescription }
+                }
+            })) {
+                Text(L("关闭增强")).tag(nil as VideoEnhancement.Engine?)
+                Text(verbatim: "Core Image").tag(Optional(VideoEnhancement.Engine.coreImage))
+                Text(L("Apple 超分")).tag(Optional(VideoEnhancement.Engine.apple))
+                    .disabled(!VideoEnhancement.supportsRealtime)
+            }.pickerStyle(.inline)
+        }.disabled(!playback.isReady || playback.changingEnhancement)
     }
 }

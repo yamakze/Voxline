@@ -1,5 +1,6 @@
 @preconcurrency import AVFoundation
 import CoreGraphics
+import CoreImage
 import Foundation
 import Testing
 import VoxlineCore
@@ -28,13 +29,280 @@ struct SubtitleBurnInTests {
         #expect(output.durationMilliseconds >= 3900)
         #expect(output.audioTracks.count == 1)
     }
+
+    @Test func enhancementExportsWithoutCuesAndRendersSubtitlesAtOutputSize() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalMediaStore(directory: root.appending(path: "access"))
+        var item = try await fixture(store: store, inspector: MediaInspector(), directory: root, repeatCount: 6)
+        let captions = item.cues
+        item.cues = []
+        var options = BurnInOptions()
+        options.enhancement = .init()
+        let plan = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
+        defer { plan.releaseAccess() }
+        let source = try await plan.preview(atMilliseconds: 1000, original: true)
+        let preview = try await plan.preview(atMilliseconds: 1000)
+        #expect(preview.width == 2 * source.width && preview.height == 2 * source.height)
+        #expect(try Self.pixels(preview).contains { $0 > 0 && $0 < 255 })
+        let url = root.appending(path: "enhanced.mp4")
+        try await SubtitleBurnInExporter.export(plan, to: url, codec: .h264, quality: .original, sampleStart: 1) { _ in }
+        let asset = AVURLAsset(url: url)
+        #expect(abs(try await asset.load(.duration).seconds - 5) < 0.1)
+        let output = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        #expect(try await output.load(.naturalSize) == plan.renderSize)
+        item.cues = captions
+        options.enhancement?.subtitles = .burnedIn
+        let subtitled = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
+        defer { subtitled.releaseAccess() }
+        let rendered = try await subtitled.preview(atMilliseconds: 1000)
+        #expect(try Self.pixels(rendered) != Self.pixels(preview))
+    }
+
+    @Test func enhancedSoftSubtitlesKeepTimingAndClipToTrialWindow() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalMediaStore(directory: root.appending(path: "access"))
+        var item = try await fixture(store: store, inspector: MediaInspector(), directory: root, repeatCount: 8)
+        item.cues = try [
+            SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 500, sourceText: "Before"),
+            SubtitleCue(id: UUID(), startMilliseconds: 1500, endMilliseconds: 2500, sourceText: "First"),
+            SubtitleCue(id: UUID(), startMilliseconds: 6500, endMilliseconds: 7500, sourceText: "Last")
+        ]
+        var options = BurnInOptions()
+        options.kind = .source
+        options.enhancement = .init()
+        options.enhancement?.subtitles = .embedded
+        let plan = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
+        defer { plan.releaseAccess() }
+        for trial in [true, false] {
+            let url = root.appending(path: trial ? "trial.mp4" : "full.mp4")
+            var progress = [Double]()
+            try await SubtitleBurnInExporter.export(plan, to: url, codec: .h264, quality: .original,
+                sampleStart: trial ? 2 : nil, languageTag: "en") { progress.append($0) }
+            #expect(progress.last == 1 && progress == progress.sorted())
+            let asset = AVURLAsset(url: url)
+            let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+            #expect(try await video.load(.naturalSize) == plan.renderSize)
+            #expect(try await asset.loadTracks(withMediaType: .audio).count == 1)
+            let reader = SubtitleImportReader()
+            let track = try #require(try await reader.tracks(in: url).first)
+            #expect(track.language == "en")
+            let cues = try await reader.readEmbeddedTrack(track.id, in: url)
+            #expect(cues.map(\.text) == (trial ? ["First", "Last"] : ["Before", "First", "Last"]))
+            #expect(cues.map(\.startMilliseconds) == (trial ? [0, 4500] : [0, 1500, 6500]))
+            #expect(cues.map(\.endMilliseconds) == (trial ? [500, 5000] : [500, 2500, 7500]))
+        }
+    }
+
+    @Test func anamorphicVideoHasMatchingPreviewAndEncodedFrameGeometry() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        // The rightmost 10% is white. 720 × 480 with 32:27 pixels displays at 853⅓ × 480.
+        let url = sourceURL.deletingLastPathComponent().appending(path: "anamorphic-480p.mov")
+        let store = LocalMediaStore(directory: root.appending(path: "access"))
+        let inspection = try await MediaInspector.shared.inspect(url)
+        let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.first).id)
+        let cue = try SubtitleCue(id: UUID(), startMilliseconds: 50, endMilliseconds: 900, sourceText: "Caption")
+        let item = TaskMediaItem(title: "anamorphic", kind: .video, source: .associated(identity), cues: [cue])
+        try await store.save(mediaID: item.id, identity: identity, url: url)
+        var options = BurnInOptions()
+        options.kind = .source
+        options.enhancement = .init()
+        options.enhancement?.subtitles = .embedded
+        // Exercise the 4× composition and H.264 pipeline even on hosts without the Apple model.
+        options.enhancement?.settings.scale = 4
+        let plan = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
+        defer { plan.releaseAccess() }
+        #expect(plan.renderSize == CGSize(width: 3416, height: 1920))
+        let preview = try await plan.preview(atMilliseconds: 500)
+        let movie = root.appending(path: "sample.mp4")
+        try await SubtitleBurnInExporter.export(plan, to: movie, codec: .h264, quality: .original, sampleStart: 0) { _ in }
+        let frame = try await Self.outputFrame(movie, milliseconds: 500)
+        for image in [preview, frame] {
+            #expect(image.width == 3416 && image.height == 1920)
+            let pixels = try Self.pixels(image)
+            let row = image.width * (image.height / 2)
+            let edge = pixels[(row + image.width * 95 / 100) * 4]
+            let background = pixels[(row + image.width * 85 / 100) * 4]
+            #expect(edge > 200)
+            #expect(background < 32)
+        }
+    }
+
+    @Test nonisolated func superResolutionRecoversBrokenHistoryAndPreservesRealBlackScenes() async throws {
+        let context = CIContext()
+        let rect = CGRect(x: 0, y: 0, width: 320, height: 180)
+        let white = CIImage(color: .white).cropped(to: rect)
+        let black = CIImage(color: .black).cropped(to: rect)
+        func buffer(_ image: CIImage, format: OSType) throws -> CVPixelBuffer {
+            var buffer: CVPixelBuffer?
+            let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()]
+            try #require(CVPixelBufferCreate(nil, 320, 180, format, attributes as CFDictionary, &buffer) == kCVReturnSuccess)
+            let frame = try #require(buffer)
+            try context.renderVideoFrame(image, to: frame)
+            return frame
+        }
+        let bright = try buffer(white, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        let dark = try buffer(black, format: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        let sequence = SuperResolutionSequence()
+        var modes = [Bool]()
+        let result = try await sequence.upscale(bright, source: white, context: context, hasReference: true) { independent in
+            modes.append(independent)
+            return independent ? bright : dark
+        }
+        #expect(result.pixelBuffer === bright)
+        _ = try await sequence.upscale(bright, source: white, context: context, hasReference: true) { independent in
+            modes.append(independent)
+            return bright
+        }
+        #expect(modes == [false, true, true])
+        sequence.begin()
+        _ = try await sequence.upscale(dark, source: black, context: context, hasReference: false) { independent in
+            modes.append(independent)
+            return dark
+        }
+        #expect(modes == [false, true, true, false])
+        await #expect(throws: EnhancementError.blackScaler) {
+            try await sequence.upscale(bright, source: white, context: context, hasReference: false) { independent in
+                modes.append(independent)
+                return dark
+            }
+        }
+        #expect(modes == [false, true, true, false, false])
+        #expect(sequence.failure == .blackScaler)
+        sequence.begin()
+        #expect(sequence.failure == nil)
+        await #expect(throws: EnhancementError.blackInput) {
+            try await sequence.upscale(dark, source: white, context: context, hasReference: false) { _ in dark }
+        }
+        sequence.begin()
+        let stills = SuperResolutionSequence(imageMode: VideoEnhancement().appleImageMode)
+        var stillModes = [Bool]()
+        await #expect(throws: EnhancementError.blackScaler) {
+            try await stills.upscale(bright, source: white, context: context, hasReference: false) { independent in
+                stillModes.append(independent)
+                return dark
+            }
+        }
+        #expect(stillModes == [true])
+        let frame = try buffer(white, format: kCVPixelFormatType_32BGRA)
+        try sequence.checkComposite(frame, image: white, context: context)
+        #expect(sequence.visibleOutput)
+        try context.renderVideoFrame(black, to: frame)
+        #expect(throws: EnhancementError.blackComposite) {
+            try sequence.checkComposite(frame, image: white, context: context)
+        }
+    }
+
+    @Test func synchronizedRenderPreservesVisiblePixelsAcrossVideoBuffers() throws {
+        let context = CIContext()
+        let image = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: 64, height: 64))
+        var input = image
+        for format in [kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelFormatType_32BGRA] {
+            var buffer: CVPixelBuffer?
+            let attributes = [kCVPixelBufferIOSurfacePropertiesKey as String: [String: Int]()]
+            try #require(CVPixelBufferCreate(nil, 64, 64, format, attributes as CFDictionary, &buffer) == kCVReturnSuccess)
+            let frame = try #require(buffer)
+            try context.renderVideoFrame(input, to: frame)
+            input = CIImage(cvPixelBuffer: frame)
+        }
+        let result = try #require(context.createCGImage(input, from: image.extent))
+        #expect(try Self.pixels(result).allSatisfy { $0 > 220 })
+    }
+
+    @Test func superResolutionCheckDistinguishesBlackOutputFromBlackSource() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = LocalMediaStore(directory: root.appending(path: "access"))
+        _ = try await fixture(store: store, inspector: MediaInspector(), directory: root, repeatCount: 1, motion: true)
+        let sourceURL = root.appending(path: "input.mov")
+        let source = AVURLAsset(url: sourceURL)
+        let black = root.appending(path: "black.mp4")
+        let export = try #require(AVAssetExportSession(asset: source, presetName: AVAssetExportPresetHighestQuality))
+        export.videoComposition = try await AVMutableVideoComposition.videoComposition(with: source) { request in
+            request.finish(with: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: request.renderSize)), context: nil)
+        }
+        try await export.export(to: black, as: .mp4)
+        let range = CMTimeRange(start: .zero, duration: try await source.load(.duration))
+        try await SubtitleBurnInExporter.verifySuperResolution(movie: sourceURL, source: sourceURL, range: range)
+        try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: black, range: range)
+        await #expect(throws: EnhancementError.blackRemux) {
+            try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: sourceURL, range: range, beforeRemux: sourceURL)
+        }
+        await #expect(throws: EnhancementError.blackEncoding) {
+            try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: sourceURL, range: range, beforeRemux: black, visibleOutput: true)
+        }
+        await #expect(throws: EnhancementError.blackFrames) {
+            try await SubtitleBurnInExporter.verifySuperResolution(movie: black, source: sourceURL, range: range)
+        }
+    }
+
+    @Test func irregularFrameSpacingRejectsOnlyInterpolation() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalMediaStore(directory: root.appending(path: "access"))
+        let item = try await fixture(store: store, inspector: MediaInspector(), directory: root, repeatCount: 2, variableRate: true)
+        var options = BurnInOptions()
+        options.enhancement = .init()
+        options.enhancement?.settings.interpolate = true
+        await #expect(throws: EnhancementError.interpolation) {
+            try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
+        }
+        options.enhancement?.settings.interpolate = false
+        let plan = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
+        defer { plan.releaseAccess() }
+        _ = try await plan.preview(atMilliseconds: 1100)
+    }
+
+    @Test(.enabled(if: VideoEnhancement.supportsInterpolation)) func interpolatedMovieUsesRealIntermediateFrames() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = LocalMediaStore(directory: root.appending(path: "access"))
+        let item = try await fixture(store: store, inspector: MediaInspector(), directory: root, repeatCount: 2, motion: true)
+        var options = BurnInOptions()
+        var enhancement = VideoEnhancement()
+        enhancement.interpolate = true
+        enhancement.scale = 1
+        options.enhancement = .init()
+        options.enhancement?.settings = enhancement
+        let plan = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store)
+        defer { plan.releaseAccess() }
+        let output = root.appending(path: "motion.mp4")
+        try await SubtitleBurnInExporter.export(plan, to: output, codec: .h264, quality: .original) { _ in }
+        let asset = AVURLAsset(url: output)
+        let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
+        #expect(abs(try await video.load(.nominalFrameRate) - 60) < 0.01)
+        let reader = try AVAssetReader(asset: asset)
+        let frames = AVAssetReaderTrackOutput(track: video, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+        reader.add(frames)
+        try #require(reader.startReading())
+        var centers: [Double] = []
+        while let sample = frames.copyNextSampleBuffer(), centers.count < 12 {
+            let pixels = try #require(CMSampleBufferGetImageBuffer(sample))
+            CVPixelBufferLockBaseAddress(pixels, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(pixels, .readOnly) }
+            let row = try #require(CVPixelBufferGetBaseAddress(pixels)).advanced(by: 180 * CVPixelBufferGetBytesPerRow(pixels))
+            let white = (0..<640).filter { row.load(fromByteOffset: $0 * 4, as: UInt8.self) > 128 }
+            try #require(!white.isEmpty)
+            centers.append(Double(white.reduce(0, +)) / Double(white.count))
+        }
+        // The square moves eight pixels per input frame. A duplicated frame would move zero or eight.
+        try #require(centers.count == 12)
+        let steps = zip(centers, centers.dropFirst()).map { $1 - $0 }
+        #expect(steps.filter { abs($0 - 4) < 2 }.count >= 6)
+    }
+
     private var sourceURL: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov")
     }
 
     private func fixture(store: LocalMediaStore, inspector: MediaInspector, directory: URL,
-                         rotated: Bool = false, repeatCount: Int = 4, colorPrimaries: String? = nil) async throws -> TaskMediaItem {
+                         rotated: Bool = false, repeatCount: Int = 4, colorPrimaries: String? = nil, motion: Bool = false,
+                         variableRate: Bool = false) async throws -> TaskMediaItem {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent("input.mov")
         let asset = AVURLAsset(url: sourceURL)
@@ -44,13 +312,29 @@ struct SubtitleBurnInTests {
             let range = try await source.load(.timeRange)
             for index in 0..<repeatCount { try track.insertTimeRange(range, of: source, at: CMTime(value: Int64(index), timescale: 1)) }
             if source.mediaType == .video {
+                if variableRate {
+                    track.scaleTimeRange(CMTimeRange(start: CMTime(seconds: 1, preferredTimescale: 600), duration: range.duration),
+                                         toDuration: CMTimeMultiply(range.duration, multiplier: 2))
+                }
                 let size = try await source.load(.naturalSize)
                 track.preferredTransform = rotated ? CGAffineTransform(a: 0, b: 2, c: -1, d: 0, tx: size.height, ty: 0)
                     : try await source.load(.preferredTransform)
             }
         }
         let session = try #require(AVAssetExportSession(asset: composition,
-            presetName: colorPrimaries == nil ? AVAssetExportPresetPassthrough : AVAssetExportPresetHighestQuality))
+            presetName: colorPrimaries == nil && !motion ? AVAssetExportPresetPassthrough : AVAssetExportPresetHighestQuality))
+        if motion {
+            let video = try await AVMutableVideoComposition.videoComposition(with: composition) { request in
+                let x = 64 + 240 * request.compositionTime.seconds
+                let box = CIImage(color: .white).cropped(to: CGRect(x: x, y: 100, width: 72, height: 160))
+                request.finish(with: box.composited(over: CIImage(color: .black))
+                    .cropped(to: CGRect(x: 0, y: 0, width: 640, height: 360)), context: nil)
+            }
+            video.sourceTrackIDForFrameTiming = kCMPersistentTrackID_Invalid
+            video.frameDuration = CMTime(value: 1, timescale: 30)
+            video.renderSize = CGSize(width: 640, height: 360)
+            session.videoComposition = video
+        }
         if let colorPrimaries {
             let videoComposition = try await AVMutableVideoComposition.videoComposition(with: composition) { request in
                 request.finish(with: request.sourceImage.cropped(to: CGRect(origin: .zero, size: request.renderSize)), context: nil)
@@ -223,7 +507,7 @@ struct SubtitleBurnInTests {
         }
         #expect(try Data(contentsOf: hardlink) == Data(contentsOf: plan.sourceURL))
         item = TaskMediaItem(title: item.title, kind: .audio, source: item.source, cues: item.cues)
-        await #expect(throws: BurnInError.videoRequired) {
+        await #expect(throws: EnhancementError.videoRequired) {
             _ = try await SubtitleBurnInExporter.composition(for: item, options: options, mediaStore: store, inspector: inspector)
         }
     }
@@ -248,7 +532,7 @@ struct SubtitleBurnInTests {
         let format = try #require(try await video.load(.formatDescriptions).first)
         #expect(CMFormatDescriptionGetExtension(format, extensionKey: kCMFormatDescriptionExtension_ColorPrimaries) as? String
             == kCVImageBufferColorPrimaries_P3_D65 as String)
-        await #expect(throws: BurnInError.unsupportedColor) {
+        await #expect(throws: EnhancementError.unsupportedColor) {
             _ = try await SubtitleBurnInExporter.composition(for: item, options: BurnInOptions(), mediaStore: store, inspector: inspector)
         }
     }

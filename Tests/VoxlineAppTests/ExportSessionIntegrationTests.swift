@@ -43,6 +43,44 @@ struct ExportSessionIntegrationTests {
         #expect(burnIn.plan == nil && burnIn.previewImage == nil)
     }
 
+    @Test(.timeLimit(.minutes(1))) func enhancementPreviewAndTrialShareSettingsAndInvalidateTogether() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov")
+        let store = LocalMediaStore(directory: root)
+        let inspection = try await MediaInspector.shared.inspect(source)
+        let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.first).id)
+        let item = TaskMediaItem(title: "Sample", kind: .video, source: .associated(identity))
+        try await store.save(mediaID: item.id, identity: identity, url: source)
+        let session = SubtitleBurnInSession(item: item, mediaStore: store, enhance: true)
+        defer { session.close() }
+        #expect(session.options.enhancement?.subtitles == BurnInOptions.EnhancedVideo.Subtitles.none)
+        session.refreshPreview()
+        while session.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(session.errorMessage == nil)
+        #expect(session.previewImage != nil && session.originalImage != nil)
+        session.renderSample()
+        while session.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(session.errorMessage == nil)
+        let url = try #require(session.sample?.file.url)
+        #expect(try await AVURLAsset(url: url).load(.isPlayable))
+        session.renderSample()
+        #expect(!session.isPreparing && session.sample?.file.url == url)
+        let original = try #require(session.originalImage)
+        session.options.enhancement?.settings.sharpness = 0.7
+        #expect(session.sample == nil && session.plan == nil && session.previewImage == nil && session.originalImage === original)
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+        session.refreshPreview()
+        while session.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(session.originalImage === original && session.previewImage != nil)
+        let file = try TemporaryExportFile(fileName: session.fileName)
+        session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false)
+        while session.isExporting { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(session.errorMessage == nil && session.exportedURL == file.url)
+        #expect(session.plan == nil && session.previewImage == nil && session.originalImage == nil)
+    }
+
     @Test(.timeLimit(.minutes(1))) func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {
         let shelf = VideoExportShelf()
         let item = TaskMediaItem(title: "Missing source", kind: .video, source: .unassociated)
@@ -69,6 +107,8 @@ struct ExportSessionIntegrationTests {
         )
         translatedCue.translation = .succeeded(text: "你好", sourceRevision: translatedCue.sourceRevision)
         let translatedItem = TaskMediaItem(title: "Sample", kind: .video, source: .unassociated, cues: [translatedCue])
+        let enhanced = SubtitleBurnInSession(item: translatedItem, enhance: true)
+        #expect(enhanced.options.enhancement?.subtitles == .embedded)
         let translatedSession = SubtitleBurnInSession(item: translatedItem)
         #expect(translatedSession.options.kind == .bilingual)
         #expect(translatedSession.previewCueID == translatedCue.id)

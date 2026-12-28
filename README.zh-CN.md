@@ -57,7 +57,7 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
 
 ## 功能特性
 
-- 📂 **批量媒体与链接导入** — 多选导入本地音视频文件（MP4、MOV、M4V、M4A、MP3、WAV）、iOS 相册视频导入，以及直链、HLS、播客 RSS / Apple Podcasts / 小宇宙、Bilibili（含分 P 与字幕）、自建 Cobalt / yt-dlp 远程解析服务和自定义 JavaScript 解析器导入，自动解析封装格式、时长、体积及多音轨信息。
+- 📂 **批量媒体与链接导入** — 多选导入本地音视频文件（MP4、MOV、M4V、M4A、MP3、WAV）、iOS 相册视频导入，以及直链、HLS、播客 RSS / Apple Podcasts / 小宇宙、Bilibili（分 P、清晰度选择、DASH 音视频合并与字幕）、自建 Cobalt / yt-dlp 远程解析服务和自定义 JavaScript 解析器导入，自动解析封装格式、时长、体积及多音轨信息。
 - 🎙️ **WhisperKit 本地转写** — 原生集成 WhisperKit 引擎与 Core ML 硬件加速，支持 Tiny、Base、Small、Turbo、Large v3、Large v3 Full 与 Distil Large v3 模型，优先按停顿分段并在恢复任务时沿用已识别语言。
 - 🎧 **Apple 本地转写** — 使用系统自带语音识别，按需下载语言包（macOS 26+、iOS 26+，需设备支持）。
 - ☁️ **云端音频转写** — 支持 OpenAI Audio Transcriptions、Deepgram Nova、ElevenLabs Scribe、Google Gemini 与阿里云百炼原生转写协议，支持无损 FLAC 上传，服务返回说话人信息时在校对页显示说话人标签。
@@ -71,6 +71,7 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
   - **SRT 导出**：导出原文、译文或双语 SRT 外挂字幕文件；
   - **内封软字幕**：无损封装含独立字幕轨的 MP4 视频；
   - **硬字幕压制**：基于 Core Image 与 AVAssetExportSession 原生 GPU 烧录 SDR 视频，提供画面预览，支持选择字幕类型、H.264/HEVC 编码、输出质量与字号。
+- **视频画质增强** — 在校对页的「导出」中对比 SDR 原画与增强效果，可按 100% 或 200% 同步拖动查看细节，试算 5 秒。导出可选内封字幕、烧录字幕或无字幕。Core Image 支持降噪、锐化、色彩调整和 2× 放大。兼容设备可将恒定帧率视频补帧至 60 fps，或在 macOS 26、iOS 26 上使用 Apple 超分。Apple 超分导出默认逐帧处理，关闭「Apple 逐帧图像模式」可尝试视频模型。播放画质可单独切换，不修改原文件。
 - 🛡️ **原子检查点与断点续做** — 转写分段、翻译批次与中断的重译/润色任务持久化落地，保证应用退出、崩溃或手动取消不损坏已完成成果。
 - 📲 **跨设备协同与本机存储** — 支持通过 `.voxline` 文档在 macOS 与 iOS 之间导入导出，通过用户授权的 iCloud Drive 共享文件夹同步任务与字幕进度，并在存储管理中分类查看和清理受管媒体、处理缓存、模型与未引用文件。
 - 🔄 **应用更新** — Mac 通过 Sparkle 检查更新、验证更新包签名并安装，正在处理任务时等待队列停止后重启；iOS 支持版本检查与 IPA 下载，安装由用户自行完成。

@@ -126,22 +126,28 @@ public struct MediaDetailProofreadingView: View {
                         .disabled(session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
                 }
                 Divider()
+                if item.kind == .video { PlaybackQualityMenu(playback: playbackController, session: session) }
                 Button(L("重新关联媒体…"), systemImage: "link.badge.plus") { showRelinkSheet = true }.disabled(queue.taskID == taskID)
             } label: { Label(L("工具"), systemImage: "ellipsis.circle") }
                 .menuIndicator(.hidden).help(L("校对与媒体工具"))
 
             Menu {
-                Section(L("字幕文件")) { Button(L("导出字幕文件…"), systemImage: "doc.text") { showSRTExportSheet = true }.keyboardShortcut("e", modifiers: [.command, .shift]) }
+                if !item.cues.isEmpty {
+                    Section(L("字幕文件")) { Button(L("导出字幕文件…"), systemImage: "doc.text") { showSRTExportSheet = true }.keyboardShortcut("e", modifiers: [.command, .shift]) }
+                }
                 if item.kind == .video {
-                    Section(L("视频内嵌")) {
-                        Button(L("内封软字幕…"), systemImage: "captions.bubble") { session.sheet = .embedding }.keyboardShortcut("e", modifiers: [.command, .option])
-                        Button(L("烧录硬字幕…"), systemImage: "film.stack") { session.sheet = .burnIn }.keyboardShortcut("b", modifiers: [.command, .shift])
+                    Button(L("视频画质增强"), systemImage: "wand.and.stars") { session.sheet = .enhance }
+                    if !item.cues.isEmpty {
+                        Section(L("视频内嵌")) {
+                            Button(L("内封软字幕…"), systemImage: "captions.bubble") { session.sheet = .embedding }.keyboardShortcut("e", modifiers: [.command, .option])
+                            Button(L("烧录硬字幕…"), systemImage: "film.stack") { session.sheet = .burnIn }.keyboardShortcut("b", modifiers: [.command, .shift])
+                        }
                     }
                 }
             } label: { Label(L("导出"), systemImage: "square.and.arrow.up") }
                 .menuIndicator(.hidden)
-                .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil)
-                .help(L("导出字幕或包含字幕的媒体文件"))
+                .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot?.id != nil)
+                .help(L("导出字幕或视频"))
         }
     }
 

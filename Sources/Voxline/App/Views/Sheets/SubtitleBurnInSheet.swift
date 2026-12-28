@@ -13,8 +13,8 @@ struct SubtitleBurnInSheet: View {
     @State private var sharingFile: TemporaryExportFile?
     #endif
 
-    init(item: TaskMediaItem) {
-        _session = State(initialValue: SubtitleBurnInSession(item: item))
+    init(item: TaskMediaItem, enhance: Bool = false, parameters: TaskParameters? = nil) {
+        _session = State(initialValue: SubtitleBurnInSession(item: item, enhance: enhance, parameters: parameters))
     }
 
     init(session: SubtitleBurnInSession) { _session = State(initialValue: session) }
@@ -23,14 +23,18 @@ struct SubtitleBurnInSheet: View {
         session.isPreparing || session.isExporting || session.isChoosingDestination
     }
 
+    private var enhancing: Bool { session.options.enhancement != nil }
+
     var body: some View {
-        ModalSheetScaffold(title: L("烧录字幕视频"), icon: "flame", width: 820) {
-            bodyContent
+        ModalSheetScaffold(title: enhancing ? L("视频画质增强") : L("烧录字幕视频"), icon: enhancing ? "wand.and.stars" : "flame", width: 820) {
+            if let video = Binding($session.options.enhancement) {
+                VideoEnhancementPanel(session: session, video: video)
+            } else { bodyContent }
         } footerLeading: {
             #if os(macOS)
             if session.isPreparing || session.isExporting {
                 Button(L("停止")) { session.cancel() }
-                Text(session.isExporting ? L("正在烧录 \(Int(session.progress * 100))%") : L("正在准备画面…")).font(.caption)
+                Text(session.isExporting ? (enhancing ? L("正在导出视频…") : L("正在烧录 \(Int(session.progress * 100))%")) : L("正在准备画面…")).font(.caption)
             }
             #else
             VideoExportDismissButton(export: .burnIn(session))
@@ -38,11 +42,15 @@ struct SubtitleBurnInSheet: View {
         } footerTrailing: {
             #if os(macOS)
             VideoExportDismissButton(export: .burnIn(session)).disabled(session.isPreparing || self.session.isChoosingDestination)
-            Button(L("烧录并导出"), action: startExport).keyboardShortcut(.defaultAction)
+            Button(enhancing ? L("导出视频") : L("烧录并导出"), action: startExport).keyboardShortcut(.defaultAction)
                 .buttonStyle(.borderedProminent)
                 .disabled(session.previewImage == nil || isBusy)
             #else
-            if let file = session.temporaryExport {
+            if enhancing && session.isPreparing {
+                Button(L("停止")) { session.cancel() }
+            } else if enhancing && session.temporaryExport == nil && !session.isExporting {
+                Button(L("导出视频"), action: startExport).disabled(session.previewImage == nil || isBusy)
+            } else if let file = session.temporaryExport {
                 Button { sharingFile = file } label: { Label(L("分享视频"), systemImage: "square.and.arrow.up") }
             }
             #endif

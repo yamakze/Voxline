@@ -47,6 +47,23 @@ struct MediaPlaybackControllerTests {
         return (MediaPlaybackController(mediaStore: store, inspector: inspector), item)
     }
 
+    @Test func playbackEnhancementPreservesThePlayerAndSelection() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (controller, item) = try await videoFixture(in: directory)
+        defer { controller.releaseMedia() }
+        await controller.loadMedia(for: item)
+        try await waitFor { controller.isReady || controller.errorMessage != nil }
+        let current = try #require(controller.player?.currentItem)
+        try await controller.setPlaybackEnhancement(.coreImage)
+        #expect(controller.player?.currentItem === current && current.videoComposition != nil)
+        #expect(controller.playbackEnhancement == .coreImage)
+        controller.seek(to: 0.4, resumePlayback: true)
+        try await waitFor { controller.currentTimeSeconds > 0.5 }
+        try await controller.setPlaybackEnhancement(nil)
+        #expect(controller.player?.currentItem === current && current.videoComposition == nil)
+    }
+
     @Test func realVideoUsesSelectedTrackAndSynchronizesNativeControlsSeekingEndAndRelease() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

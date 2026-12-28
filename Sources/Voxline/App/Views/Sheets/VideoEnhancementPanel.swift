@@ -1,0 +1,218 @@
+import SwiftUI
+import VoxlineCore
+import VoxlineMedia
+
+struct VideoEnhancementPanel: View {
+    @Bindable var session: SubtitleBurnInSession
+    @Binding var video: BurnInOptions.EnhancedVideo
+    private var busy: Bool { session.isPreparing || session.isExporting || session.isChoosingDestination }
+
+    var body: some View {
+        #if os(macOS)
+        HStack(alignment: .top, spacing: 22) {
+            comparison.frame(width: 422)
+            Form { controls }.formStyle(.grouped)
+        }
+        .padding(18).frame(height: 496)
+        #else
+        ScrollView {
+            VStack(spacing: 18) {
+                comparison
+                controls
+            }
+            .padding()
+        }
+        #endif
+    }
+
+    private var comparison: some View {
+        VStack(spacing: 12) {
+            ZStack {
+                Color.black
+                if let image = session.previewImage, let source = session.originalImage {
+                    FrameComparison(original: source, enhanced: image, zoom: session.zoom)
+                        .id(session.zoom)
+                    VStack {
+                        HStack { Text(L("原画")); Spacer(); Text(L("增强")) }
+                            .font(.caption.bold()).foregroundStyle(.white).shadow(radius: 3)
+                        Spacer()
+                    }.padding(10).allowsHitTesting(false)
+                } else if !session.isPreparing {
+                    Label(L("输出预览"), systemImage: "wand.and.stars").foregroundStyle(.white.secondary)
+                }
+                if let progress = session.sampleProgress {
+                    Text(progress, format: .percent.precision(.fractionLength(0)))
+                        .font(.headline.monospacedDigit()).foregroundStyle(.white)
+                        .padding(10).background(.black.opacity(0.7), in: Capsule())
+                } else if session.isPreparing { ProgressView().tint(.white) }
+            }
+            .aspectRatio(16 / 9, contentMode: .fit).clipShape(.rect(cornerRadius: 10))
+            HStack {
+                Text(TimecodeFormatter.formatDuration(seconds: session.position)).monospacedDigit()
+                Slider(value: $session.position, in: 0...max(0.001, Double(session.item.media?.durationMilliseconds ?? 0) / 1000 - 0.05))
+                    .accessibilityLabel(L("预览时间"))
+                Button(L("更新预览")) { session.refreshPreview() }
+            }.disabled(busy)
+            Picker(L("预览缩放"), selection: $session.zoom) {
+                Text(L("适应窗口")).tag(SubtitleBurnInSession.Zoom.fit)
+                Text(verbatim: "100%").tag(SubtitleBurnInSession.Zoom.actual)
+                Text(verbatim: "200%").tag(SubtitleBurnInSession.Zoom.double)
+            }.labelsHidden().pickerStyle(.segmented).disabled(busy)
+            if let plan = session.plan {
+                Text("\(Int(plan.sourceSize.width)) × \(Int(plan.sourceSize.height)) → \(Int(plan.renderSize.width)) × \(Int(plan.renderSize.height)) · \(1 / plan.videoComposition.frameDuration.seconds, specifier: "%.2f") fps")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if session.enhancementError == .modelRequired || session.enhancementError == .modelDownloadFailed {
+                Button(L("下载 Apple 模型并预览")) { session.refreshPreview(downloadModel: true) }.disabled(busy)
+            } else if session.enhancementError == .blackScaler && !video.settings.appleImageMode {
+                Button(L("改用逐帧图像模式并预览")) {
+                    session.options.enhancement?.settings.appleImageMode = true
+                    session.refreshPreview()
+                }.disabled(busy)
+            } else if let sample = session.sample {
+                VStack(spacing: 4) {
+                    #if os(macOS)
+                    Button(L("预览视频")) { NSWorkspace.shared.open(sample.file.url) }
+                    #else
+                    MoviePreviewButton(title: L("预览视频"), file: sample.file)
+                    #endif
+                    Text(L("预计用时约 \(TimecodeFormatter.formatDuration(seconds: sample.estimatedSeconds))")).font(.caption)
+                }
+            } else if session.previewImage != nil {
+                Button(L("试算 5 秒")) { session.renderSample() }.disabled(busy || session.plan == nil)
+            }
+            if session.isExporting {
+                VideoExportProgress(session: session, label: L("正在导出视频…"))
+            }
+            if let error = session.errorMessage { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
+            #if os(macOS)
+            if let url = session.exportedURL { ExportedMovie(url: url) }
+            #else
+            if let file = session.temporaryExport { MoviePreviewButton(title: L("预览视频"), file: file) }
+            #endif
+        }
+    }
+
+    private var controls: some View {
+        Group {
+            Section {
+                Picker(L("增强引擎"), selection: $video.settings.engine) {
+                    Text(verbatim: "Core Image").tag(VideoEnhancement.Engine.coreImage)
+                    Text(L("Apple 超分")).tag(VideoEnhancement.Engine.apple).disabled(VideoEnhancement.appleScales.isEmpty)
+                }
+                .onChange(of: video.settings.engine) { _, engine in
+                    if engine == .apple, let first = VideoEnhancement.appleScales.first { video.settings.scale = first }
+                    if engine == .coreImage { video.settings.scale = 2 }
+                }
+                if VideoEnhancement.appleScales.isEmpty {
+                    Text(L("Apple 超分需要支持的设备和 macOS 26 或 iOS 26。")).font(.caption).foregroundStyle(.secondary)
+                }
+                Picker(L("放大倍率"), selection: $video.settings.scale) {
+                    ForEach(video.settings.engine == .apple ? VideoEnhancement.appleScales : [1, 2], id: \.self) {
+                        Text(verbatim: "\($0)×").tag($0)
+                    }
+                }.pickerStyle(.segmented)
+                if video.settings.engine == .coreImage {
+                    adjustment(L("降噪"), $video.settings.noiseReduction, 0...0.1)
+                    adjustment(L("锐化"), $video.settings.sharpness, 0...1.5)
+                    adjustment(L("对比度"), $video.settings.contrast, 0.75...1.25)
+                    adjustment(L("饱和度"), $video.settings.saturation, 0...1.5)
+                } else {
+                    Toggle(L("Apple 逐帧图像模式"), isOn: $video.settings.appleImageMode)
+                    Text(L("逐帧处理可能出现闪烁。关闭后使用视频模型，部分设备可能出现黑屏。"))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Toggle(L("智能补帧至 60 fps"), isOn: $video.settings.interpolate).disabled(!VideoEnhancement.supportsInterpolation)
+                if !VideoEnhancement.supportsInterpolation {
+                    Text(L("当前设备或系统不支持智能补帧。")).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section {
+                Picker(L("编码"), selection: $session.options.codec) {
+                    ForEach(BurnInCodec.allCases, id: \.self) { Text($0.label).tag($0) }
+                }
+                if !session.item.cues.isEmpty {
+                    Picker(L("字幕输出"), selection: $video.subtitles) {
+                        Text(L("无字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.none)
+                        Text(L("内封字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.embedded)
+                        Text(L("烧录字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.burnedIn)
+                    }
+                    if video.subtitles != .none {
+                        SubtitleKindPicker(title: L("字幕"), selection: $session.options.kind)
+                    }
+                    if video.subtitles == .burnedIn {
+                        Stepper(L("字号") + "  \(Int(session.options.fontSize)) pt", value: $session.options.fontSize, in: 16...72)
+                    }
+                }
+            }
+        }.disabled(busy)
+    }
+
+    private func adjustment(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
+        HStack {
+            Text(title).frame(minWidth: 54, alignment: .leading)
+            Slider(value: value, in: range).accessibilityLabel(title)
+            Text(value.wrappedValue, format: .number.precision(.fractionLength(2...3))).font(.caption.monospacedDigit())
+        }
+    }
+}
+
+/// Keep both images in the same output-pixel coordinates while dragging either side.
+private struct FrameComparison: View {
+    let original: CGImage
+    let enhanced: CGImage
+    let zoom: SubtitleBurnInSession.Zoom
+    @Environment(\.displayScale) private var displayScale
+    @State private var split: CGFloat = 0.5
+    @State private var pan = CGSize.zero
+    @GestureState private var drag: DragGesture.Value?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let viewport = geometry.size
+            let width = CGFloat(enhanced.width), height = CGFloat(enhanced.height)
+            let scale = zoom == .fit ? min(viewport.width / width, viewport.height / height) : CGFloat(zoom.rawValue) / displayScale
+            let size = CGSize(width: width * scale, height: height * scale)
+            let movingDivider = zoom == .fit || abs((drag?.startLocation.x ?? 0) - viewport.width * split) <= 22
+            let delta = movingDivider ? CGSize.zero : (drag?.translation ?? .zero)
+            let offset = clampedOffset(delta, size: size, viewport: viewport)
+            let x = movingDivider ? drag?.location.x : nil
+            let visibleX = min(viewport.width, max(0, x ?? viewport.width * split))
+            ZStack {
+                Image(decorative: enhanced, scale: 1).resizable()
+                    .frame(width: size.width, height: size.height).offset(offset)
+                Image(decorative: original, scale: 1).resizable()
+                    .frame(width: size.width, height: size.height).offset(offset)
+                    .frame(width: viewport.width, height: viewport.height)
+                    .mask(alignment: .leading) { Rectangle().frame(width: visibleX) }
+                Rectangle().fill(.white).frame(width: 1, height: viewport.height)
+                    .overlay { Image(systemName: "arrow.left.and.right.circle.fill").font(.title2).foregroundStyle(.white, .black) }
+                    .position(x: visibleX, y: viewport.height / 2)
+            }
+            .frame(width: viewport.width, height: viewport.height).clipped()
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0)
+                .updating($drag) { value, state, _ in state = value }
+                .onEnded { value in
+                    if zoom == .fit || abs(value.startLocation.x - viewport.width * split) <= 22 {
+                        split = min(1, max(0, value.location.x / viewport.width))
+                    } else {
+                        pan = clampedOffset(value.translation, size: size, viewport: viewport)
+                    }
+                })
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(L("原画与增强对比"))
+            .accessibilityValue(Text(Double(split), format: .percent))
+            .accessibilityAdjustableAction { direction in
+                split = min(1, max(0, split + (direction == .increment ? 0.1 : -0.1)))
+            }
+        }
+    }
+
+    private func clampedOffset(_ delta: CGSize, size: CGSize, viewport: CGSize) -> CGSize {
+        let x = max(0, (size.width - viewport.width) / 2)
+        let y = max(0, (size.height - viewport.height) / 2)
+        return CGSize(width: min(x, max(-x, pan.width + delta.width)),
+                      height: min(y, max(-y, pan.height + delta.height)))
+    }
+}

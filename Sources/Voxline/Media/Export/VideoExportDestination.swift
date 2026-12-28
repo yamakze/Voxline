@@ -14,7 +14,7 @@ public enum VideoExportFileError: Error, LocalizedError, Equatable {
 }
 
 /// One unpublished output, atomically promoted only after the exporter validates its result.
-final class VideoExportDestination {
+final class VideoExportDestination: Sendable {
     let temporaryURL: URL
     private let temporaryDirectory: URL
     private let destination: URL
