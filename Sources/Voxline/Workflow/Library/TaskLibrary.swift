@@ -82,7 +82,7 @@ public final class TaskLibrary {
     @ObservationIgnored private var refreshGeneration = UUID()
     private static let logger = Logger(subsystem: "dev.voxline.workflow", category: "TaskLibrary")
     private static let maxJournalEntries = 256
-    private static let maxJournalBytes = 1_048_576
+    private static let maxJournalBytes = 4 * 1_048_576
 
     public init(tasksDirectory: URL, recentDocumentURLs: @escaping @MainActor () -> [URL] = { [] },
                 noteRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
@@ -351,7 +351,9 @@ public final class TaskLibrary {
             if state.isCompacting { state.pendingTrailingLines.append((seq, line)) }
             journalStates[taskID] = state
             let exceeds = state.entryCount >= Self.maxJournalEntries || state.approxBytes >= Self.maxJournalBytes
-            scheduleCompaction(for: taskID, immediate: exceeds)
+            if !state.isCompacting {
+                scheduleCompaction(for: taskID, immediate: exceeds)
+            }
         } else {
             journalStates[taskID] = JournalState(url: targetURL, journalURL: journalURL, baseDigest: baseDigest,
                 lastSeq: seq, entryCount: 1, approxBytes: line.count)
@@ -457,16 +459,18 @@ public final class TaskLibrary {
             }
             guard !Task.isCancelled, let self else { return }
             self.compactionTasks[taskID] = nil
-            do { try await self.compactTask(taskID) }
+            do { try await self.compactTask(taskID, drain: false) }
             catch { Self.logger.error("Background journal compaction failed: \(error.localizedDescription)") }
         }
     }
 
-    private func compactTask(_ taskID: UUID) async throws {
-        if let running = activeCompactions[taskID] {
+    private func compactTask(_ taskID: UUID, drain: Bool) async throws {
+        while let running = activeCompactions[taskID] {
             try await running.value
-            if journalStates[taskID] == nil { return }
         }
+        guard journalStates[taskID] != nil else { return }
+        compactionTasks[taskID]?.cancel()
+        compactionTasks[taskID] = nil
         let work = Task { @MainActor in
             defer { activeCompactions[taskID] = nil }
             while var state = journalStates[taskID], let current = task(for: taskID),
@@ -478,27 +482,41 @@ public final class TaskLibrary {
                 state.isCompacting = true
                 state.pendingTrailingLines = []
                 journalStates[taskID] = state
-                let (stagedURL, targetDigest) = try await Task.detached(priority: .utility) {
-                    try TaskJournal.stageSnapshot(current, alongside: targetURL)
-                }.value
-                guard let latestState = journalStates[taskID], latestState.baseDigest == expectedBase,
-                      latestState.url.standardizedFileURL == targetURL.standardizedFileURL else {
-                    try? FileManager.default.removeItem(at: stagedURL)
-                    return
-                }
-                let trailing = latestState.pendingTrailingLines.map(\.line)
-                let commitSeq = latestState.lastSeq + 1
-                try TaskJournal.finalizeCompaction(stagedURL: stagedURL, targetDigest: targetDigest,
-                    compactedSeq: compactedSeq, commitSeq: commitSeq, currentSeq: latestState.lastSeq,
-                    targetURL: targetURL, journalURL: journalURL, trailingLines: trailing)
-                localSnapshotDigests[targetURL.standardizedFileURL] = targetDigest
-                if latestState.lastSeq == compactedSeq {
-                    journalStates[taskID] = nil
-                } else {
-                    let bytes = trailing.reduce(0) { $0 + $1.count }
-                    journalStates[taskID] = JournalState(url: targetURL, journalURL: journalURL,
-                        baseDigest: targetDigest, lastSeq: latestState.lastSeq,
-                        entryCount: trailing.count, approxBytes: bytes)
+                do {
+                    let (stagedURL, targetDigest) = try await Task.detached(priority: .utility) {
+                        try TaskJournal.stageSnapshot(current, alongside: targetURL)
+                    }.value
+                    guard let latestState = journalStates[taskID], latestState.baseDigest == expectedBase,
+                          latestState.url.standardizedFileURL == targetURL.standardizedFileURL else {
+                        try? FileManager.default.removeItem(at: stagedURL)
+                        return
+                    }
+                    let trailing = latestState.pendingTrailingLines.map(\.line)
+                    let commitSeq = latestState.lastSeq + 1
+                    try TaskJournal.finalizeCompaction(stagedURL: stagedURL, targetDigest: targetDigest,
+                        compactedSeq: compactedSeq, commitSeq: commitSeq, currentSeq: latestState.lastSeq,
+                        targetURL: targetURL, journalURL: journalURL, trailingLines: trailing)
+                    localSnapshotDigests[targetURL.standardizedFileURL] = targetDigest
+                    if latestState.lastSeq == compactedSeq {
+                        journalStates[taskID] = nil
+                    } else {
+                        let bytes = trailing.reduce(0) { $0 + $1.count }
+                        journalStates[taskID] = JournalState(url: targetURL, journalURL: journalURL,
+                            baseDigest: targetDigest, lastSeq: latestState.lastSeq,
+                            entryCount: trailing.count, approxBytes: bytes)
+                        if !drain {
+                            let exceeds = trailing.count >= Self.maxJournalEntries || bytes >= Self.maxJournalBytes
+                            scheduleCompaction(for: taskID, immediate: exceeds)
+                            break
+                        }
+                    }
+                } catch {
+                    if var failed = journalStates[taskID], failed.baseDigest == expectedBase {
+                        failed.isCompacting = false
+                        failed.pendingTrailingLines = []
+                        journalStates[taskID] = failed
+                    }
+                    throw error
                 }
             }
         }
@@ -513,7 +531,7 @@ public final class TaskLibrary {
         for id in targets {
             compactionTasks[id]?.cancel()
             compactionTasks[id] = nil
-            do { try await compactTask(id) }
+            do { try await compactTask(id, drain: true) }
             catch { if firstFailure == nil { firstFailure = error } }
         }
         if let firstFailure { throw firstFailure }
