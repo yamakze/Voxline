@@ -173,6 +173,54 @@ extension Benchmark {
         try #require(final.items[0].cues[n - 1 - (count - 1) % n].translation == .succeeded(text: "修改 \(count - 1)", sourceRevision: 1))
         values["document.MiB"] = Double(data.count) / 1048576
 
+        // Single-cue edit write amplification on a rich task (100 chunks, 50 pending batches, 40-term brief).
+        let richDir = directory.appending(path: "rich-checkpoint")
+        let richLib = TaskLibrary(tasksDirectory: richDir, compactionInterval: .seconds(60))
+        let richMedia = try MediaIdentity(fileName: "rich.mp4", byteCount: 1024,
+            fingerprint: String(repeating: "c", count: 64), durationMilliseconds: 3_000_000, audioTrackID: 1)
+        let richRanges = (0..<100).map {
+            TranscriptionChunkRange(sourceStartMilliseconds: Int64($0 * 30_000), durationMilliseconds: 30_000)
+        }
+        var richTask = ProcessingTask(title: "Rich", items: [TaskMediaItem(title: "Rich", kind: .video, source: .associated(richMedia))],
+                                      parameters: task.parameters)
+        try richTask.recordStart()
+        try richTask.items[0].initializeCheckpoint(parameters: richTask.parameters, ranges: richRanges)
+        let dummyAudioURL = directory.appending(path: "chunk.wav")
+        for chunk in try #require(richTask.items[0].checkpoint?.chunks) {
+            let sourceID = try richTask.items[0].beginTranscriptionChunk(chunk.id)
+            let audio = try TranscriptionAudio(localURL: dummyAudioURL, sourceStartMilliseconds: chunk.range.sourceStartMilliseconds,
+                                               durationMilliseconds: chunk.range.durationMilliseconds)
+            var evidence = TranscriptionEvidence(settings: richTask.parameters.transcription, audio: audio)
+            evidence.outcome = .completed
+            let baseSec = Double(chunk.range.sourceStartMilliseconds) / 1000
+            evidence.segments = (0..<5).map { s in
+                RawTranscriptionSegment(startSeconds: baseSec + Double(s * 5), endSeconds: baseSec + Double(s * 5 + 4),
+                                        text: "Segment \(chunk.range.sourceStartMilliseconds) line \(s)", words: nil)
+            }
+            let segmented = try SubtitleSegmenter.segment(evidence, sourceID: sourceID,
+                                                          mediaDurationMilliseconds: richMedia.durationMilliseconds)
+            try richTask.items[0].commitTranscriptionChunk(chunk.id, result: segmented)
+        }
+        _ = try richTask.items[0].prepareTranslationBatches { plan in
+            stride(from: 0, to: plan.untranslatedCueIDs.count, by: 10).map {
+                Array(plan.untranslatedCueIDs[$0..<min($0 + 10, plan.untranslatedCueIDs.count)])
+            }
+        }
+        richTask.items[0].translationBrief = TranslationBrief(
+            synopsis: String(repeating: "Technical lecture context. ", count: 40),
+            styleNotes: "Concise natural Chinese subtitles preserving technical identifiers.",
+            glossary: (0..<40).map { TranslationGlossaryEntry(source: "Term\($0)", target: "术语\($0)") }
+        )
+        try richLib.save(richTask)
+        let richItemBefore = try #require(richLib.task(for: richTask.id)).items[0]
+        var richItemAfter = richItemBefore
+        let richCue = richItemBefore.cues[250]
+        try richItemAfter.editSubtitle(comparedTo: richCue, sourceText: richCue.sourceText, translationText: "富状态单句修改")
+        try richLib.updateItem(richItemAfter, taskID: richTask.id, comparedTo: richItemBefore)
+        let richJournalURL = richDir.appending(path: ".journals/\(richTask.id.uuidString).journal")
+        values["edit.richCheckpoint.journalKiB"] = Double(try Data(contentsOf: richJournalURL).count) / 1024
+        try #require(TaskLibrary(tasksDirectory: richDir).task(for: richTask.id)?.items[0].cues[250].translation == .succeeded(text: "富状态单句修改", sourceRevision: 1))
+
         // Multi-task cold open (20 tasks × 1,000 cues).
         let multiDir = directory.appending(path: "library-20")
         let multiLib = TaskLibrary(tasksDirectory: multiDir)
@@ -221,11 +269,11 @@ extension Benchmark {
             try #require(concurrentSaved.items[0].cues[1999 - i].translation == .succeeded(text: "并发修改 \(i)", sourceRevision: 1))
         }
 
-        // SharedTaskDocuments sync path: rapid burst coalescing, spaced edits, explicit publish, and 20-doc reload.
+        // SharedTaskDocuments sync path: real proofreading updateItem coalescing, spaced edits, explicit publish, and 20-doc reload.
         let syncLocal = directory.appending(path: "sync-local")
         let syncCloud = directory.appending(path: "sync-cloud/Tasks")
         let syncRecovery = directory.appending(path: "sync-recovery")
-        let syncLib = TaskLibrary(tasksDirectory: syncLocal)
+        let syncLib = TaskLibrary(tasksDirectory: syncLocal, editPublicationInterval: .milliseconds(200))
         let syncDocs = try await SharedTaskDocuments.open(directory: syncCloud, recoveryDirectory: syncRecovery)
         try await syncLib.connectSharedDocumentsAsync(syncDocs)
         try syncLib.save(final, publishingImmediately: false)
@@ -243,15 +291,16 @@ extension Benchmark {
         let burstBefore = try usage()
         var syncEditTimes = [Double]()
         for i in 0..<count {
+            let currentItem = try #require(syncLib.task(for: final.id)).items[0]
+            var editedItem = currentItem
+            let cue = currentItem.cues[n - 1 - i % n]
             let editStart = ContinuousClock.now
-            try syncLib.commitCheckpoint(taskID: final.id, publishingImmediately: true) { current in
-                let cue = current.items[0].cues[n - 1 - i % n]
-                try current.items[0].editSubtitle(comparedTo: cue, sourceText: cue.sourceText, translationText: "同步连续 \(i)")
-            }
+            try editedItem.editSubtitle(comparedTo: cue, sourceText: cue.sourceText, translationText: "同步连续 \(i)")
+            try syncLib.updateItem(editedItem, taskID: final.id, comparedTo: currentItem)
             syncEditTimes.append(editStart.duration(to: .now).milliseconds)
         }
         let burstEditWritten = Double(try usage().ri_diskio_byteswritten - burstBefore.ri_diskio_byteswritten) / 1048576
-        // Wait for the scheduled 50 ms publication timer to complete naturally.
+        // Wait for the scheduled edit debounce window to publish naturally.
         let burstDeadline = ContinuousClock.now.advanced(by: .seconds(10))
         while !syncDocs.pendingURLs.isEmpty && ContinuousClock.now < burstDeadline {
             try await Task.sleep(for: .milliseconds(5))
@@ -262,14 +311,15 @@ extension Benchmark {
         values["sync.burst.publishes"] = Double(publishCount)
         values["sync.burst.totalWrittenMiB"] = Double(try usage().ri_diskio_byteswritten - burstBefore.ri_diskio_byteswritten) / 1048576
 
-        // Spaced edits (80 ms apart, exceeding the 50 ms publish coalesce window).
+        // Spaced proofreading edits (80 ms apart, coalescing within the edit publication window).
         let spacedStartPublishes = publishCount
         let spacedBefore = try usage()
         for i in 0..<5 {
-            try syncLib.commitCheckpoint(taskID: final.id, publishingImmediately: true) { current in
-                let cue = current.items[0].cues[i]
-                try current.items[0].editSubtitle(comparedTo: cue, sourceText: cue.sourceText, translationText: "同步间隔 \(i)")
-            }
+            let currentItem = try #require(syncLib.task(for: final.id)).items[0]
+            var editedItem = currentItem
+            let cue = currentItem.cues[i]
+            try editedItem.editSubtitle(comparedTo: cue, sourceText: cue.sourceText, translationText: "同步间隔 \(i)")
+            try syncLib.updateItem(editedItem, taskID: final.id, comparedTo: currentItem)
             try await Task.sleep(for: .milliseconds(80))
         }
         let spacedDeadline = ContinuousClock.now.advanced(by: .seconds(10))
@@ -280,10 +330,10 @@ extension Benchmark {
         values["sync.spaced5.publishes"] = Double(publishCount - spacedStartPublishes)
         values["sync.spaced5.writtenMiB"] = Double(try usage().ri_diskio_byteswritten - spacedBefore.ri_diskio_byteswritten) / 1048576
 
-        try syncLib.commitCheckpoint(taskID: final.id, publishingImmediately: false) { current in
-            let cue = current.items[0].cues[0]
-            try current.items[0].editSubtitle(comparedTo: cue, sourceText: cue.sourceText, translationText: "显式发布")
-        }
+        let explicitItem = try #require(syncLib.task(for: final.id)).items[0]
+        var explicitEdited = explicitItem
+        try explicitEdited.editSubtitle(comparedTo: explicitItem.cues[0], sourceText: explicitItem.cues[0].sourceText, translationText: "显式发布")
+        try syncLib.updateItem(explicitEdited, taskID: final.id, comparedTo: explicitItem)
         try await measureIO("sync.publish") { try await syncLib.publishSharedCheckpointsAsync() }
 
         let sharedBatchDir = directory.appending(path: "sync-batch/Tasks")
