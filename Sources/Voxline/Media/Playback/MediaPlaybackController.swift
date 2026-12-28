@@ -143,6 +143,9 @@ public final class MediaPlaybackController {
             try AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
             #endif
             let newPlayer = AVPlayer(playerItem: playerItem)
+            #if os(iOS)
+            newPlayer.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+            #endif
             player = newPlayer
             mediaURL = bookmark.url
             mediaAccessStarted = accessStarted

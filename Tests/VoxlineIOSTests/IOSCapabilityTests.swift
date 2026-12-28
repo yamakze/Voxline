@@ -1,7 +1,10 @@
 #if os(iOS)
+import AVFoundation
 import Foundation
+import MediaPlayer
 import Testing
 import VoxlineCore
+import VoxlineMedia
 import VoxlineWorkflow
 @testable import VoxlineTranslation
 @testable import VoxlineApp
@@ -144,6 +147,80 @@ struct IOSCapabilityTests {
         let task = ProcessingTask(title: "Shared", items: [item])
         let archive = try await IOSExportHelper.prepareTaskArchive(for: task)
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: archive.url)) == task)
+    }
+
+    @Test func proofreadingNowPlayingMetadataAndBackgroundAudioPolicy() async throws {
+        let modes = Bundle.main.object(forInfoDictionaryKey: "UIBackgroundModes") as? [String]
+        #expect(modes?.contains("audio") == true)
+
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let videoURL = root.appendingPathComponent("short.mov")
+        let writer = try AVAssetWriter(outputURL: videoURL, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 64,
+            AVVideoHeightKey: 64
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 64,
+            kCVPixelBufferHeightKey as String: 64
+        ])
+        writer.add(input)
+        try #require(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        let pool = try #require(adaptor.pixelBufferPool)
+        for frameIndex in 0..<2 {
+            while !input.isReadyForMoreMediaData {
+                try #require(writer.status == .writing)
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            var pixelBuffer: CVPixelBuffer?
+            #expect(CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pixelBuffer) == kCVReturnSuccess)
+            let buffer = try #require(pixelBuffer)
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let base = CVPixelBufferGetBaseAddress(buffer) {
+                memset(base, 0x80, CVPixelBufferGetBytesPerRow(buffer) * 64)
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            try #require(adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frameIndex * 2), timescale: 10)))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        try #require(writer.status == .completed)
+
+        let videoItem = AVPlayerItem(url: videoURL)
+        await videoItem.publishProofreadingInfo(title: "Sample Clip", taskTitle: "Task A", video: true)
+        #expect(videoItem.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == "Sample Clip")
+        #expect(videoItem.nowPlayingInfo?[MPMediaItemPropertyArtist] as? String == "Task A")
+        let artwork = try #require(videoItem.nowPlayingInfo?[MPMediaItemPropertyArtwork] as? MPMediaItemArtwork)
+        await videoItem.publishProofreadingInfo(title: "Sample Clip", taskTitle: "Task A", video: true)
+        #expect(videoItem.nowPlayingInfo?[MPMediaItemPropertyArtwork] as AnyObject === artwork)
+
+        let audioURL = root.appendingPathComponent("note.wav")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let pcm = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_000))
+        pcm.frameLength = 4_000
+        try AVAudioFile(forWriting: audioURL, settings: format.settings).write(from: pcm)
+
+        let audioItem = AVPlayerItem(url: audioURL)
+        await audioItem.publishProofreadingInfo(title: "Audio Note", taskTitle: "Task A", video: false)
+        #expect(audioItem.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == "Audio Note")
+        #expect(audioItem.nowPlayingInfo?[MPMediaItemPropertyArtist] as? String == "Task A")
+        #expect(audioItem.nowPlayingInfo?[MPMediaItemPropertyArtwork] == nil)
+
+        let inspection = try await MediaInspector.shared.inspect(audioURL)
+        let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.first).id)
+        let item = TaskMediaItem(title: "Audio Note", kind: .audio, source: .associated(identity))
+        let store = LocalMediaStore(directory: root.appendingPathComponent("bookmarks"))
+        try await store.save(mediaID: item.id, identity: identity, url: audioURL)
+        let playback = MediaPlaybackController(mediaStore: store)
+        defer { playback.releaseMedia() }
+        await playback.loadMedia(for: item)
+        #expect(playback.player?.audiovisualBackgroundPlaybackPolicy == .continuesIfPossible)
     }
 
     #if targetEnvironment(simulator)

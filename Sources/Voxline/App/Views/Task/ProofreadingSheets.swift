@@ -33,11 +33,16 @@ struct ProofreadingSheets: ViewModifier {
     let queue: TaskProcessingQueue
     let playback: MediaPlaybackController
     let localAssociationRevision: Int
+    @State private var loadedRequest: MediaPlaybackController.LoadRequest?
 
     func body(content: Content) -> some View {
+        let request = MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)
         content
             .errorAlert(L("任务操作失败"), message: $session.errorMessage)
-            .task(id: MediaPlaybackController.LoadRequest(source: .init(item: item), localAssociationRevision: localAssociationRevision)) {
+            .task(id: request) {
+                // Returning from AVKit full screen can restart the view task with the same player.
+                guard loadedRequest != request || playback.player == nil else { return }
+                loadedRequest = request
                 await playback.loadMedia(for: item)
             }
             .onChange(of: TaskSyncCoordinator.shared.originalMediaState(for: item)) { _, state in
@@ -49,7 +54,6 @@ struct ProofreadingSheets: ViewModifier {
             .onChange(of: item.effectiveBrief) { _, _ in session.updateMedia(item) }
             .onAppear { session.updateMedia(item) }
             .task(id: session.searchQuery) { await session.refreshSearchResults() }
-            .onDisappear { playback.releaseMedia() }
             .sheet(item: $session.sheet) { sheet in
                 switch sheet {
                 case .original:

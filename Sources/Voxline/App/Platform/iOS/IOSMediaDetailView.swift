@@ -12,10 +12,10 @@ struct IOSMediaDetailView: View {
     let mediaID: UUID
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var appearance: AppearanceManager { AppearanceManager.shared }
     @State private var followsPlayback = true
     @State private var session: ProofreadingSession
-    @State private var playback = MediaPlaybackController()
+    @State private var playerCoordinator = IOSProofreadingPlayer.Coordinator()
+    private var playback: MediaPlaybackController { playerCoordinator.playback }
     @State private var importingMedia = false
     @State private var importingPhotoVideo = false
     @State private var selectedPhotoItem: PhotosPickerItem?
@@ -122,6 +122,7 @@ struct IOSMediaDetailView: View {
                 }
             }
             .onDisappear {
+                if !playerCoordinator.isFullScreen { playback.releaseMedia() }
                 sharing.cancel(); photoLoadTask?.cancel()
                 discardUncommittedPhoto()
             }
@@ -157,16 +158,20 @@ struct IOSMediaDetailView: View {
     @ViewBuilder
     private func playerSection(_ item: TaskMediaItem, height: CGFloat?) -> some View {
         if let player = playback.player, !playback.isMediaUnavailable {
-            // Rely on native AVKit transport controls without duplicate scrubbers; proofreading-only tools stay outside the player.
-            VideoPlayer(player: player) {
-                if !playback.activeSubtitles.isEmpty {
-                    PlayerSubtitleOverlayView(cues: playback.activeSubtitles, previewKind: session.previewKind,
-                                              horizontalInset: 16, edgeInset: 40)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity,
-                               alignment: appearance.playerPosition == .top ? .top : .bottom)
+            Group {
+                if item.kind == .video {
+                    IOSProofreadingPlayer(player: player, coordinator: playerCoordinator, session: session)
+                } else {
+                    VideoPlayer(player: player) {
+                        IOSPlaybackSubtitles(playback: playback, session: session)
+                    }
                 }
             }
             .frame(height: height)
+            .task(id: ObjectIdentifier(player)) {
+                guard let current = player.currentItem, let task = library.task(taskID) else { return }
+                await current.publishProofreadingInfo(title: item.title, taskTitle: task.title, video: item.kind == .video)
+            }
             if item.kind == .audio, let media = item.media {
                 Text(L("音轨 \(media.audioTrackID) · \(playback.formattedDuration)"))
                     .font(.caption).foregroundStyle(.secondary).padding(.top, 6)

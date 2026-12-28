@@ -67,6 +67,7 @@ public struct MediaDetailProofreadingView: View {
             }
         }
         .onAppear { workspaceFocused = true }
+        .onDisappear { playbackController.releaseMedia() }
         .sheet(isPresented: $showSRTExportSheet) {
             SRTExportSheet(mediaTitle: item.media?.fileName ?? item.title, cues: item.cues, media: item.media, initialKind: initialOutputKind)
         }
@@ -154,7 +155,8 @@ public struct MediaDetailProofreadingView: View {
     private var quickTimePlayerPane: some View {
         ZStack(alignment: appearance.playerPosition == .top ? .top : .bottom) {
             if let player = playbackController.player, playbackController.isReady {
-                NativeVideoPlayer(player: player, pausedFrame: playbackController.pausedVideoFrame?.image)
+                NativeVideoPlayer(player: player, pausedFrame: playbackController.pausedVideoFrame?.image,
+                                  isVideo: item.kind == .video, playback: playbackController, session: session)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black, ignoresSafeAreaEdges: [])
                 if item.kind == .audio {
@@ -174,9 +176,9 @@ public struct MediaDetailProofreadingView: View {
                     }
                     .padding(.bottom, 56)
                     .allowsHitTesting(false)
-                }
-                if !playbackController.activeSubtitles.isEmpty {
-                    activeSubtitleOverlay
+                    if !playbackController.activeSubtitles.isEmpty {
+                        activeSubtitleOverlay
+                    }
                 }
             } else {
                 mediaUnavailablePlaceholder
