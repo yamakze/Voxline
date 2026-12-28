@@ -122,7 +122,10 @@ struct IOSMediaDetailView: View {
                 }
             }
             .onDisappear {
-                if !playerCoordinator.isFullScreen { playback.releaseMedia() }
+                if !playerCoordinator.isFullScreen {
+                    playback.releaseMedia()
+                    Task { try? await library.storage.flushAndPublish(taskID: taskID) }
+                }
                 sharing.cancel(); photoLoadTask?.cancel()
                 discardUncommittedPhoto()
             }

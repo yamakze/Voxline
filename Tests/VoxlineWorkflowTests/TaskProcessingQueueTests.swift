@@ -798,7 +798,7 @@ struct TaskProcessingQueueTests {
                item.checkpoint?.translationBatches.first?.isCompleted == true || item.status.isRetryable { break }
             try await Task.sleep(for: .milliseconds(5))
         }
-        let prefix = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id))).items[0]
+        let prefix = try #require(TaskLibrary(tasksDirectory: directory).task(for: task.id)).items[0]
         #expect(!prefix.hasSourceSubtitles && !prefix.canRetranslate)
         #expect(prefix.cues.count == 4)
         #expect(prefix.cues.filter(\.hasTranslation).count == (fail ? 0 : 2))
@@ -1196,6 +1196,9 @@ struct TaskProcessingQueueTests {
         let queue = TaskProcessingQueue(library: library, pipeline: transcription, translationPipeline: translation)
         #expect(throws: QueueError.noWork) { try queue.start(taskID: task.id, mediaID: task.items[0].id) }
         await queue.waitUntilIdle()
+        #expect(TaskLibrary(tasksDirectory: directory).task(for: task.id)?.items[0].cues[0].translation
+            == .succeeded(text: "Keep this manual translation", sourceRevision: 1))
+        try await library.flushPendingWrites(taskID: task.id)
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: task.id)))
         #expect(saved.items[0].status == .completed)
         #expect(saved.items[0].cues[0].translation == .succeeded(text: "Keep this manual translation", sourceRevision: 1))

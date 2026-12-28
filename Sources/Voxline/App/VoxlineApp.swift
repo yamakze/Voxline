@@ -8,6 +8,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         VoxlineIconManager.shared.ensureDockIconIsSet()
         MacUpdater.shared.start()
     }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        TaskLibrary.shared.flushPendingWritesSync()
+    }
 }
 #elseif os(iOS)
 import UIKit
@@ -39,6 +43,7 @@ struct VoxlineApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await TaskSyncCoordinator.shared.becameActive() } }
+                    else if phase == .background { Task { try? await TaskLibrary.shared.flushAndPublish() } }
                 }
         }
         .windowToolbarStyle(.unified(showsTitle: false))
@@ -71,6 +76,7 @@ struct VoxlineApp: App {
                 }
                 .onChange(of: scenePhase) { _, phase in
                     if phase == .active { Task { await TaskSyncCoordinator.shared.becameActive() } }
+                    else if phase == .background { Task { try? await IOSTaskLibrary.shared.storage.flushAndPublish() } }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     Task { await WhisperModelStore.shared.unloadIfIdle() }

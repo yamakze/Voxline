@@ -31,7 +31,12 @@ struct SharedTaskDocumentTests {
         #expect(try Data(contentsOf: metadataURL) == metadata)
         #expect((try metadataURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject) == metadataID)
         #expect(!FileManager.default.fileExists(atPath: recoveryFolder.appendingPathComponent("baseline.voxline").path))
-        #expect(try TaskDocumentCodec.decode(Data(contentsOf: recoveryFolder.appendingPathComponent("latest.voxline"))).title == "Latest checkpoint")
+        let recoveredLocal = try TaskJournal.recover(
+            snapshotURL: recoveryFolder.appendingPathComponent("latest.voxline"),
+            journalURL: recoveryFolder.appendingPathComponent("delta.journal"),
+            cleanStaleJournal: false
+        )
+        #expect(recoveredLocal.task.title == "Latest checkpoint")
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == initial)
         await library.refresh()
         #expect(library.task(for: initial.id)?.title == "Latest checkpoint")

@@ -228,12 +228,12 @@ public final class TaskProcessingQueue {
                 }
                 break
             }
-            // The library publishes durable checkpoints on its timer. Flush once when this run ends.
+            // Compact durable deltas once per media item and flush shared publication at run end.
             mediaWork = nil
             progressID = nil
         }
         do {
-            try await library.publishSharedCheckpointsAsync()
+            try await library.flushAndPublish(taskID: taskID)
             publicationErrorMessage = nil
         } catch { publicationErrorMessage = library.errorMessage ?? error.localizedDescription }
         progressID = nil
@@ -901,6 +901,7 @@ public final class TaskProcessingQueue {
                 if error.isRecoverableResponse && !retriedFormat {
                     retriedFormat = true
                 } else {
+                    try await library.flushPendingWrites(taskID: taskID)
                     try await waitForTranslationRetry(error, retries: &retries)
                 }
                 guard try currentItem(taskID, mediaID).inputsMatchCurrentCues(request.inputs, using: index) else {

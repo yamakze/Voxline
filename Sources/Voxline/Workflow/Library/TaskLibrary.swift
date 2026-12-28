@@ -59,27 +59,58 @@ public final class TaskLibrary {
     private let forgetRecentDocument: @MainActor (URL) -> Void
     private let resourceCleanup: TaskResourceCleanup
     private let sharedPublicationInterval: Duration
+    private let editPublicationInterval: Duration
+    private let compactionInterval: Duration
+    private enum PublicationPolicy { case immediate, edit, deferred }
+    private struct JournalState {
+        let url: URL
+        let journalURL: URL
+        var baseDigest: String
+        var lastSeq: UInt64
+        var entryCount: Int
+        var approxBytes: Int
+        var pendingTrailingLines: [(seq: UInt64, line: Data)] = []
+        var isCompacting = false
+    }
+    @ObservationIgnored private var journalStates: [UUID: JournalState] = [:]
+    @ObservationIgnored private var compactionTasks: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var activeCompactions: [UUID: Task<Void, any Error>] = [:]
+    @ObservationIgnored private var localSnapshotDigests: [URL: String] = [:]
     @ObservationIgnored private var publicationWork: Task<Void, Never>?
     @ObservationIgnored private var reclaimWork: Task<Void, Never>?
     @ObservationIgnored private var pendingReclaimIDs: Set<UUID> = []
     @ObservationIgnored private var refreshGeneration = UUID()
     private static let logger = Logger(subsystem: "dev.voxline.workflow", category: "TaskLibrary")
+    private static let maxJournalEntries = 256
+    private static let maxJournalBytes = 1_048_576
 
     public init(tasksDirectory: URL, recentDocumentURLs: @escaping @MainActor () -> [URL] = { [] },
                 noteRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
                 forgetRecentDocument: @escaping @MainActor (URL) -> Void = { _ in },
-                resourceCleanup: TaskResourceCleanup = .init(), sharedPublicationInterval: Duration = .seconds(60)) {
+                resourceCleanup: TaskResourceCleanup = .init(),
+                sharedPublicationInterval: Duration = .seconds(60),
+                editPublicationInterval: Duration = .seconds(2),
+                compactionInterval: Duration = .seconds(2)) {
         self.tasksDirectory = tasksDirectory
         self.recentDocumentURLs = recentDocumentURLs
         self.noteRecentDocument = noteRecentDocument
         self.forgetRecentDocument = forgetRecentDocument
         self.resourceCleanup = resourceCleanup
         self.sharedPublicationInterval = sharedPublicationInterval
+        self.editPublicationInterval = editPublicationInterval
+        self.compactionInterval = compactionInterval
         let local = Self.localDocuments(tasksDirectory: tasksDirectory, recentURLs: recentDocumentURLs(),
                                         skipping: [], skippingURLs: [])
         orderedEntryIDs = local.order ?? []
         libraryError = local.error
         entries = sortedEntries(local.entries)
+        localSnapshotDigests = local.snapshotDigests
+        for recovered in local.pendingJournals {
+            journalStates[recovered.taskID] = JournalState(url: recovered.url, journalURL: recovered.journalURL,
+                baseDigest: recovered.baseDigest, lastSeq: recovered.lastSeq,
+                entryCount: recovered.entryCount, approxBytes: 0)
+            scheduleCompaction(for: recovered.taskID, immediate: false)
+        }
     }
 
     public func task(for id: UUID) -> ProcessingTask? {
@@ -96,6 +127,11 @@ public final class TaskLibrary {
     public func register(_ task: ProcessingTask, at url: URL?) {
         if task.id == protectedTaskID { workerRevision = UUID() }
         let fileURL = url ?? defaultURL(for: task.id)
+        if let existing = journalStates[task.id], existing.url.standardizedFileURL != fileURL.standardizedFileURL {
+            compactionTasks[task.id]?.cancel()
+            compactionTasks[task.id] = nil
+            journalStates[task.id] = nil
+        }
         if sharedDocuments?.contains(fileURL) != true, openTasks[task.id]?.url != fileURL {
             noteRecentDocument(fileURL)
         }
@@ -110,16 +146,44 @@ public final class TaskLibrary {
         (sharedDocuments?.directory ?? tasksDirectory).appendingPathComponent(taskID.uuidString).appendingPathExtension("voxline")
     }
 
+    nonisolated static func journalURL(for taskURL: URL, tasksDirectory: URL) -> URL? {
+        guard taskURL.deletingLastPathComponent().standardizedFileURL.path == tasksDirectory.standardizedFileURL.path,
+              taskURL.pathExtension == "voxline" else { return nil }
+        return tasksDirectory.appendingPathComponent(".journals", isDirectory: true)
+            .appendingPathComponent(taskURL.deletingPathExtension().lastPathComponent)
+            .appendingPathExtension("journal")
+    }
+
     public func save(_ task: ProcessingTask, at url: URL? = nil, publishingImmediately: Bool = true) throws {
+        try saveFullSnapshot(task, at: url, publication: publishingImmediately ? .immediate : .deferred)
+    }
+
+    private func saveFullSnapshot(_ task: ProcessingTask, at url: URL? = nil, publication: PublicationPolicy) throws {
         let targetURL = url ?? self.url(for: task.id) ?? defaultURL(for: task.id)
         let previous = self.task(for: task.id)
         let previousMedia = previous?.items.map(\.media)
-        try persist(TaskDocumentCodec.encode(task), to: targetURL)
-        publishSavedTask(task, at: targetURL, previousMedia: previousMedia, publishingImmediately: publishingImmediately)
-        guard let previous, previousMedia != task.items.map(\.media) || previous.items.map(\.id) != task.items.map(\.id) else { return }
-        let current = Dictionary(uniqueKeysWithValues: task.items.map { ($0.id, $0) })
+        compactionTasks[task.id]?.cancel()
+        compactionTasks[task.id] = nil
+        let encoded = try TaskDocumentCodec.encode(task)
+        try persist(encoded, task: task, to: targetURL)
+        if sharedDocuments?.contains(targetURL) != true {
+            localSnapshotDigests[targetURL.standardizedFileURL] = TaskJournal.digest(of: encoded)
+            if let journal = Self.journalURL(for: targetURL, tasksDirectory: tasksDirectory),
+               FileManager.default.fileExists(atPath: journal.path) {
+                try? FileManager.default.removeItem(at: journal)
+            }
+            journalStates[task.id] = nil
+        }
+        publishSavedTask(task, at: targetURL, previousMedia: previousMedia, publication: publication)
+        reclaimMediaIfNeeded(previous: previous, current: task, previousMedia: previousMedia, excluding: targetURL)
+    }
+
+    private func reclaimMediaIfNeeded(previous: ProcessingTask?, current: ProcessingTask,
+                                      previousMedia: [MediaIdentity?]?, excluding targetURL: URL) {
+        guard let previous, previousMedia != current.items.map(\.media) || previous.items.map(\.id) != current.items.map(\.id) else { return }
+        let byID = Dictionary(uniqueKeysWithValues: current.items.map { ($0.id, $0) })
         let removed = Set(previous.items.compactMap { item -> UUID? in
-            guard let next = current[item.id] else { return item.id }
+            guard let next = byID[item.id] else { return item.id }
             return item.media != nil && next.media != item.media ? item.id : nil
         })
         guard !removed.isEmpty else { return }
@@ -170,12 +234,12 @@ public final class TaskLibrary {
     }
 
     private func publishSavedTask(_ task: ProcessingTask, at targetURL: URL, previousMedia: [MediaIdentity?]?,
-                                  publishingImmediately: Bool) {
+                                  publication: PublicationPolicy) {
         register(task, at: targetURL)
         guard let documents = sharedDocuments, documents.contains(targetURL) else { return }
         if previousMedia != task.items.map(\.media) { onMediaSourcesSaved?(task) }
         guard documents.savesCheckpointsLocally else { return }
-        scheduleSharedPublication(immediate: publishingImmediately)
+        scheduleSharedPublication(policy: publication)
     }
 
     /// Triggers original media upload after a local re-association even when the document identity did not change.
@@ -188,87 +252,304 @@ public final class TaskLibrary {
 
     /// Editing views keep their draft until this validated, atomic save succeeds.
     public func updateItem(_ item: TaskMediaItem, taskID: UUID, comparedTo original: TaskMediaItem) throws {
-        guard var task = task(for: taskID),
-              let index = task.items.firstIndex(where: { $0.id == original.id }),
-              task.items[index] == original, item.id == original.id else { throw TaskValidationError.taskChanged }
-        task.items[index] = item
-        try save(task)
+        guard let previous = task(for: taskID),
+              let index = previous.items.firstIndex(where: { $0.id == original.id }),
+              previous.items[index] == original, item.id == original.id else { throw TaskValidationError.taskChanged }
+        var updated = previous
+        updated.items[index] = item
+        try commitIncremental(taskID: taskID, previous: previous, updated: updated, publication: .edit)
     }
 
     @discardableResult
     public func importOriginalSubtitles(_ selection: SubtitleImportSelection, taskID: UUID, comparedTo original: TaskMediaItem,
                                         replacingExisting: Bool = false) throws -> TaskMediaItem {
         guard protectedTaskID != taskID else { throw CheckpointError.workRunning }
-        return try commitCheckpoint(taskID: taskID, publishingImmediately: true) { task in
-            try task.importOriginalSubtitles(mediaID: original.id, entries: selection.entries, origin: selection.origin,
-                comparedTo: original, replacingExisting: replacingExisting)
-        }
+        guard var current = task(for: taskID) else { throw CheckpointError.taskUnavailable }
+        let item = try current.importOriginalSubtitles(mediaID: original.id, entries: selection.entries, origin: selection.origin,
+            comparedTo: original, replacingExisting: replacingExisting)
+        try saveFullSnapshot(current, publication: .immediate)
+        return item
     }
 
     @discardableResult
     public func useSpeechRecognition(taskID: UUID, comparedTo original: TaskMediaItem) throws -> TaskMediaItem {
         guard protectedTaskID != taskID else { throw CheckpointError.workRunning }
-        return try commitCheckpoint(taskID: taskID, publishingImmediately: true) { task in
-            try task.useSpeechRecognition(mediaID: original.id, comparedTo: original)
-        }
+        guard var current = task(for: taskID) else { throw CheckpointError.taskUnavailable }
+        let item = try current.useSpeechRecognition(mediaID: original.id, comparedTo: original)
+        try saveFullSnapshot(current, publication: .immediate)
+        return item
     }
 
-    /// Apply worker results to the latest published edits; publish only after the whole document is saved.
+    /// Apply worker results to the latest published edits; publish only after the delta or snapshot is durable.
     @discardableResult
     public func commitCheckpoint<Result>(taskID: UUID, publishingImmediately: Bool = false, mutation: (inout ProcessingTask) throws -> Result) throws -> Result {
-        guard var current = task(for: taskID) else { throw CheckpointError.taskUnavailable }
+        guard let previous = task(for: taskID) else { throw CheckpointError.taskUnavailable }
+        var current = previous
         let result = try mutation(&current)
         guard current.id == taskID else { throw TaskValidationError.taskChanged }
-        try save(current, publishingImmediately: publishingImmediately)
+        try commitIncremental(taskID: taskID, previous: previous, updated: current,
+                              publication: publishingImmediately ? .immediate : .deferred)
         return result
     }
 
+    private func commitIncremental(taskID: UUID, previous: ProcessingTask, updated: ProcessingTask, publication: PublicationPolicy) throws {
+        try updated.validate()
+        let targetURL = self.url(for: taskID) ?? defaultURL(for: taskID)
+        let previousMedia = previous.items.map(\.media)
+        guard let delta = TaskDocumentDelta.diff(from: previous, to: updated) else {
+            try saveFullSnapshot(updated, at: targetURL, publication: publication)
+            return
+        }
+        if delta.isEmpty {
+            publishSavedTask(updated, at: targetURL, previousMedia: previousMedia, publication: publication)
+            return
+        }
+        if let documents = sharedDocuments, documents.contains(targetURL) {
+            guard documents.savesCheckpointsLocally else {
+                try saveFullSnapshot(updated, at: targetURL, publication: publication)
+                return
+            }
+            try documents.saveDeltaCheckpoint(from: previous, to: updated, delta: delta, at: targetURL)
+            publishSavedTask(updated, at: targetURL, previousMedia: previousMedia, publication: publication)
+            reclaimMediaIfNeeded(previous: previous, current: updated, previousMedia: previousMedia, excluding: targetURL)
+            return
+        }
+        guard let journalURL = Self.journalURL(for: targetURL, tasksDirectory: tasksDirectory) else {
+            try saveFullSnapshot(updated, at: targetURL, publication: publication)
+            return
+        }
+        let key = targetURL.standardizedFileURL
+        let baseDigest: String
+        if let existing = journalStates[taskID], existing.url.standardizedFileURL == key {
+            _ = try TaskJournal.verifyRegularFile(at: targetURL)
+            baseDigest = existing.baseDigest
+        } else {
+            _ = try TaskJournal.verifyRegularFile(at: targetURL)
+            if let cached = localSnapshotDigests[key] {
+                baseDigest = cached
+            } else {
+                let computed = TaskJournal.digest(of: try Data(contentsOf: targetURL))
+                localSnapshotDigests[key] = computed
+                baseDigest = computed
+            }
+        }
+        let nextSeq = (journalStates[taskID]?.lastSeq ?? 0) + 1
+        let line = try TaskJournal.encodeDeltaLine(delta, seq: nextSeq)
+        try TaskJournal.appendEncodedDelta(line, baseDigest: baseDigest, to: journalURL)
+        recordAppendedDelta(taskID: taskID, targetURL: targetURL, journalURL: journalURL,
+                            baseDigest: baseDigest, seq: nextSeq, line: line)
+        publishSavedTask(updated, at: targetURL, previousMedia: previousMedia, publication: publication)
+        reclaimMediaIfNeeded(previous: previous, current: updated, previousMedia: previousMedia, excluding: targetURL)
+    }
+
+    private func recordAppendedDelta(taskID: UUID, targetURL: URL, journalURL: URL,
+                                     baseDigest: String, seq: UInt64, line: Data) {
+        if var state = journalStates[taskID], state.url.standardizedFileURL == targetURL.standardizedFileURL {
+            state.lastSeq = seq
+            state.entryCount += 1
+            state.approxBytes += line.count
+            if state.isCompacting { state.pendingTrailingLines.append((seq, line)) }
+            journalStates[taskID] = state
+            let exceeds = state.entryCount >= Self.maxJournalEntries || state.approxBytes >= Self.maxJournalBytes
+            scheduleCompaction(for: taskID, immediate: exceeds)
+        } else {
+            journalStates[taskID] = JournalState(url: targetURL, journalURL: journalURL, baseDigest: baseDigest,
+                lastSeq: seq, entryCount: 1, approxBytes: line.count)
+            scheduleCompaction(for: taskID, immediate: false)
+        }
+    }
+
     /// UI edits and cancellation may arrive during encoding. Replay the mutation on the latest
-    /// snapshot before committing. Only the atomic rename runs on the main actor for managed files.
+    /// snapshot before committing. Incremental deltas append locally without rewriting the full snapshot.
     func commitWorkerCheckpoint<Result>(taskID: UUID, publishingImmediately: Bool,
                                         mutation: (inout ProcessingTask) throws -> Result) async throws -> Result {
         while let original = task(for: taskID), protectedTaskID == taskID {
             let revision = workerRevision
             var current = original
             let result = try mutation(&current)
+            try current.validate()
             let target = url(for: taskID) ?? defaultURL(for: taskID)
-            let managed = target.deletingLastPathComponent().standardizedFileURL.path == tasksDirectory.standardizedFileURL.path
-                && sharedDocuments?.contains(target) != true
-            let (data, staged) = try await Task.detached(priority: .userInitiated) { [current] in
+            let isShared = sharedDocuments?.contains(target) == true
+            let journalURL = isShared ? nil : Self.journalURL(for: target, tasksDirectory: tasksDirectory)
+            let delta = publishingImmediately ? nil : TaskDocumentDelta.diff(from: original, to: current)
+            if let delta, delta.isEmpty {
+                publishSavedTask(current, at: target, previousMedia: original.items.map(\.media),
+                                 publication: publishingImmediately ? .immediate : .deferred)
+                return result
+            }
+            if let delta, let documents = sharedDocuments, isShared, documents.savesCheckpointsLocally {
+                try documents.saveDeltaCheckpoint(from: original, to: current, delta: delta, at: target)
+                publishSavedTask(current, at: target, previousMedia: original.items.map(\.media), publication: .deferred)
+                return result
+            }
+            if let delta, let journalURL {
+                let key = target.standardizedFileURL
+                let baseDigest: String
+                if let existing = journalStates[taskID], existing.url.standardizedFileURL == key {
+                    baseDigest = existing.baseDigest
+                } else if let cached = localSnapshotDigests[key] {
+                    baseDigest = cached
+                } else {
+                    _ = try TaskJournal.verifyRegularFile(at: target)
+                    let computed = TaskJournal.digest(of: try Data(contentsOf: target))
+                    localSnapshotDigests[key] = computed
+                    baseDigest = computed
+                }
+                let proposedSeq = (journalStates[taskID]?.lastSeq ?? 0) + 1
+                let line = try await Task.detached(priority: .userInitiated) {
+                    try TaskJournal.encodeDeltaLine(delta, seq: proposedSeq)
+                }.value
+                guard revision == workerRevision, protectedTaskID == taskID,
+                      (journalStates[taskID]?.lastSeq ?? 0) + 1 == proposedSeq else { continue }
+                try TaskJournal.appendEncodedDelta(line, baseDigest: baseDigest, to: journalURL)
+                recordAppendedDelta(taskID: taskID, targetURL: target, journalURL: journalURL,
+                                    baseDigest: baseDigest, seq: proposedSeq, line: line)
+                publishSavedTask(current, at: target, previousMedia: original.items.map(\.media), publication: .deferred)
+                return result
+            }
+            let managed = journalURL != nil
+            let (data, staged, stagedDigest) = try await Task.detached(priority: .userInitiated) { [current] in
                 let data = try TaskDocumentCodec.encode(current)
-                guard managed else { return (data, nil as URL?) }
+                let digest = TaskJournal.digest(of: data)
+                guard managed else { return (data, nil as URL?, digest) }
                 let directory = target.deletingLastPathComponent()
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let file = directory.appendingPathComponent(".\(UUID()).tmp")
                 try data.write(to: file, options: .withoutOverwriting)
-                return (data, file)
+                return (data, file, digest)
             }.value
             guard revision == workerRevision, protectedTaskID == taskID else {
                 if let staged { try FileManager.default.removeItem(at: staged) }
                 continue
             }
-            if let staged {
-                guard rename(staged.path, target.path) == 0 else {
-                    let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                    try FileManager.default.removeItem(at: staged)
-                    throw error
-                }
+            if let staged, let journalURL {
+                compactionTasks[taskID]?.cancel()
+                compactionTasks[taskID] = nil
+                let state = journalStates[taskID]
+                let compactedSeq = state?.lastSeq ?? 0
+                try TaskJournal.finalizeCompaction(stagedURL: staged, targetDigest: stagedDigest,
+                    compactedSeq: compactedSeq, commitSeq: compactedSeq + 1, currentSeq: compactedSeq,
+                    targetURL: target, journalURL: journalURL)
+                localSnapshotDigests[target.standardizedFileURL] = stagedDigest
+                journalStates[taskID] = nil
             } else {
                 // External and shared documents retain their scoped/coordinated commit semantics.
-                try persist(data, to: target)
+                try persist(data, task: current, to: target)
             }
             publishSavedTask(current, at: target, previousMedia: original.items.map(\.media),
-                             publishingImmediately: publishingImmediately)
+                             publication: publishingImmediately ? .immediate : .deferred)
             return result
         }
         throw CheckpointError.taskUnavailable
     }
 
-    private func persist(_ data: Data, to url: URL) throws {
+    private func scheduleCompaction(for taskID: UUID, immediate: Bool) {
+        if immediate {
+            compactionTasks[taskID]?.cancel()
+            compactionTasks[taskID] = nil
+        }
+        guard compactionTasks[taskID] == nil else { return }
+        let delay: Duration = immediate ? .zero : compactionInterval
+        compactionTasks[taskID] = Task { [weak self] in
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) }
+                catch { return }
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.compactionTasks[taskID] = nil
+            do { try await self.compactTask(taskID) }
+            catch { Self.logger.error("Background journal compaction failed: \(error.localizedDescription)") }
+        }
+    }
+
+    private func compactTask(_ taskID: UUID) async throws {
+        if let running = activeCompactions[taskID] {
+            try await running.value
+            if journalStates[taskID] == nil { return }
+        }
+        let work = Task { @MainActor in
+            defer { activeCompactions[taskID] = nil }
+            while var state = journalStates[taskID], let current = task(for: taskID),
+                  self.url(for: taskID)?.standardizedFileURL == state.url.standardizedFileURL {
+                let compactedSeq = state.lastSeq
+                let expectedBase = state.baseDigest
+                let targetURL = state.url
+                let journalURL = state.journalURL
+                state.isCompacting = true
+                state.pendingTrailingLines = []
+                journalStates[taskID] = state
+                let (stagedURL, targetDigest) = try await Task.detached(priority: .utility) {
+                    try TaskJournal.stageSnapshot(current, alongside: targetURL)
+                }.value
+                guard let latestState = journalStates[taskID], latestState.baseDigest == expectedBase,
+                      latestState.url.standardizedFileURL == targetURL.standardizedFileURL else {
+                    try? FileManager.default.removeItem(at: stagedURL)
+                    return
+                }
+                let trailing = latestState.pendingTrailingLines.map(\.line)
+                let commitSeq = latestState.lastSeq + 1
+                try TaskJournal.finalizeCompaction(stagedURL: stagedURL, targetDigest: targetDigest,
+                    compactedSeq: compactedSeq, commitSeq: commitSeq, currentSeq: latestState.lastSeq,
+                    targetURL: targetURL, journalURL: journalURL, trailingLines: trailing)
+                localSnapshotDigests[targetURL.standardizedFileURL] = targetDigest
+                if latestState.lastSeq == compactedSeq {
+                    journalStates[taskID] = nil
+                } else {
+                    let bytes = trailing.reduce(0) { $0 + $1.count }
+                    journalStates[taskID] = JournalState(url: targetURL, journalURL: journalURL,
+                        baseDigest: targetDigest, lastSeq: latestState.lastSeq,
+                        entryCount: trailing.count, approxBytes: bytes)
+                }
+            }
+        }
+        activeCompactions[taskID] = work
+        try await work.value
+    }
+
+    /// Compact pending local delta journals into their canonical `.voxline` snapshots.
+    public func flushPendingWrites(taskID: UUID? = nil) async throws {
+        let targets = taskID.map { [$0] } ?? Array(journalStates.keys)
+        var firstFailure: (any Error)?
+        for id in targets {
+            compactionTasks[id]?.cancel()
+            compactionTasks[id] = nil
+            do { try await compactTask(id) }
+            catch { if firstFailure == nil { firstFailure = error } }
+        }
+        if let firstFailure { throw firstFailure }
+    }
+
+    /// Synchronous best-effort compaction for application termination hooks.
+    public func flushPendingWritesSync(taskID: UUID? = nil) {
+        let targets = taskID.map { [$0] } ?? Array(journalStates.keys)
+        for id in targets {
+            compactionTasks[id]?.cancel()
+            compactionTasks[id] = nil
+            guard let state = journalStates[id], let current = task(for: id) else { continue }
+            do {
+                let (stagedURL, targetDigest) = try TaskJournal.stageSnapshot(current, alongside: state.url)
+                try TaskJournal.finalizeCompaction(stagedURL: stagedURL, targetDigest: targetDigest,
+                    compactedSeq: state.lastSeq, commitSeq: state.lastSeq + 1, currentSeq: state.lastSeq,
+                    targetURL: state.url, journalURL: state.journalURL)
+                localSnapshotDigests[state.url.standardizedFileURL] = targetDigest
+                journalStates[id] = nil
+            } catch {
+                Self.logger.error("Synchronous journal compaction failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    /// Compact local delta journals and publish pending shared checkpoints.
+    public func flushAndPublish(taskID: UUID? = nil) async throws {
+        try await flushPendingWrites(taskID: taskID)
+        try await publishSharedCheckpointsAsync()
+    }
+
+    private func persist(_ data: Data, task: ProcessingTask? = nil, to url: URL) throws {
         let access = url.startAccessingSecurityScopedResource()
         defer { if access { url.stopAccessingSecurityScopedResource() } }
         if let sharedDocuments, sharedDocuments.contains(url) {
-            if sharedDocuments.savesCheckpointsLocally { try sharedDocuments.saveCheckpoint(data, to: url) }
+            if sharedDocuments.savesCheckpointsLocally { try sharedDocuments.saveCheckpoint(data, task: task, to: url) }
             else { try sharedDocuments.writeValidated(data, to: url) }
         }
         else {
@@ -295,10 +576,14 @@ public final class TaskLibrary {
         if let firstFailure { throw firstFailure }
     }
 
-    private func scheduleSharedPublication(immediate: Bool = false) {
-        if immediate { cancelPendingPublications() }
+    private func scheduleSharedPublication(policy: PublicationPolicy = .deferred) {
+        if policy == .immediate || policy == .edit { cancelPendingPublications() }
         guard publicationWork == nil, let documents = sharedDocuments, !documents.pendingURLs.isEmpty else { return }
-        let interval = immediate ? .milliseconds(50) : sharedPublicationInterval
+        let interval: Duration = switch policy {
+        case .immediate: .milliseconds(50)
+        case .edit: editPublicationInterval
+        case .deferred: sharedPublicationInterval
+        }
         publicationWork = Task { [weak self, weak documents] in
             do { try await Task.sleep(for: interval) }
             catch is CancellationError { return }
@@ -369,7 +654,11 @@ public final class TaskLibrary {
             let access = logical.startAccessingSecurityScopedResource()
             defer { if access { logical.stopAccessingSecurityScopedResource() } }
             do {
-                found.append(try TaskDocumentCodec.decode(Data(contentsOf: logical)))
+                if let journal = Self.journalURL(for: logical, tasksDirectory: tasksDirectory) {
+                    found.append(try TaskJournal.recover(snapshotURL: logical, journalURL: journal, cleanStaleJournal: false).task)
+                } else {
+                    found.append(try TaskDocumentCodec.decode(Data(contentsOf: logical)))
+                }
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile { continue }
             catch SharedDocumentError.downloadRequired { undownloaded = true }
             catch { warnings.append("\(logical.path)：\(error.localizedDescription)") }
@@ -413,8 +702,21 @@ public final class TaskLibrary {
         try await Task.detached(priority: .utility) {
             try JSONEncoder().encode(remainingOrder).write(to: orderTarget, options: .atomic)
         }.value
+        compactionTasks[entry.taskID]?.cancel()
+        compactionTasks[entry.taskID] = nil
+        if let running = activeCompactions[entry.taskID] { _ = try? await running.value }
+        journalStates[entry.taskID] = nil
+        localSnapshotDigests[url.standardizedFileURL] = nil
+        let journal = Self.journalURL(for: url, tasksDirectory: tasksDirectory)
         if let documents, documents.contains(url) { try await documents.removeAsync(url) }
-        else { try await Task.detached(priority: .utility) { try FileManager.default.removeItem(at: url) }.value }
+        else {
+            try await Task.detached(priority: .utility) {
+                try FileManager.default.removeItem(at: url)
+                if let journal, FileManager.default.fileExists(atPath: journal.path) {
+                    try? FileManager.default.removeItem(at: journal)
+                }
+            }.value
+        }
         finishDeletionState(entry: entry, url: url, remainingOrder: remainingOrder)
         if let task = entry.task { await reclaimRemovedMedia(Set(task.items.map(\.id)), excluding: url) }
     }
@@ -483,6 +785,7 @@ public final class TaskLibrary {
     }
 
     public func connectSharedDocumentsAsync(_ documents: SharedTaskDocuments?) async throws {
+        try await flushPendingWrites()
         var archived: Set<URL> = [], forgotten: Set<URL> = []
         if let documents {
             let knownURLs = Set(openTasks.values.compactMap(\.url) + recentDocumentURLs())
@@ -649,15 +952,35 @@ public final class TaskLibrary {
                   seenIDs.insert(entry.taskID).inserted else { continue }
             found.append(entry)
         }
+        for (url, digest) in local.snapshotDigests where journalStates.values.allSatisfy({ $0.url.standardizedFileURL != url }) {
+            localSnapshotDigests[url] = digest
+        }
+        for recovered in local.pendingJournals where journalStates[recovered.taskID] == nil {
+            journalStates[recovered.taskID] = JournalState(url: recovered.url, journalURL: recovered.journalURL,
+                baseDigest: recovered.baseDigest, lastSeq: recovered.lastSeq,
+                entryCount: recovered.entryCount, approxBytes: 0)
+            scheduleCompaction(for: recovered.taskID, immediate: false)
+        }
         if orderedEntryIDs == previousOrder, let order = local.order { orderedEntryIDs = order }
         if let error = local.error { libraryError = error }
         entries = sortedEntries(found)
+    }
+
+    private struct PendingJournal: Sendable {
+        let taskID: UUID
+        let url: URL
+        let journalURL: URL
+        let baseDigest: String
+        let lastSeq: UInt64
+        let entryCount: Int
     }
 
     private struct LocalDocuments: Sendable {
         var entries: [Entry] = []
         var order: [String]?
         var error: String?
+        var snapshotDigests: [URL: String] = [:]
+        var pendingJournals: [PendingJournal] = []
     }
 
     nonisolated private static func localDocuments(tasksDirectory: URL, recentURLs: [URL], skipping: Set<UUID>,
@@ -681,7 +1004,18 @@ public final class TaskLibrary {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
-                var task = try TaskDocumentCodec.decode(Data(contentsOf: url))
+                var task: ProcessingTask
+                if let journal = Self.journalURL(for: url, tasksDirectory: tasksDirectory) {
+                    let recovered = try TaskJournal.recover(snapshotURL: url, journalURL: journal)
+                    task = recovered.task
+                    result.snapshotDigests[url.standardizedFileURL] = recovered.snapshotDigest
+                    if recovered.hasPendingEntries {
+                        result.pendingJournals.append(PendingJournal(taskID: task.id, url: url, journalURL: journal,
+                            baseDigest: recovered.snapshotDigest, lastSeq: recovered.lastSequence, entryCount: recovered.entryCount))
+                    }
+                } else {
+                    task = try TaskDocumentCodec.decode(Data(contentsOf: url))
+                }
                 task.interruptRunningItems()
                 guard seenIDs.insert(task.id).inserted else { continue }
                 result.entries.append(Entry(id: task.id.uuidString, taskID: task.id, url: url, task: task, failure: nil))

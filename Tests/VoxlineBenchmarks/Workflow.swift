@@ -165,6 +165,7 @@ extension Benchmark {
             }
             times.append(start.duration(to: .now).milliseconds)
         }
+        try await reopened.flushPendingWrites(taskID: task.id)
         distribution("edit", milliseconds: times)
         values["edit.writtenMiB"] = Double(try usage().ri_diskio_byteswritten - before.ri_diskio_byteswritten) / 1048576
         let data = try Data(contentsOf: reopened.defaultURL(for: task.id))

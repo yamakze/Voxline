@@ -30,6 +30,7 @@ struct TaskLibraryTests {
             if snapshot.title == "Original" { try library.save(edit) }
             snapshot.items.append(.init(title: "Media", kind: .video, source: .unassociated))
         }
+        try await library.flushPendingWrites(taskID: edit.id)
         let saved = try TaskDocumentCodec.decode(Data(contentsOf: library.defaultURL(for: edit.id)))
         #expect(saved.title == "Edited")
         #expect(saved.items.count == 1)
@@ -242,7 +243,7 @@ struct TaskLibraryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: blocked.path).isEmpty)
     }
 
-    @Test func itemCommitPublishesOnlyAfterSavingAndRetainsRetryableDraft() throws {
+    @Test func itemCommitPublishesOnlyAfterSavingAndRetainsRetryableDraft() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -265,6 +266,8 @@ struct TaskLibraryTests {
         try saved.write(to: url)
         try library.updateItem(draft, taskID: task.id, comparedTo: original)
         #expect(library.task(for: task.id)?.items[0] == draft)
+        #expect(TaskLibrary(tasksDirectory: directory).task(for: task.id)?.items[0] == draft)
+        try await library.flushPendingWrites(taskID: task.id)
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)).items[0] == draft)
         let committed = try Data(contentsOf: url)
         #expect(throws: TaskValidationError.taskChanged) {
@@ -274,7 +277,7 @@ struct TaskLibraryTests {
         #expect(library.task(for: task.id)?.items[0] == draft)
     }
 
-    @Test func checkpointCommitUsesLatestPublishedEditsAndWriteFailureDoesNotPublishResults() throws {
+    @Test func checkpointCommitUsesLatestPublishedEditsAndWriteFailureDoesNotPublishResults() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -324,6 +327,8 @@ struct TaskLibraryTests {
         #expect(try FileManager.default.contentsOfDirectory(atPath: blocked.path).isEmpty)
         library.register(edited, at: url)
         try library.commitCheckpoint(taskID: task.id) { try $0.items[0].commitTranscriptionChunk(chunks[1].id, result: second) }
+        #expect(TaskLibrary(tasksDirectory: directory).task(for: task.id)?.items[0].status == .completed)
+        try await library.flushPendingWrites(taskID: task.id)
         let reopened = try TaskDocumentCodec.decode(Data(contentsOf: url))
         #expect(reopened.items[0].status == .completed)
         #expect(reopened.items[0].cues.count == 2)

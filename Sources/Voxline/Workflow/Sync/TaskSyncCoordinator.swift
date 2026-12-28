@@ -183,6 +183,7 @@ public final class TaskSyncCoordinator {
         isChanging = true
         defer { isChanging = false }
         do {
+            try await library.flushPendingWrites()
             if isEnabled {
                 try await library.publishSharedCheckpointsAsync()
                 guard folder.standardizedFileURL != folderURL?.standardizedFileURL else {
@@ -202,7 +203,7 @@ public final class TaskSyncCoordinator {
         isChanging = true
         defer { isChanging = false }
         await cancelAndAwaitOriginalMediaUpload()
-        try await library.publishSharedCheckpointsAsync()
+        try await library.flushAndPublish()
         let sharedEntries = library.entries.filter { $0.url.map { library.sharedDocuments?.contains($0) == true } == true }
         for entry in sharedEntries {
             guard let task = entry.task, entry.error == nil else {
