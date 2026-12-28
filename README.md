@@ -132,7 +132,7 @@ make build            # Build the Mac app bundle (dist/macos/Voxline.app)
 make run              # Rebuild and launch the Mac app
 make lint             # Check Swift module boundaries
 make test             # Run boundary checks, distribution tests, and core Swift test suites
-make quality          # Evaluate local Whisper on FLEURS (MODEL=<installed model ID>)
+make benchmark        # Run Release benchmarks, including FLEURS with an installed Whisper model
 
 # iOS & Release
 make ios              # Build for iOS Simulator
@@ -142,6 +142,8 @@ make ipa              # Build unsigned Release IPA (dist/ios/Voxline-unsigned.ip
 make release          # Build versioned Universal Mac ZIP, iOS IPA, and checksums
 make clean            # Remove build caches and indexes, keeping dependencies and dist/
 ```
+
+[Benchmark options and reports](docs/benchmarks.md)
 
 ## Architecture
 

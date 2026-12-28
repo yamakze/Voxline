@@ -7,7 +7,7 @@ SIMULATOR_UDID ?=
 help:
 	@echo 'make build/run       Build or launch the Mac app (CONFIGURATION=debug|release)'
 	@echo 'make test            Run core workflow tests'
-	@echo 'make quality         Evaluate local Whisper on FLEURS (MODEL=<installed model ID>, LEVEL_SPEECH=1 for experimental gain)'
+	@echo 'make benchmark       Run Release benchmarks (SUITE=all|video|workflow|download|playback|speech, RUNS=3)'
 	@echo 'make lint            Check Swift module boundaries'
 	@echo 'make ios/ios-run     Build or launch the iPhone 17 Simulator (SIMULATOR_UDID=...)'
 	@echo 'make ios-ui          Build and reset the iPhone 17 preview (SCENE=tasks, see docs/ios-ui.md)'
@@ -34,7 +34,7 @@ lint:
 	"$$toolchain/swift" -I "$$host" -L "$$host" -Xlinker -rpath -Xlinker "$$host" Scripts/check-module-boundaries.swift
 test: lint
 	python3 Tests/Distribution/test_altstore.py
-	swift test --no-parallel --filter 'VoxlineCoreTests|VoxlineMediaTests|VoxlineTranslationTests|VoxlineWorkflowTests|VoxlineAppTests|VoxlineWhisperKitTests'
+	swift test --no-parallel --filter 'VoxlineCoreTests|VoxlineMediaTests|VoxlineTranslationTests|VoxlineWorkflowTests|VoxlineAppTests|VoxlineWhisperKitTests|VoxlineBenchmarks'
 ios:
 	Scripts/build-ios.sh simulator $(CONFIGURATION)
 ios-run:
@@ -46,7 +46,8 @@ ipa:
 release:
 	Scripts/build-release.sh all
 
-.PHONY: quality
-VOXLINE_MODEL_DIRECTORY ?= $(HOME)/Library/Containers/dev.voxline.app/Data/Library/Application Support/Voxline/Models
-quality:
-	VOXLINE_QUALITY=1 VOXLINE_LEVEL_SPEECH="$(LEVEL_SPEECH)" VOXLINE_MODEL_DIRECTORY="$(VOXLINE_MODEL_DIRECTORY)" VOXLINE_QUALITY_MODEL="$(MODEL)" swift test --filter localSpeechQuality
+.PHONY: benchmark
+benchmark: export CONFIGURATION = release
+benchmark: export VOXLINE_MODEL_DIRECTORY ?= $(HOME)/Library/Containers/dev.voxline.app/Data/Library/Application Support/Voxline/Models
+benchmark:
+	@python3 Scripts/benchmark.py

@@ -132,7 +132,7 @@ make build            # 编译 Mac 应用包（dist/macos/Voxline.app）
 make run              # 重新编译并直接启动 Mac 应用
 make lint             # 检查 Swift 模块边界
 make test             # 运行边界检查、分发脚本测试与核心 Swift 测试套件
-make quality          # 使用 FLEURS 样例评估本地 Whisper 识别质量（MODEL=<已安装模型 ID>）
+make benchmark        # 运行 Release 基准，含本地 Whisper 的 FLEURS 质量评估
 
 # iOS 与发布打包
 make ios              # 为 iOS 模拟器构建
@@ -142,6 +142,8 @@ make ipa              # 构建未签名的 Release IPA（dist/ios/Voxline-unsign
 make release          # 构建带版本号的通用 Mac ZIP、iOS IPA 与校验文件
 make clean            # 清理编译缓存和索引，保留依赖和 dist/ 成品
 ```
+
+[基准测试选项与报告](docs/benchmarks.md)
 
 ## 架构设计
 

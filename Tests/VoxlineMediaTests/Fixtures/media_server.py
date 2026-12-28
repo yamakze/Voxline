@@ -1,20 +1,35 @@
 """Loopback fixture for the Swift URLSession import contract."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import os
 import sys
 import time
-from threading import Event
+from threading import Event, Lock
 
 
 MIB = 1024 * 1024
 SIZE = 16 * MIB + 17
+delay = int(os.getenv("VOXLINE_FIXTURE_LATENCY", "0")) / 1000
+rate = int(os.getenv("VOXLINE_FIXTURE_RATE", "0"))
+counter = Lock()
+sent = 0
 second_part = Event()
 audio_started = Event()
 large_probed = Event()
 
 
 class Media(BaseHTTPRequestHandler):
+    def send_chunk(self, data):
+        global sent
+        if rate:
+            time.sleep(len(data) / (rate * MIB))
+        with counter:
+            sent += len(data)
+        self.wfile.write(data)
+
     def do_HEAD(self):
+        if delay:
+            time.sleep(delay)
         if self.path.startswith("/large") or self.path == "/video":
             if self.path == "/large":
                 if large_probed.is_set():
@@ -31,6 +46,16 @@ class Media(BaseHTTPRequestHandler):
             self.send_error(405)
 
     def do_GET(self):
+        if self.path == "/bytes":
+            with counter:
+                data = str(sent).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        if delay:
+            time.sleep(delay)
         if self.path.startswith("/large") or self.path == "/video":
             span = self.headers.get("Range")
             if not span or self.headers.get("If-Range") != '"fixture"':
@@ -62,11 +87,11 @@ class Media(BaseHTTPRequestHandler):
                 # A valid movie followed by a free atom, large enough to require byte ranges.
                 movie = Path(__file__).with_name("multi-audio.mov").read_bytes()
                 data = movie + (SIZE - len(movie)).to_bytes(4, "big") + b"free"
-                self.wfile.write(data.ljust(SIZE, b"\0")[start:end + 1])
+                self.send_chunk(data.ljust(SIZE, b"\0")[start:end + 1])
                 return
             while start <= end:
                 n = min(MIB - start % MIB, end + 1 - start)
-                self.wfile.write(bytes([start // MIB]) * n)
+                self.send_chunk(bytes([start // MIB]) * n)
                 start += n
         elif self.path.startswith("/part/"):
             part = int(self.path.split("/")[-1])
@@ -96,7 +121,7 @@ class Media(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
-            self.wfile.write(data)
+            self.send_chunk(data)
         elif self.path == "/entry":
             self.send_response(302)
             self.send_header("Location", "/media")
