@@ -94,7 +94,8 @@ struct SyncPropertyTests {
         let checkpoint = scope.appendingPathComponent(url.lastPathComponent + ".checkpoint")
         #expect(try Data(contentsOf: url) == first)
         #expect(docs.pendingURLs == [url.standardizedFileURL])
-        #expect(try Data(contentsOf: checkpoint.appendingPathComponent("baseline.voxline")) == first)
+        #expect(String(decoding: try Data(contentsOf: checkpoint.appendingPathComponent("metadata.json")), as: UTF8.self)
+            .contains(SharedTaskDocuments.digest(of: first)))
         #expect(try Data(contentsOf: checkpoint.appendingPathComponent("latest.voxline")) == newer)
         barrier.proceed.signal()
         try await publish.value

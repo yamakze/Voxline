@@ -683,13 +683,28 @@ public final class TaskProcessingQueue {
                 return
             }
         }
-        let ids: [UUID]
-        do { ids = try await planTranslations(taskID, mediaID, settings) }
-        catch let error as SubtitleTranslationError {
-            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
-            return
+        while true {
+            if Task.isCancelled {
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+                return
+            }
+            if translationBlocked {
+                try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.settleProcessingStatus() }
+                return
+            }
+            let ids: [UUID]
+            do { ids = try await planTranslations(taskID, mediaID, settings, limit: 4) }
+            catch let error as SubtitleTranslationError {
+                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .failed(reason: error.localizedDescription) }
+                return
+            }
+            guard !ids.isEmpty else { return }
+            try await translateBatches(taskID: taskID, mediaID: mediaID, settings: settings, batchIDs: ids)
+            switch try currentItem(taskID, mediaID).status {
+            case .completed, .failed, .cancelled, .translationPaused: return
+            default: break
+            }
         }
-        if !ids.isEmpty { try await translateBatches(taskID: taskID, mediaID: mediaID, settings: settings, batchIDs: ids) }
     }
 
     private func planTranslations(_ taskID: UUID, _ mediaID: UUID, _ settings: TranslationSettings,

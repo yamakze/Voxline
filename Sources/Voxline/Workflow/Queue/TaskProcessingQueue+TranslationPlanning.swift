@@ -25,16 +25,18 @@ extension TaskProcessingQueue {
                     targetLanguage: settings.targetLanguage, batchSize: settings.batchSize, brief: brief, mode: mode)
             }
             if record.transcriptionSettled { reusable = plan.translationBatchIDs }
+            let remainingSlots = limit == .max ? .max : max(0, limit - reusable.count)
+            if remainingSlots == 0 { return [] }
             let count = plan.untranslatedCueIDs.count
             let size = settings.batchSize
             let eligible = record.transcriptionSettled ? count : count - count % size
             // Skip writing an unchanged partial checkpoint while waiting for more cues.
             if eligible == 0 && !record.transcriptionSettled { throw QueueError.noWork }
-            let requested = eligible / size >= limit ? limit * size : eligible
+            let requested = eligible / size >= remainingSlots ? remainingSlots * size : eligible
             let batches = try SubtitleTranslationBatchPlanner.batches(cues: cues,
                 pendingIDs: Array(plan.untranslatedCueIDs.prefix(requested)), targetLanguage: settings.targetLanguage,
                 batchSize: size, brief: brief)
-            return Array(batches.prefix(limit))
+            return Array(batches.prefix(remainingSlots))
         }
         let ids = reusable + added
         if ids.isEmpty { try item.settleProcessingStatus() }

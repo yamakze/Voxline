@@ -64,6 +64,22 @@ struct QualityAndBriefTests {
         var brand = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 2000, sourceText: "Xcode")
         brand.translation = .succeeded(text: "Xcode", sourceRevision: 1)
         #expect(inspector.inspect(brand).isEmpty)
+
+        // Fullwidth digits/punctuation, thousands grouping, space before %, and non-thousands commas.
+        let pairs: [(String, String, Bool)] = [
+            ("Total 1,234,567.5 %", "总计 １，２３４，５６７．５　％", true),
+            ("Rate 15 % and 3.14", "比率 15% 以及 3.14", true),
+            ("Codes 1,23 and 1,2345", "编号 1 和 23 以及 1 和 2345", true),
+            ("Total 1,234,567", "总计 123456", false),
+            ("Rate 15  %", "比率 15", true),
+            ("Rate 15  %", "比率 15%", false)
+        ]
+        for (source, translation, expectedClean) in pairs {
+            var c = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 10_000, sourceText: source)
+            c.translation = .succeeded(text: translation, sourceRevision: 1)
+            let issues = inspector.inspect(c)
+            #expect(issues.contains(.missingNumber) == !expectedClean)
+        }
     }
 
     @Test func speakerPropagatesThroughSegmenterSplitMergeAndDocumentRoundTrip() throws {

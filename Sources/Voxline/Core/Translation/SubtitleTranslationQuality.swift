@@ -113,14 +113,61 @@ public struct SubtitleQualityInspector: Sendable {
         text.lowercased().filter { !$0.isWhitespace && !"-‐‑–·".contains($0) }
     }
 
-    private static let groupingSeparator = try! NSRegularExpression(pattern: #"(?<=\d),(?=\d{3}(?!\d))"#)
-
     private static func numbers(_ text: String) -> Set<String> {
-        let folded = text.folding(options: .widthInsensitive, locale: nil)
-            .replacingOccurrences(of: " %", with: "%")
-        let normalized = groupingSeparator.stringByReplacingMatches(in: folded,
-            range: NSRange(folded.startIndex..., in: folded), withTemplate: "")
-        return Set(normalized.matches(of: /[0-9]+(?:[.][0-9]+)?%?/).map { String($0.output) })
+        var mapped = [UInt8]()
+        mapped.reserveCapacity(text.utf8.count)
+        var hasDigit = false
+        for scalar in text.unicodeScalars {
+            let v = scalar.value
+            if v >= 0x30 && v <= 0x39 {
+                mapped.append(UInt8(v)); hasDigit = true
+            } else if v >= 0xFF10 && v <= 0xFF19 {
+                mapped.append(UInt8(v - 0xFF10 + 0x30)); hasDigit = true
+            } else if v == 0x2C || v == 0xFF0C {
+                mapped.append(0x2C) // ','
+            } else if v == 0x2E || v == 0xFF0E {
+                mapped.append(0x2E) // '.'
+            } else if v == 0x25 || v == 0xFF05 {
+                mapped.append(0x25) // '%'
+            } else if v == 0x20 || v == 0x3000 {
+                mapped.append(0x20) // ' '
+            } else {
+                mapped.append(0)
+            }
+        }
+        guard hasDigit else { return [] }
+        @inline(__always) func isDigit(_ b: UInt8) -> Bool { b >= 0x30 && b <= 0x39 }
+        var result = Set<String>()
+        var token = [UInt8]()
+        let n = mapped.count
+        var i = 0
+        while i < n {
+            guard isDigit(mapped[i]) else { i += 1; continue }
+            token.removeAll(keepingCapacity: true)
+            while i < n {
+                if isDigit(mapped[i]) {
+                    token.append(mapped[i]); i += 1
+                } else if mapped[i] == 0x2C, i + 3 < n,
+                          isDigit(mapped[i + 1]), isDigit(mapped[i + 2]), isDigit(mapped[i + 3]),
+                          (i + 4 == n || !isDigit(mapped[i + 4])) {
+                    token.append(mapped[i + 1]); token.append(mapped[i + 2]); token.append(mapped[i + 3])
+                    i += 4
+                } else {
+                    break
+                }
+            }
+            if i + 1 < n && mapped[i] == 0x2E && isDigit(mapped[i + 1]) {
+                token.append(0x2E); i += 1
+                while i < n && isDigit(mapped[i]) { token.append(mapped[i]); i += 1 }
+            }
+            if i < n && mapped[i] == 0x25 {
+                token.append(0x25); i += 1
+            } else if i + 1 < n && mapped[i] == 0x20 && mapped[i + 1] == 0x25 {
+                token.append(0x25); i += 2
+            }
+            result.insert(String(decoding: token, as: UTF8.self))
+        }
+        return result
     }
 
     private static func hasMalformedArtifacts(_ text: String) -> Bool {

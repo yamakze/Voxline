@@ -22,13 +22,15 @@ struct SharedTaskDocumentTests {
         try library.commitCheckpoint(taskID: initial.id) { $0.title = "First checkpoint" }
         let recoveryFolder = try #require(FileManager.default.contentsOfDirectory(at: recovery, includingPropertiesForKeys: nil).first)
             .appendingPathComponent(url.lastPathComponent).appendingPathExtension("checkpoint")
-        let baselineURL = recoveryFolder.appendingPathComponent("baseline.voxline")
-        let baseline = try Data(contentsOf: baselineURL)
-        let baselineID = try baselineURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
+        let metadataURL = recoveryFolder.appendingPathComponent("metadata.json")
+        let metadata = try Data(contentsOf: metadataURL)
+        let metadataID = try metadataURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject
         try library.commitCheckpoint(taskID: initial.id) { $0.title = "Latest checkpoint" }
-        #expect(try TaskDocumentCodec.decode(baseline) == initial)
-        #expect(try Data(contentsOf: baselineURL) == baseline)
-        #expect((try baselineURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject) == baselineID)
+        let expectedDigest = try SharedTaskDocuments.digest(of: TaskDocumentCodec.encode(initial))
+        #expect(String(decoding: metadata, as: UTF8.self).contains(expectedDigest))
+        #expect(try Data(contentsOf: metadataURL) == metadata)
+        #expect((try metadataURL.resourceValues(forKeys: [.fileResourceIdentifierKey]).fileResourceIdentifier as? NSObject) == metadataID)
+        #expect(!FileManager.default.fileExists(atPath: recoveryFolder.appendingPathComponent("baseline.voxline").path))
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: recoveryFolder.appendingPathComponent("latest.voxline"))).title == "Latest checkpoint")
         #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == initial)
         await library.refresh()
