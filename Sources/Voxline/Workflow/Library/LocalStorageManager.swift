@@ -588,8 +588,9 @@ public final class LocalStorageManager {
                 unusedMedia.flatMap(\.associationRecordURLs).map(\.standardizedFileURL)
             )
             for record in associationSnapshot.records {
-                if let selection, !selection.associations.contains(record.recordURL) { continue }
-                guard !unusedManagedAssociationURLs.contains(record.recordURL.standardizedFileURL) else { continue }
+                let recordURL = record.recordURL.standardizedFileURL
+                if let selection, !selection.associations.contains(recordURL) { continue }
+                guard !unusedManagedAssociationURLs.contains(recordURL) else { continue }
                 if let container = record.managedContainer, snapshot.activeLeases.contains(container.standardizedFileURL) {
                     continue
                 }
@@ -597,9 +598,9 @@ public final class LocalStorageManager {
                     pair.item.media?.matchesContent(of: record.identity) == true
                 }
                 if record.isMissingFile || !isReferenced {
-                    let bytes = fileAllocatedBytes(record.recordURL)
+                    let bytes = fileAllocatedBytes(recordURL)
                     orphanedAssociations.append(OrphanedAssociationEntry(
-                        recordURL: record.recordURL.standardizedFileURL,
+                        recordURL: recordURL,
                         mediaID: record.mediaID,
                         fileName: record.identity.fileName,
                         byteCount: bytes,

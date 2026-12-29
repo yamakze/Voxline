@@ -126,6 +126,49 @@ struct LocalStorageManagerTests {
         #expect(FileManager.default.fileExists(atPath: unscoped.path))
     }
 
+    #if os(macOS)
+    @Test func missingExternalBookmarkDoesNotBlockUnrelatedManagedRemoval() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let (container, file, identity) = try fixture.makeManagedFile(
+            name: "download.mp4", bytes: 4096, fingerprint: String(repeating: "d", count: 64))
+        let (task, item) = try fixture.makeSettledTask(title: "Download", identity: identity)
+        try fixture.library.save(task)
+        try await fixture.mediaStore.save(mediaID: item.id, identity: identity, url: file)
+
+        let directory = fixture.supportDir.appending(path: LocalMediaStore.directoryPath)
+        let external = fixture.root.appending(path: "external.mov")
+        try Data([1]).write(to: external)
+        let id = UUID()
+        let media = try MediaIdentity(fileName: external.lastPathComponent, byteCount: 1,
+            fingerprint: String(repeating: "e", count: 64), durationMilliseconds: 1_000, audioTrackID: 2)
+        try await fixture.mediaStore.save(mediaID: id, identity: media, url: external)
+        let record = directory.appending(path: "\(id)-\(media.fingerprint)-2.json")
+        // A bookmark without an app scope reproduces Cocoa 259 even when the file is gone.
+        var json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: record)) as? [String: Any])
+        json["bookmark"] = try external.bookmarkData(options: .minimalBookmark).base64EncodedString()
+        try JSONSerialization.data(withJSONObject: json).write(to: record)
+        let blocked = try await fixture.manager.scan()
+        #expect(blocked.managedMedia.first?.protectionReason == .incompleteScan)
+        #expect(blocked.warnings.first?.contains(media.fileName) == true)
+        try FileManager.default.removeItem(at: external)
+
+        let inventory = try await fixture.manager.scan()
+        #expect(inventory.warnings.isEmpty)
+        #expect(inventory.isReferenceGraphComplete)
+        let stale = try #require(inventory.orphanedAssociations.first)
+        #expect(stale.isMissingFile && stale.fileName == media.fileName)
+        let removal = try await fixture.manager.removeManagedMedia(expectedTaskIDsByContainer: [container: [task.id]])
+        #expect(removal.removedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+        #expect(FileManager.default.fileExists(atPath: record.path))
+        let cleanup = try await fixture.manager.cleanUnusedFiles(managedContainers: [], caches: [], associations: [stale.id])
+        #expect(cleanup.removedCount == 1)
+        #expect(!FileManager.default.fileExists(atPath: record.path))
+        #expect(fixture.library.task(for: task.id) == task)
+    }
+    #endif
+
     @Test func modelSizeIncludesCompiledCoreMLPackageWeights() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

@@ -280,6 +280,29 @@ public actor LocalMediaStore {
             .appendingPathComponent(Self.directoryPath, isDirectory: true)
     }
 
+    private static func inspectBookmark(_ bookmark: Data, store: ManagedMediaStore) throws -> URL {
+        var stale = false
+        do {
+            return try URL(resolvingBookmarkData: bookmark, options: bookmarkOptions,
+                           relativeTo: nil, bookmarkDataIsStale: &stale)
+        } catch let error as CocoaError where error.code == .fileReadCorruptFile {
+            #if os(macOS)
+            // A missing external file can fail scoped resolution with Cocoa 259.
+            // Only use an unscoped lookup to confirm absence, never to access the media.
+            let values = NSURL.resourceValues(forKeys: [.pathKey, .volumeURLKey], fromBookmarkData: bookmark)
+            if let path = values?[.pathKey] as? String, path.hasPrefix("/"),
+               store.container(of: URL(fileURLWithPath: path)) == nil,
+               let volume = values?[.volumeURLKey] as? URL,
+               FileManager.default.mountedVolumeURLs(includingResourceValuesForKeys: nil)?
+                   .contains(where: { $0.standardizedFileURL.path == volume.standardizedFileURL.path }) == true {
+                _ = try URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],
+                            relativeTo: nil, bookmarkDataIsStale: &stale)
+            }
+            #endif
+            throw MediaAccessError.invalidBookmark
+        }
+    }
+
     /// Read-only inspection of device-local association records. Never touches cloud original fallback.
     public static func inspectAssociations(applicationSupport: URL,
                                            managedMedia: ManagedMediaStore? = nil) throws -> LocalAssociationSnapshot {
@@ -301,13 +324,11 @@ public actor LocalMediaStore {
                 let record = try JSONDecoder().decode(MediaBookmarkRecord.self, from: Data(contentsOf: file))
                 try record.identity.validate()
                 guard record.formatVersion == 1, !record.bookmark.isEmpty else {
-                    warnings.append("\(file.lastPathComponent)：\(MediaAccessError.invalidBookmark.localizedDescription)")
+                    warnings.append("\(record.identity.fileName)：\(MediaAccessError.invalidBookmark.localizedDescription)")
                     continue
                 }
-                var stale = false
                 do {
-                    let resolved = try URL(resolvingBookmarkData: record.bookmark, options: bookmarkOptions,
-                                           relativeTo: nil, bookmarkDataIsStale: &stale)
+                    let resolved = try inspectBookmark(record.bookmark, store: store)
                     let access = resolved.startAccessingSecurityScopedResource()
                     defer { if access { resolved.stopAccessingSecurityScopedResource() } }
                     let isMissing: Bool
@@ -316,7 +337,7 @@ public actor LocalMediaStore {
                     } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
                         isMissing = true
                     } catch {
-                        warnings.append("\(file.lastPathComponent)：\(error.localizedDescription)")
+                        warnings.append("\(record.identity.fileName)：\(error.localizedDescription)")
                         continue
                     }
                     let container = store.container(of: resolved)
@@ -330,7 +351,7 @@ public actor LocalMediaStore {
                         resolvedURL: nil, managedContainer: nil, isMissingFile: true
                     ))
                 } catch {
-                    warnings.append("\(file.lastPathComponent)：\(error.localizedDescription)")
+                    warnings.append("\(record.identity.fileName)：\(error.localizedDescription)")
                 }
             } catch {
                 warnings.append("\(file.lastPathComponent)：\(error.localizedDescription)")
