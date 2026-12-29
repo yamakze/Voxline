@@ -706,6 +706,9 @@ struct TaskProcessingQueueTests {
         let queue = TaskProcessingQueue(library: library, pipeline: audio, translationPipeline: TranslationNotExpected())
         try queue.start(taskID: task.id)
         await audio.waitForHeldDecode()
+        // A successful response arriving before the rejection can legitimately refill the upload window.
+        for _ in 0..<200 where queue.taskFailure == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(queue.taskFailure != nil)
         await audio.releaseDecode()
         await queue.waitUntilIdle()
         let saved = try #require(library.task(for: task.id))
