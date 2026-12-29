@@ -74,6 +74,7 @@ elif command == "appcast" and len(sys.argv) == 4:
             raise SystemExit("Sparkle did not sign the archive; check the application's public key and signing key")
         if (item.findtext(sparkle + "version") != info["CFBundleVersion"] or
                 item.findtext(sparkle + "shortVersionString") != info["CFBundleShortVersionString"] or
+                item.findtext(sparkle + "minimumSystemVersion") != info["LSMinimumSystemVersion"] or
                 enclosure.get("url") != f"https://github.com/yamakze/Voxline/releases/download/{tag}/{archive.name}" or
                 int(enclosure.get("length", "0")) != archive.stat().st_size):
             raise SystemExit("Appcast does not match the release archive's metadata")

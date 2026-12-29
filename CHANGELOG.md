@@ -1,5 +1,39 @@
 # Changelog
 
+## 1.9.0 - 2026-12-29
+
+### Before updating
+
+**Voxline for Mac now requires macOS 26 or later.** Keep 1.8.1 on macOS 15. iPhone and iPad still require iOS or iPadOS 18 or later. Let pending task changes finish syncing on each device before updating. If you see a conflict after updating, compare the local and shared versions before choosing which to keep.
+
+### Video and playback
+
+- Compare original and enhanced frames, try a five-second clip, then export with optional embedded or burned-in subtitles. Playback enhancement is independent of export settings.
+- Use Core Image for denoising, sharpening and 2× upscaling. On supported devices running macOS 26 or iOS 26 and later, use Apple super resolution or interpolate to 60 fps.
+- Proofread video in full screen and continue listening from the lock screen on iPhone and iPad.
+
+### Downloads and editing
+
+- Choose an available Bilibili video quality. Large files and multi-part videos download faster.
+- Open long subtitle lists faster and reduce disk writes during proofreading and translation. Interrupted work resumes from saved checkpoints.
+
+---
+
+### 更新前
+
+**Mac 版最低系统要求提升至 macOS 26。** 使用 macOS 15 的用户请保留 1.8.1。iPhone 和 iPad 仍支持 iOS 18 和 iPadOS 18 及以上版本。更新前请确认各设备的任务修改已同步完成。如升级后提示冲突，请先对比本地与共享版本，再选择要保留的版本。
+
+### 视频增强与播放
+
+- 对比原画与增强效果，试算 5 秒片段，再选择无字幕、内封字幕或烧录字幕导出。播放增强可独立开关。
+- 支持 Core Image 降噪、锐化和 2× 放大。搭载 macOS 26、iOS 26 或更高版本的受支持设备可使用 Apple 超分或补帧至 60 fps。
+- 支持全屏校对视频，iPhone 和 iPad 可在锁屏后继续收听。
+
+### 下载与校对
+
+- Bilibili 可选择可用画质，加快大文件和多 P 视频下载。
+- 加快长字幕列表加载，减少校对和翻译时的磁盘写入。任务中断后可从已保存的进度继续。
+
 ## 1.8.1 - 2026-12-26
 
 ### iCloud
