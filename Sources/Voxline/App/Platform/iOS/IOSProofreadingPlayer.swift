@@ -32,20 +32,17 @@ struct IOSProofreadingPlayer: UIViewControllerRepresentable {
         controller.player = player
         controller.loadViewIfNeeded()
         if let overlay = controller.contentOverlayView {
-            // Keep the observed subtitle view inside AVKit during full-screen transitions.
-            let host = UIHostingController(rootView: IOSPlaybackSubtitles(playback: coordinator.playback, session: session))
-            controller.addChild(host)
-            host.view.backgroundColor = .clear
-            host.view.isUserInteractionEnabled = false
-            host.view.translatesAutoresizingMaskIntoConstraints = false
-            overlay.addSubview(host.view)
-            NSLayoutConstraint.activate([
-                host.view.leadingAnchor.constraint(equalTo: overlay.leadingAnchor),
-                host.view.trailingAnchor.constraint(equalTo: overlay.trailingAnchor),
-                host.view.topAnchor.constraint(equalTo: overlay.topAnchor),
-                host.view.bottomAnchor.constraint(equalTo: overlay.bottomAnchor)
-            ])
-            host.didMove(toParent: controller)
+            // AVKit moves the overlay between controllers during full screen and PiP.
+            // Host the subtitles as a view without a fixed parent view controller.
+            let subtitles = UIHostingConfiguration {
+                IOSPlaybackSubtitles(playback: coordinator.playback, session: session)
+            }
+            .margins(.all, 0)
+            .makeContentView()
+            subtitles.isUserInteractionEnabled = false
+            subtitles.frame = overlay.bounds
+            subtitles.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            overlay.addSubview(subtitles)
         }
         return controller
     }

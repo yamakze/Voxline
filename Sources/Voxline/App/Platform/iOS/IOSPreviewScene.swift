@@ -21,7 +21,7 @@ enum IOSPreviewScene: String {
     }
 
     static let current: Self? = {
-        guard Bundle.main.bundleIdentifier == "dev.voxline.ios.preview",
+        guard ["dev.voxline.ios.preview", "dev.voxline.ios.uitest"].contains(Bundle.main.bundleIdentifier ?? ""),
               let name = ProcessInfo.processInfo.environment["VOXLINE_SCENE"] else { return nil }
         guard let scene = Self(rawValue: name) else { preconditionFailure("Unknown scene: \(name)") }
         return scene
@@ -34,7 +34,12 @@ enum IOSPreviewScene: String {
         let container = try store.createLeasedContainer()
         defer { container.lease.release() }
         let video = container.url.appending(path: "Harbour.mov")
-        try FileManager.default.moveItem(at: URL.documentsDirectory.appending(path: "preview.mov"), to: video)
+        let fixture = ProcessInfo.processInfo.environment["VOXLINE_TEST_VIDEO"]
+        if let fixture {
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: fixture), to: video)
+        } else {
+            try FileManager.default.moveItem(at: URL.documentsDirectory.appending(path: "preview.mov"), to: video)
+        }
         let inspection = try await MediaInspector.shared.inspect(video)
         guard let track = inspection.audioTracks.first(where: \.isDecodable) else { throw MediaAccessError.invalidAudioTrack }
         let media = try inspection.identity(audioTrackID: track.id)
@@ -57,6 +62,11 @@ enum IOSPreviewScene: String {
             origin: .file(name: "Harbour.srt"), comparedTo: clip)
         let translations = SubtitleTranslationImport.assignments(entries: entries(\.1), cues: original.cues)
         try task.items[0].importTranslations(translations, comparedTo: original.cues)
+        if fixture != nil {
+            // Keep the UI test fixture out of the task list on subsequent launches.
+            library.storage.register(task, at: nil)
+            return
+        }
         try library.save(ProcessingTask(title: "Interview · A long title for testing line breaks and truncation on smaller screens",
             items: [.init(title: "Interview.wav", kind: .audio, source: .unassociated, status: .failed(reason: "Missing audio"))]))
         try library.save(ProcessingTask(title: "Draft"))
