@@ -7,63 +7,11 @@ import SwiftUI
 import VoxlineCore
 import VoxlineMedia
 
-struct SubtitleBurnInSheet: View {
-    @State private var session: SubtitleBurnInSession
-    #if os(iOS)
-    @State private var sharingFile: TemporaryExportFile?
-    #endif
-
-    init(item: TaskMediaItem, enhance: Bool = false, parameters: TaskParameters? = nil) {
-        _session = State(initialValue: SubtitleBurnInSession(item: item, enhance: enhance, parameters: parameters))
-    }
-
-    init(session: SubtitleBurnInSession) { _session = State(initialValue: session) }
-
-    private var isBusy: Bool {
-        session.isPreparing || session.isExporting || session.isChoosingDestination
-    }
-
-    private var enhancing: Bool { session.options.enhancement != nil }
+struct SubtitleBurnInPanel: View {
+    @Bindable var session: SubtitleBurnInSession
 
     var body: some View {
-        ModalSheetScaffold(title: enhancing ? L("视频画质增强") : L("烧录字幕视频"), icon: enhancing ? "wand.and.stars" : "flame", width: 820) {
-            if let video = Binding($session.options.enhancement) {
-                VideoEnhancementPanel(session: session, video: video)
-            } else { bodyContent }
-        } footerLeading: {
-            #if os(macOS)
-            if session.isPreparing || session.isExporting {
-                Button(L("停止")) { session.cancel() }
-                Text(session.isExporting ? (enhancing ? L("正在导出视频…") : L("正在烧录 \(Int(session.progress * 100))%")) : L("正在准备画面…")).font(.caption)
-            }
-            #else
-            VideoExportDismissButton(export: .burnIn(session))
-            #endif
-        } footerTrailing: {
-            #if os(macOS)
-            VideoExportDismissButton(export: .burnIn(session)).disabled(session.isPreparing || self.session.isChoosingDestination)
-            Button(enhancing ? L("导出视频") : L("烧录并导出"), action: startExport).keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .disabled(session.previewImage == nil || isBusy)
-            #else
-            if enhancing && session.isPreparing {
-                Button(L("停止")) { session.cancel() }
-            } else if enhancing && session.temporaryExport == nil && !session.isExporting {
-                Button(L("导出视频"), action: startExport).disabled(session.previewImage == nil || isBusy)
-            } else if let file = session.temporaryExport {
-                Button { sharingFile = file } label: { Label(L("分享视频"), systemImage: "square.and.arrow.up") }
-            }
-            #endif
-        }
-        #if os(iOS)
-        .sheet(item: $sharingFile) { ShareActivitySheet(file: $0) }
-        #endif
-        .interactiveDismissDisabled(session.isExporting)
-        .onDisappear { VideoExportShelf.shared.dismiss(.burnIn(session)) }
-    }
-
-    @ViewBuilder
-    private var bodyContent: some View {
+        let isBusy = session.isPreparing || session.isExporting || session.isChoosingDestination
         #if os(macOS)
         VStack(spacing: 16) {
             HStack(alignment: .top, spacing: 20) {
@@ -176,15 +124,7 @@ struct SubtitleBurnInSheet: View {
                             label: String(format: L("正在导出 %.0f%%"), locale: .current, session.progress * 100))
                     } else if let file = session.temporaryExport {
                         Label(L("导出完成"), systemImage: "checkmark.circle.fill").foregroundStyle(.green).font(.subheadline.bold())
-                        HStack(spacing: 12) {
-                            MoviePreviewButton(title: L("预览视频"), file: file).buttonStyle(.bordered)
-                            Button { sharingFile = file } label: { Label(L("保存或分享"), systemImage: "square.and.arrow.up") }.buttonStyle(.borderedProminent)
-                        }
-                    } else {
-                        Button(action: startExport) {
-                            Label(L("开始烧录导出"), systemImage: "arrow.down.circle.fill").font(.headline).frame(maxWidth: .infinity).padding(.vertical, 4)
-                        }
-                        .buttonStyle(.borderedProminent).disabled(isBusy)
+                        MoviePreviewButton(title: L("预览视频"), file: file).buttonStyle(.bordered)
                     }
                 }
                 .padding(14).background(Color.secondary.opacity(0.06), in: RoundedRectangle(cornerRadius: 16))
@@ -211,8 +151,4 @@ struct SubtitleBurnInSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
     #endif
-
-    private func startExport() {
-        session.chooseDestination(session.startExport)
-    }
 }

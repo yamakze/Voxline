@@ -28,7 +28,6 @@ struct IOSMediaDetailView: View {
     }
     @State private var association: Association?
     @State private var localAssociationRevision = 0
-    @State private var sharing = IOSExportHelper()
 
     init(library: IOSTaskLibrary, taskID: UUID, mediaID: UUID) {
         self.library = library; self.taskID = taskID; self.mediaID = mediaID
@@ -113,7 +112,6 @@ struct IOSMediaDetailView: View {
                     try session.saveEditing(in: current, onCommit: commit)
                 }
             }
-            .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
             .modifier(ProofreadingSheets(session: session, item: item, taskID: taskID, library: library.storage,
                 queue: library.queue, playback: playback, localAssociationRevision: localAssociationRevision))
             .onReceive(NotificationCenter.default.publisher(for: .localMediaAssociationsDidChange)) { notification in
@@ -126,7 +124,7 @@ struct IOSMediaDetailView: View {
                     playback.releaseMedia()
                     Task { await library.storage.persistPendingChanges(taskID: taskID) }
                 }
-                sharing.cancel(); photoLoadTask?.cancel()
+                photoLoadTask?.cancel()
                 discardUncommittedPhoto()
             }
         } else {
@@ -292,26 +290,15 @@ struct IOSMediaDetailView: View {
             Divider()
             if item.kind == .video { PlaybackQualityMenu(playback: playback, session: session) }
             SubtitleImportActions(session: session, item: item, isDisabled: library.queue.taskID == taskID || session.editingSnapshot != nil)
+            if item.checkpoint != nil || !item.cues.isEmpty {
+                Button(L("重新转写"), systemImage: "waveform") { session.retranscribingItem = item }
+                    .disabled(library.queue.taskID != nil || session.editingSnapshot != nil || !playback.isReady)
+            }
             Divider()
-            Menu {
-                if item.kind == .video {
-                    Button(L("视频画质增强"), systemImage: "wand.and.stars") { session.sheet = .enhance }
-                }
-                if !item.cues.isEmpty {
-                    Section(L("导出 SRT 字幕")) {
-                        Button(L("原文"), systemImage: "doc.text") { shareSRT(kind: .source, item: item) }
-                        Button(L("译文"), systemImage: "doc.text.fill") { shareSRT(kind: .translation, item: item) }
-                        Button(L("双语"), systemImage: "doc.on.doc") { shareSRT(kind: .bilingual, item: item) }
-                    }
-                    if item.kind == .video {
-                        Section(L("导出 MP4 视频")) {
-                            Button(L("内封软字幕视频"), systemImage: "captions.bubble") { session.sheet = .embedding }
-                            Button(L("烧录字幕视频"), systemImage: "film") { session.sheet = .burnIn }
-                        }
-                    }
-                }
-            } label: { Label(L("导出与分享"), systemImage: "square.and.arrow.up") }
-            .disabled(item.cues.isEmpty && item.kind != .video)
+            Button(L("导出与分享"), systemImage: "square.and.arrow.up") {
+                session.sheet = .export(item.cues.isEmpty ? .enhance : .srt)
+            }
+            .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot != nil)
             Divider()
             if item.canRetranslate {
                 if session.hasUntranslatedCues {
@@ -346,10 +333,6 @@ struct IOSMediaDetailView: View {
         guard indexed.count == session.selectedCueIDs.count, let first = indexed.first?.offset, let last = indexed.last?.offset,
               last - first + 1 == indexed.count else { return nil }
         return indexed.map(\.element)
-    }
-
-    private func shareSRT(kind: SRTOutputKind, item: TaskMediaItem) {
-        sharing.share({ try await IOSExportHelper.prepareSRT(for: item, kind: kind) }) { session.errorMessage = $0 }
     }
 }
 

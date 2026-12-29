@@ -2,7 +2,7 @@ import XCTest
 
 final class PlaybackUITests: XCTestCase {
     @MainActor
-    func testProofreadingSubtitlesSurviveFullScreenTransitions() {
+    private func launchProofreading() -> XCUIApplication {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["VOXLINE_SCENE"] = "proofreading"
@@ -11,10 +11,38 @@ final class PlaybackUITests: XCTestCase {
             .appendingPathComponent("VoxlineMediaTests/Fixtures/multi-audio.mov").path
         app.launchArguments = ["-AppleLanguages", "(en)"]
         app.launch()
+        XCTAssertTrue(app.navigationBars["Harbour"].waitForExistence(timeout: 8))
+        return app
+    }
+
+    @MainActor
+    func testExportFormatsAndRetranscriptionCancellation() {
+        let app = launchProofreading()
+        app.buttons["Media Actions"].tap()
+        app.buttons["Export and Share"].tap()
+        XCTAssertTrue(app.buttons["Export SRT Subtitles"].waitForExistence(timeout: 4))
+        app.buttons["Embed"].tap()
+        XCTAssertTrue(app.staticTexts["Subtitle Language"].waitForExistence(timeout: 3))
+        app.buttons["Burn In"].tap()
+        XCTAssertTrue(app.buttons["Refresh Preview"].waitForExistence(timeout: 3))
+        app.buttons["Enhance"].tap()
+        XCTAssertTrue(app.buttons["Update Preview"].waitForExistence(timeout: 3))
+        app.buttons["Close"].tap()
+        app.buttons["Media Actions"].tap()
+        app.buttons["Transcribe Again"].tap()
+        let warning = app.alerts["Transcribe this media again?"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 3))
+        warning.buttons["Cancel"].tap()
+        XCTAssertTrue(warning.waitForNonExistence(timeout: 3))
+        XCTAssertTrue(app.staticTexts["The harbour at dawn."].firstMatch.waitForExistence(timeout: 3))
+    }
+
+    @MainActor
+    func testProofreadingSubtitlesSurviveFullScreenTransitions() {
+        let app = launchProofreading()
         let title = app.navigationBars["Harbour"]
         let video = app.otherElements["Video"].firstMatch
         let expand = app.buttons["Fullscreen Button"]
-        XCTAssertTrue(title.waitForExistence(timeout: 8))
         for _ in 0..<2 {
             XCTAssertTrue(video.waitForExistence(timeout: 5))
             if !expand.exists {

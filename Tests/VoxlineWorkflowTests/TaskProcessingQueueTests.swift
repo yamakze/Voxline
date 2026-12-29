@@ -22,6 +22,33 @@ struct TaskProcessingQueueTests {
         return (directory, library, task)
     }
 
+    @Test func retranscriptionReplacesOnlyConfirmedMediaAndRejectsStaleEdits() async throws {
+        let (directory, library, task) = try fixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let pipeline = ControlledPipeline()
+        let queue = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: TranslationNotExpected())
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        let completed = try #require(library.task(for: task.id))
+        let original = completed.items[0]
+        let edited = try library.importOriginalSubtitles(.init(entries: [
+            .init(startMilliseconds: 100, endMilliseconds: 500, text: "Manual")
+        ], origin: .file(name: "edited.srt")), taskID: task.id, comparedTo: original, replacingExisting: true)
+        #expect(throws: CheckpointError.editedCue) { try queue.retranscribe(taskID: task.id, comparedTo: original) }
+        #expect(library.task(for: task.id)?.items[0] == edited)
+        let before = await pipeline.events.count
+        try queue.retranscribe(taskID: task.id, comparedTo: edited)
+        #expect(queue.scheduledMediaIDs == [edited.id])
+        #expect(library.task(for: task.id)?.items[0].cues.isEmpty == true)
+        await queue.waitUntilIdle()
+        let saved = try #require(TaskLibrary(tasksDirectory: directory).task(for: task.id))
+        #expect(saved.items[0].hasCompletedTranscription)
+        #expect(saved.items[0].importedSubtitleOrigin == nil)
+        #expect(saved.items[0].cues.map(\.sourceText) == original.cues.map(\.sourceText))
+        #expect(saved.items[1] == completed.items[1])
+        #expect(await pipeline.events.dropFirst(before).contains { $0.hasPrefix("decode:") })
+    }
+
     @Test func interruptedExtractionKeepsPrefixAndResumesOnlyRemainingAudio() async throws {
         let (directory, library, task) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }

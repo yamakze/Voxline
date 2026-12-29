@@ -213,10 +213,7 @@ struct VideoExportBar: ViewModifier {
             }
         }
         .sheet(item: $selected) { export in
-            switch export {
-            case .embedding(let session): SubtitleEmbeddingSheet(session: session)
-            case .burnIn(let session): SubtitleBurnInSheet(session: session)
-            }
+            MediaExportSheet(resuming: export)
         }
     }
 }

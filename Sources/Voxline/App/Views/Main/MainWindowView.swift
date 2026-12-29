@@ -129,7 +129,6 @@ public struct MainWindowView: View {
         if let mediaID = selectedMediaID, let mediaIndex = task.items.firstIndex(where: { $0.id == mediaID }) {
             MediaDetailProofreadingView(
                 taskID: task.id,
-                initialOutputKind: !task.items[mediaIndex].cues.isEmpty && task.items[mediaIndex].cues.allSatisfy(\.hasTranslation) ? .bilingual : .source,
                 item: task.items[mediaIndex],
                 session: proofreadingSession,
                 onCommit: { try library.updateItem($0, taskID: task.id, comparedTo: $1) },

@@ -11,7 +11,6 @@
 "%lld 完成" = "%1$lld completed";
 "%lld 条" = "%1$lld subtitles";
 "%lld 条字幕 · UTF-8 编码" = "%1$lld subtitles · UTF-8 encoding";
-"%lld 条字幕" = "%1$lld subtitles";
 "API 地址" = "API URL";
 "API 密钥（选填）" = "API key (optional)";
 "API 根地址" = "API Base URL";
@@ -63,7 +62,6 @@
 "例如 阿里百炼 / 通义千问" = "e.g. Alibaba Cloud Bailian / Qwen";
 "保存" = "Save";
 "保存参数" = "Save Parameters";
-"保存或分享" = "Save or Share";
 "保存草稿" = "Save Draft";
 "保存设备：%@" = "Saved by: %1$@";
 "保留选定版本" = "Keep Selected Version";
@@ -78,11 +76,8 @@
 "关闭 iCloud 同步？" = "Turn off iCloud sync?";
 "关闭" = "Close";
 "关闭后任务将仅保存在本机，云端现有文件不会被删除。" = "Tasks will be saved only on this device. Existing files will stay in iCloud.";
-"内封软字幕…" = "Embed Soft Subtitles…";
-"内封软字幕视频" = "Embed Selectable Subtitles";
 "冲突副本" = "Conflict copy";
 "分享" = "Share";
-"分享或存储到“文件”…" = "Share or Save to Files…";
 "分享视频" = "Share Video";
 "删除" = "Delete";
 "删除任务" = "Delete Task";
@@ -96,12 +91,10 @@
 "刷新预览" = "Refresh Preview";
 "原媒体同步选项" = "Source Media Options";
 "原媒体文件" = "Original media files";
-"原文 SRT" = "Source SRT";
 "原文" = "Source";
 "原文内容" = "Source Text";
 "原文语言" = "Source Language";
 "设置服务…" = "Set Up Services…";
-"双语 SRT" = "Bilingual SRT";
 "双语" = "Bilingual";
 "取消" = "Cancel";
 "取消中" = "Canceling";
@@ -152,12 +145,10 @@
 "导出" = "Export";
 "导出与分享" = "Export and Share";
 "导出字幕或视频" = "Export subtitles or video";
-"导出字幕文件…" = "Export Subtitle File…";
 "导出完成" = "Export completed";
 "导出已取消。" = "Export canceled.";
 "导出成果" = "Exported Result";
 "导出类型" = "Export Type";
-"导出软字幕" = "Export Soft Subtitles";
 "导出进度" = "Export Progress";
 "将从本设备删除该服务配置及钥匙串密钥。" = "This removes the service settings and its API key from this device.";
 "将删除设备上的任务及其字幕，源媒体文件不受影响。" = "This deletes the task and its subtitles. The original media files won’t be deleted.";
@@ -184,8 +175,6 @@
 "开启翻译时需选择已配置的翻译服务。" = "To turn on translation, select a configured translation service.";
 "开始处理" = "Start Processing";
 "开始处理任务" = "Start Task Processing";
-"开始导出内封软字幕" = "Export Soft Subtitles";
-"开始烧录导出" = "Burn In and Export";
 "异常" = "Error";
 "当前任务引用的服务尚未在此设备配置" = "The service referenced by this task is not configured on this device.";
 "当前任务引用的转写服务尚未在此设备配置" = "This task’s transcription service is not configured on this device.";
@@ -228,7 +217,6 @@
 "更换转写服务" = "Change Transcription Service";
 "更新预览" = "Update Preview";
 "有 %lld 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文。" = "%1$lld subtitles are missing translations. Complete translation first, or export source subtitles.";
-"有 %lld 条字幕缺少有效译文。请完成翻译或校对，或选择原文 SRT。" = "%1$lld subtitles are missing translations. Complete translation first, or export source SRT.";
 "服务接入" = "Service Connection";
 "服务提供商" = "Service provider";
 "无法删除转写服务" = "Couldn’t Delete Transcription Service";
@@ -282,10 +270,7 @@
 "添加翻译服务" = "Add Translation Service";
 "添加转写服务" = "Add Transcription Service";
 "清除现有译文并保存" = "Clear Translations and Save";
-"烧录字幕视频" = "Burn In Subtitles";
 "烧录已取消，未发布输出文件。" = "Export canceled. No video was saved.";
-"烧录并导出" = "Burn In and Export";
-"烧录硬字幕…" = "Burn In Subtitles…";
 "版本冲突" = "Version Conflict";
 "现有译文将清除。" = "Changing the target language deletes all existing translations.";
 "画面质量" = "Video Quality";
@@ -319,7 +304,6 @@
 "替换" = "Replace";
 "替换现有任务？" = "Replace the existing task?";
 "视频" = "Video";
-"视频内嵌" = "Embedded Video";
 "视频编码" = "Video Encoding";
 "视频预览" = "Video preview";
 "解决冲突" = "Resolve Conflict";
@@ -328,7 +312,6 @@
 "解决版本冲突…" = "Resolve Version Conflict…";
 "解析中…" = "Inspecting…";
 "设置" = "Settings";
-"译文 SRT" = "Translation SRT";
 "译文" = "Translation";
 "译文内容" = "Translation Text";
 "语言" = "Language";
@@ -439,7 +422,6 @@
 "更多操作" = "More Actions";
 "合并" = "Merge";
 "重译" = "Retranslate";
-"字幕文件" = "Subtitle File";
 "取消选择" = "Deselect";
 "暂无媒体" = "No Media";
 "当前字幕" = "Current Subtitle";
@@ -793,7 +775,6 @@
 "从链接导入脚本" = "Import Script from Link";
 "从文件导入脚本" = "Import Script from File";
 "导入脚本" = "Import Script";
-"导出 MP4 视频" = "Export MP4 Video";
 "与下一句合并" = "Merge with Next";
 "替换原文字幕" = "Replace Original Subtitles";
 "继续匹配译文 (%lld)" = "Resume Matching (%lld)";
@@ -910,3 +891,9 @@
 "内封字幕" = "Embed Subtitles";
 "Apple 逐帧图像模式" = "Apple Frame-by-Frame Image Mode";
 "默认使用视频模型。逐帧处理可能出现闪烁。" = "The video model is used by default. Processing frames individually may cause flicker.";
+"重新转写" = "Transcribe Again";
+"重新转写当前媒体？" = "Transcribe this media again?";
+"将立即清除当前媒体的原文、译文、校对修改和简报，按任务设置重新转写。若已启用翻译，转写后会自动翻译。此操作无法撤销。" = "This immediately clears the subtitles, translations, edits and brief for this media. Transcription will use the task settings, followed by translation if enabled. This cannot be undone.";
+"内封" = "Embed";
+"烧录" = "Burn In";
+"画质增强" = "Enhance";

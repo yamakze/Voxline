@@ -2,50 +2,15 @@ import SwiftUI
 import VoxlineCore
 import VoxlineMedia
 
-public struct SubtitleEmbeddingSheet: View {
-    @State private var session: SubtitleEmbeddingSession
+struct SubtitleEmbeddingPanel: View {
+    @Bindable var session: SubtitleEmbeddingSession
 
-    public init(item: TaskMediaItem, task: ProcessingTask? = nil) {
-        _session = State(initialValue: SubtitleEmbeddingSession(item: item, task: task))
-    }
-
-    init(session: SubtitleEmbeddingSession) { _session = State(initialValue: session) }
-
-    private var exportDisabled: Bool {
-        session.isChoosingDestination || session.isExporting || session.item.cues.isEmpty
-            || (session.selectedKind != .source && session.missingTranslationCount > 0)
-    }
-
-    public var body: some View {
-        ModalSheetScaffold(title: L("内封软字幕视频"), icon: "film.stack", width: 540) {
-            bodyContent
-        } footerLeading: {
-            #if os(macOS)
-            Text(L("\(session.item.cues.count) 条字幕")).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            #else
-            VideoExportDismissButton(export: .embedding(session))
-            #endif
-        } footerTrailing: {
-            #if os(macOS)
-            VideoExportDismissButton(export: .embedding(session)).disabled(session.isChoosingDestination)
-            Button(L("导出软字幕"), action: startExport)
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction).disabled(exportDisabled)
-            #else
-            if let exportedURL = session.exportedURL {
-                ShareLink(item: exportedURL) { Image(systemName: "square.and.arrow.up") }
-            }
-            #endif
-        }
-        .interactiveDismissDisabled(session.isExporting)
-        .onDisappear { VideoExportShelf.shared.dismiss(.embedding(session)) }
-    }
-
-    @ViewBuilder
-    private var bodyContent: some View {
+    var body: some View {
         let kindPicker = SubtitleKindPicker(title: L("字幕类型"), selection: $session.selectedKind)
         .pickerStyle(.segmented)
         .disabled(session.isExporting || session.isChoosingDestination)
         .onChange(of: session.selectedKind) { _, _ in
+            session.temporaryExport = nil
             session.exportedURL = nil
             session.errorMessage = nil
         }
@@ -84,6 +49,7 @@ public struct SubtitleEmbeddingSheet: View {
                 TextField(L("输出文件名"), text: $session.fileName)
                     .disabled(session.isExporting)
                     .onChange(of: session.fileName) { _, _ in
+                        session.temporaryExport = nil
                         session.exportedURL = nil
                         session.errorMessage = nil
                     }
@@ -96,27 +62,14 @@ public struct SubtitleEmbeddingSheet: View {
                 Section(L("导出成果")) {
                     Label(L("已生成软字幕视频"), systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     MoviePreviewButton(title: L("在播放器中预览"), file: file)
-                    ShareLink(item: file.url) { Label(L("分享或存储到“文件”…"), systemImage: "square.and.arrow.up") }
                 }
             }
             if let errorMessage = session.errorMessage { Section { Text(errorMessage).font(.callout).foregroundStyle(.red) } }
-            if session.exportedURL == nil && !session.isExporting {
-                Section {
-                    Button(action: startExport) {
-                        HStack { Spacer(); Text(L("开始导出内封软字幕")).fontWeight(.semibold); Spacer() }
-                    }
-                    .disabled(exportDisabled)
-                }
-            }
         }
         #endif
     }
 
     private var progressView: some View {
         VideoExportProgress(session: session, label: L("正在封装软字幕 \(Int(session.progress * 100))%…"))
-    }
-
-    private func startExport() {
-        session.chooseDestination(session.startExport)
     }
 }

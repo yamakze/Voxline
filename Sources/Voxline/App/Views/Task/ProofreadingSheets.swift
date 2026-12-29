@@ -4,7 +4,8 @@ import VoxlineMedia
 import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
-    case original, translation, unmatched, offset, embedding, burnIn, enhance, brief
+    case original, translation, unmatched, offset, brief
+    case export(MediaExportFormat)
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -13,14 +14,12 @@ enum ProofreadingSheet: Identifiable {
         case .translation: 1
         case .unmatched: 2
         case .offset: 3
-        case .embedding: 4
-        case .burnIn: 5
+        case .export: 4
         case .brief: 6
         case .insertion: 7
         case .timing: 8
         case .splitting: 9
         case .merging: 10
-        case .enhance: 11
         }
     }
 }
@@ -70,9 +69,8 @@ struct ProofreadingSheets: ViewModifier {
                     TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, original in
                         try edit { try $0.replaceSubtitles(shifted, comparedTo: original) }
                     }
-                case .embedding: SubtitleEmbeddingSheet(item: item, task: library.task(for: taskID))
-                case .burnIn: SubtitleBurnInSheet(item: item)
-                case .enhance: SubtitleBurnInSheet(item: item, enhance: true, parameters: library.task(for: taskID)?.parameters)
+                case .export(let format):
+                    MediaExportSheet(item: item, parameters: library.task(for: taskID)?.parameters, format: format)
                 case .brief:
                     TranslationBriefSheet(initialBrief: item.effectiveBrief) { brief in
                         try edit { $0.translationBrief = brief ?? TranslationBrief() }
@@ -105,6 +103,17 @@ struct ProofreadingSheets: ViewModifier {
                 Button(String(localized: "取消", bundle: appLocalizationBundle), role: .cancel) {}
             } message: {
                 Text(String(localized: "将清除当前媒体的原文和译文。", bundle: appLocalizationBundle))
+            }
+            .alert(L("重新转写当前媒体？"),
+                isPresented: Binding(get: { session.retranscribingItem != nil }, set: { if !$0 { session.retranscribingItem = nil } }),
+                presenting: session.retranscribingItem) { original in
+                Button(L("重新转写"), role: .destructive) {
+                    do { try queue.retranscribe(taskID: taskID, comparedTo: original) }
+                    catch { session.errorMessage = error.localizedDescription }
+                }
+                Button(L("取消"), role: .cancel) {}
+            } message: { _ in
+                Text(L("将立即清除当前媒体的原文、译文、校对修改和简报，按任务设置重新转写。若已启用翻译，转写后会自动翻译。此操作无法撤销。"))
             }
             .confirmationDialog(session.isSelecting ? L("重新翻译所选字幕？") : L("重新翻译全部字幕？"),
                 isPresented: Binding(get: { session.retranslatingCues != nil }, set: { if !$0 { session.retranslatingCues = nil } }),

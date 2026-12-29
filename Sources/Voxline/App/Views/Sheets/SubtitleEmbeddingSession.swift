@@ -9,9 +9,9 @@ final class SubtitleEmbeddingSession: VideoExportSession {
     let missingTranslationCount: Int
     private let parameters: TaskParameters?
     var selectedKind: SRTOutputKind
-    init(item: TaskMediaItem, task: ProcessingTask?, mediaStore: LocalMediaStore = .shared) {
+    init(item: TaskMediaItem, parameters: TaskParameters?, mediaStore: LocalMediaStore = .shared) {
         missingTranslationCount = item.cues.reduce(0) { $0 + ($1.hasTranslation ? 0 : 1) }
-        parameters = task?.parameters
+        self.parameters = parameters
         selectedKind = missingTranslationCount == 0 ? .bilingual : .source
         super.init(item: item, mediaStore: mediaStore, suffix: "embedded")
     }

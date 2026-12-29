@@ -8,7 +8,6 @@ import VoxlineWorkflow
 
 public struct MediaDetailProofreadingView: View {
     let taskID: UUID
-    let initialOutputKind: SRTOutputKind
     let item: TaskMediaItem
     let onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -25,15 +24,14 @@ public struct MediaDetailProofreadingView: View {
     @State private var queue = TaskProcessingQueue.shared
     @FocusState private var isSearchFocused: Bool
 
-    @State private var showSRTExportSheet = false
     @State private var showRelinkSheet = false
     @State private var localAssociationRevision = 0
 
     let onBack: () -> Void
 
-    init(taskID: UUID, initialOutputKind: SRTOutputKind, item: TaskMediaItem, session: ProofreadingSession,
+    init(taskID: UUID, item: TaskMediaItem, session: ProofreadingSession,
          onCommit: @escaping (TaskMediaItem, TaskMediaItem) throws -> Void, onBack: @escaping () -> Void) {
-        self.taskID = taskID; self.initialOutputKind = initialOutputKind; self.item = item
+        self.taskID = taskID; self.item = item
         self.onCommit = onCommit; self.onBack = onBack; self.session = session
     }
 
@@ -70,9 +68,6 @@ public struct MediaDetailProofreadingView: View {
         .onDisappear {
             playbackController.releaseMedia()
             Task { await TaskLibrary.shared.persistPendingChanges(taskID: taskID) }
-        }
-        .sheet(isPresented: $showSRTExportSheet) {
-            SRTExportSheet(mediaTitle: item.media?.fileName ?? item.title, cues: item.cues, media: item.media, initialKind: initialOutputKind)
         }
         .sheet(isPresented: $showRelinkSheet) {
             MediaRelinkSheet(item: item) { updated, original, _ in
@@ -112,6 +107,10 @@ public struct MediaDetailProofreadingView: View {
             }
             Menu {
                 SubtitleImportActions(session: session, item: item, isDisabled: queue.taskID == taskID || session.editingSnapshot != nil)
+                if item.checkpoint != nil || !item.cues.isEmpty {
+                    Button(L("重新转写"), systemImage: "waveform") { session.retranscribingItem = item }
+                        .disabled(queue.taskID != nil || session.editingSnapshot != nil || !playbackController.isReady)
+                }
                 Divider()
                 Button(L("整体时间偏移…"), systemImage: "clock") { session.sheet = .offset }
                     .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil)
@@ -137,21 +136,22 @@ public struct MediaDetailProofreadingView: View {
 
             Menu {
                 if !item.cues.isEmpty {
-                    Section(L("字幕文件")) { Button(L("导出字幕文件…"), systemImage: "doc.text") { showSRTExportSheet = true }.keyboardShortcut("e", modifiers: [.command, .shift]) }
-                }
-                if item.kind == .video {
-                    Button(L("视频画质增强"), systemImage: "wand.and.stars") { session.sheet = .enhance }
-                    if !item.cues.isEmpty {
-                        Section(L("视频内嵌")) {
-                            Button(L("内封软字幕…"), systemImage: "captions.bubble") { session.sheet = .embedding }.keyboardShortcut("e", modifiers: [.command, .option])
-                            Button(L("烧录硬字幕…"), systemImage: "film.stack") { session.sheet = .burnIn }.keyboardShortcut("b", modifiers: [.command, .shift])
-                        }
+                    Button(L("导出 SRT 字幕")) { session.sheet = .export(.srt) }.keyboardShortcut("e", modifiers: [.command, .shift])
+                    if item.kind == .video {
+                        Button(L("内封字幕")) { session.sheet = .export(.embed) }.keyboardShortcut("e", modifiers: [.command, .option])
+                        Button(L("烧录字幕")) { session.sheet = .export(.burn) }.keyboardShortcut("b", modifiers: [.command, .shift])
                     }
                 }
-            } label: { Label(L("导出"), systemImage: "square.and.arrow.up") }
-                .menuIndicator(.hidden)
-                .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot?.id != nil)
-                .help(L("导出字幕或视频"))
+                if item.kind == .video {
+                    Button(L("视频画质增强")) { session.sheet = .export(.enhance) }
+                }
+            } label: {
+                Label(L("导出"), systemImage: "square.and.arrow.up")
+            } primaryAction: {
+                session.sheet = .export(item.cues.isEmpty ? .enhance : .srt)
+            }
+            .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot?.id != nil)
+            .help(L("导出字幕或视频"))
         }
     }
 

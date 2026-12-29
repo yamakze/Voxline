@@ -20,7 +20,7 @@ struct ExportSessionIntegrationTests {
         try await store.save(mediaID: item.id, identity: identity, url: source)
 
         let shelf = VideoExportShelf()
-        let session = SubtitleEmbeddingSession(item: item, task: nil, mediaStore: store)
+        let session = SubtitleEmbeddingSession(item: item, parameters: nil, mediaStore: store)
         let file = try TemporaryExportFile(fileName: session.fileName)
         session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
         try #require(session.isExporting)
@@ -88,7 +88,7 @@ struct ExportSessionIntegrationTests {
     @Test(.timeLimit(.minutes(1))) func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {
         let shelf = VideoExportShelf()
         let item = TaskMediaItem(title: "Missing source", kind: .video, source: .unassociated)
-        let session = SubtitleEmbeddingSession(item: item, task: nil)
+        let session = SubtitleEmbeddingSession(item: item, parameters: nil)
         let file = try TemporaryExportFile(fileName: session.fileName)
         session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
         shelf.minimize(.embedding(session))
@@ -144,7 +144,7 @@ struct ExportSessionIntegrationTests {
             translation: try TranslationSettings(appleSourceLanguage: "en", targetLanguage: "zh-Hans")
         )
         let task = ProcessingTask(title: "Export", items: [item], parameters: parameters)
-        let session = SubtitleEmbeddingSession(item: item, task: task)
+        let session = SubtitleEmbeddingSession(item: item, parameters: task.parameters)
 
         #expect(session.missingTranslationCount == 0)
         #expect(session.selectedKind == .bilingual)

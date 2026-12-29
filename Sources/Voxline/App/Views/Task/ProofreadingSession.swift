@@ -31,6 +31,7 @@ final class ProofreadingSession {
     var selectedCueIDs = Set<UUID>()
     var sheet: ProofreadingSheet?
     var confirmingSpeechRecognition = false
+    var retranscribingItem: TaskMediaItem?
     var retranslatingCues: [SubtitleCue]?
     var polishingCues: [SubtitleCue]?
     @ObservationIgnored private var revisionInProgress = false

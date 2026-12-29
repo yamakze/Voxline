@@ -72,6 +72,17 @@ public final class TaskProcessingQueue {
         beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: ids)
     }
 
+    public func retranscribe(taskID: UUID, comparedTo original: TaskMediaItem) throws {
+        guard worker == nil else { throw QueueError.busy }
+        guard original.media != nil else { throw TaskValidationError.unassociatedMedia(original.id) }
+        let parameters = try library.commitCheckpoint(taskID: taskID, publishingImmediately: true) { task in
+            try task.useSpeechRecognition(mediaID: original.id, comparedTo: original)
+            if task.startedAt == nil { try task.recordStart() }
+            return task.parameters
+        }
+        beginRun(taskID: taskID, parameters: parameters, mediaIDs: [original.id])
+    }
+
     public func skipBrief(taskID: UUID, mediaID: UUID) throws {
         guard worker == nil else { throw QueueError.busy }
         try updateMedia(taskID: taskID, mediaID: mediaID) { item in
