@@ -10,12 +10,13 @@
 
 - Compare original and enhanced frames, try a five-second clip, then export with optional embedded or burned-in subtitles. Playback enhancement is independent of export settings.
 - Use Core Image for denoising, sharpening and 2× upscaling. On supported devices running macOS 26 or iOS 26 and later, use Apple super resolution or interpolate to 60 fps.
-- Proofread video in full screen and continue listening from the lock screen on iPhone and iPad.
+- Proofread video in full screen and continue listening from the lock screen on iPhone and iPad. Fixed a crash when entering full screen on iPhone.
 
 ### Downloads and editing
 
 - Choose an available Bilibili video quality. Large files and multi-part videos download faster.
 - Open long subtitle lists faster and reduce disk writes during proofreading and translation. Interrupted work resumes from saved checkpoints.
+- On Mac, missing external files no longer trigger a format warning or prevent removal of unrelated local copies.
 
 ---
 
@@ -27,12 +28,13 @@
 
 - 对比原画与增强效果，试算 5 秒片段，再选择无字幕、内封字幕或烧录字幕导出。播放增强可独立开关。
 - 支持 Core Image 降噪、锐化和 2× 放大。搭载 macOS 26、iOS 26 或更高版本的受支持设备可使用 Apple 超分或补帧至 60 fps。
-- 支持全屏校对视频，iPhone 和 iPad 可在锁屏后继续收听。
+- 支持全屏校对视频，iPhone 和 iPad 可在锁屏后继续收听。修复 iPhone 进入全屏时可能闪退的问题。
 
 ### 下载与校对
 
 - Bilibili 可选择可用画质，加快大文件和多 P 视频下载。
 - 加快长字幕列表加载，减少校对和翻译时的磁盘写入。任务中断后可从已保存的进度继续。
+- 修复 Mac 上外部媒体丢失时误报格式错误、导致其他本地副本无法移除的问题。
 
 ## 1.8.1 - 2026-12-26
 
