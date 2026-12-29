@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
 import VoxlineCore
@@ -5,6 +6,7 @@ import VoxlineMedia
 
 struct MediaExportSheet: View {
     @State var session: MediaExportSession
+    var source: AVAsset?
     @State private var subtitleError: String?
     @State private var subtitleURL: URL?
     @State private var exportTask: Task<Void, Never>?
@@ -19,7 +21,7 @@ struct MediaExportSheet: View {
         ModalSheetScaffold(title: L("导出"), icon: "square.and.arrow.up", width: item.kind == .video ? 820 : 520) {
             VStack(spacing: 0) {
                 if item.kind == .video {
-                    VideoExportPanel(session: session)
+                    VideoExportPanel(session: session, source: source)
                     #if os(iOS)
                     if !item.cues.isEmpty { srtButton.padding(.vertical, 8) }
                     #endif

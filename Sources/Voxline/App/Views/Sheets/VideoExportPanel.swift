@@ -1,9 +1,13 @@
+@preconcurrency import AVFoundation
 import SwiftUI
 import VoxlineCore
 import VoxlineMedia
 
 struct VideoExportPanel: View {
     @Bindable var session: MediaExportSession
+    let source: AVAsset?
+    @State private var sourceImage: CGImage?
+    @State private var sourceError: String?
     private var busy: Bool { session.busy }
 
     var body: some View {
@@ -26,28 +30,41 @@ struct VideoExportPanel: View {
 
     private var preview: some View {
         VStack(spacing: 12) {
-            if session.enhancing {
-                comparison
-            } else {
-                ZStack {
-                    Color.black
-                    if session.passthrough {
-                        if let id = session.previewCueID, let cue = session.previewOptions.cuesByID[id]?.subtitle {
-                            subtitlePreview(cue).multilineTextAlignment(.center).foregroundStyle(.white).padding()
-                        }
-                    } else if let image = session.previewImage {
-                        Image(decorative: image, scale: 1).resizable().scaledToFit()
-                    } else if session.isPreparing {
-                        ProgressView().tint(.white)
-                    } else {
-                        Label(L("输出预览"), systemImage: "film").foregroundStyle(.white.secondary)
+            canvas
+                .task(id: session.previewTime) {
+                    sourceImage = nil
+                    sourceError = nil
+                    guard let source else { return }
+                    let time = CMTime(value: session.previewTime, timescale: 1000)
+                    do {
+                        try await Task.sleep(for: .milliseconds(140))
+                        let generator = AVAssetImageGenerator(asset: source)
+                        generator.maximumSize = CGSize(width: 1280, height: 720)
+                        generator.appliesPreferredTrackTransform = true
+                        generator.requestedTimeToleranceBefore = .zero
+                        generator.requestedTimeToleranceAfter = .zero
+                        let frame = try await withTaskCancellationHandler {
+                            try await generator.image(at: time)
+                        } onCancel: { generator.cancelAllCGImageGeneration() }
+                        try Task.checkCancellation()
+                        sourceImage = frame.image
+                    } catch {
+                        if !Task.isCancelled { sourceError = error.localizedDescription }
                     }
                 }
-                .aspectRatio(16 / 9, contentMode: .fit).clipShape(.rect(cornerRadius: 10))
+            HStack {
+                Text(TimecodeFormatter.formatDuration(seconds: session.position)).monospacedDigit()
+                Slider(value: $session.position, in: 0...max(0.001, Double((session.item.media?.durationMilliseconds ?? 0) - 1) / 1000))
+                    .accessibilityLabel(L("预览时间"))
+                Button(L("更新预览")) { session.refreshPreview() }
+                    .disabled(session.passthrough || (session.incomplete && session.video.subtitles != .none))
+            }.disabled(busy)
+            if !session.item.cues.isEmpty {
                 BurnInPreviewCuePicker(options: session.previewOptions, selection: $session.previewCueID).disabled(busy)
-                if !session.passthrough {
-                    Button(L("更新预览")) { session.refreshPreview() }.disabled(busy || session.incomplete)
-                }
+            }
+            if session.enhancing { comparisonControls }
+            if let sourceError, session.previewImage == nil, session.errorMessage == nil {
+                Text(sourceError).font(.caption).foregroundStyle(.secondary)
             }
             if session.isExporting {
                 VideoExportProgress(session: session, label: L("正在导出视频…"))
@@ -61,39 +78,52 @@ struct VideoExportPanel: View {
         }
     }
 
-    private func subtitlePreview(_ cue: SubtitleCue) -> Text {
-        do { return Text(try SubtitleExporter.subtitleText(for: cue, kind: session.kind)) }
-        catch { return Text(error.localizedDescription) }
-    }
-
-    private var comparison: some View {
-        VStack(spacing: 12) {
-            ZStack {
-                Color.black
-                if let image = session.previewImage, let source = session.originalImage {
-                    FrameComparison(original: source, enhanced: image, zoom: session.zoom)
-                        .id(session.zoom)
-                    VStack {
-                        HStack { Text(L("原画")); Spacer(); Text(L("增强")) }
-                            .font(.caption.bold()).foregroundStyle(.white).shadow(radius: 3)
-                        Spacer()
-                    }.padding(10).allowsHitTesting(false)
+    private var canvas: some View {
+        Color.black.aspectRatio(16 / 9, contentMode: .fit)
+            .overlay {
+                if session.enhancing, let image = session.previewImage, let original = session.originalImage {
+                    FrameComparison(original: original, enhanced: image, zoom: session.zoom).id(session.zoom)
+                } else if let image = session.previewImage ?? sourceImage {
+                    Image(decorative: image, scale: 1).resizable().scaledToFit()
                 } else if !session.isPreparing {
-                    Label(L("输出预览"), systemImage: "wand.and.stars").foregroundStyle(.white.secondary)
+                    Label(L("输出预览"), systemImage: "film").foregroundStyle(.white.secondary)
                 }
+            }
+            .overlay(alignment: .top) {
+                HStack {
+                    if session.previewImage == nil && sourceImage != nil || session.enhancing && session.previewImage != nil {
+                        Text(L("原画"))
+                    }
+                    Spacer()
+                    if session.previewImage != nil { Text(session.enhancing ? L("增强") : L("烧录字幕")) }
+                }
+                .font(.caption.bold()).foregroundStyle(.white).shadow(radius: 3).padding(10).allowsHitTesting(false)
+            }
+            .overlay(alignment: .bottom) {
+                if session.video.subtitles == .embedded && !session.incomplete && !session.previewCues.isEmpty {
+                    subtitlePreview.multilineTextAlignment(.center).foregroundStyle(.white)
+                        .padding(6).background(.black.opacity(0.65), in: .rect(cornerRadius: 4)).padding(10)
+                        .allowsHitTesting(false)
+                }
+            }
+            .overlay {
                 if let progress = session.sampleProgress {
                     Text(progress, format: .percent.precision(.fractionLength(0)))
                         .font(.headline.monospacedDigit()).foregroundStyle(.white)
                         .padding(10).background(.black.opacity(0.7), in: Capsule())
                 } else if session.isPreparing { ProgressView().tint(.white) }
             }
-            .aspectRatio(16 / 9, contentMode: .fit).clipShape(.rect(cornerRadius: 10))
-            HStack {
-                Text(TimecodeFormatter.formatDuration(seconds: session.position)).monospacedDigit()
-                Slider(value: $session.position, in: 0...max(0.001, Double(session.item.media?.durationMilliseconds ?? 0) / 1000 - 0.05))
-                    .accessibilityLabel(L("预览时间"))
-                Button(L("更新预览")) { session.refreshPreview() }
-            }.disabled(busy)
+            .clipShape(.rect(cornerRadius: 10))
+    }
+
+    private var subtitlePreview: Text {
+        do {
+            return Text(try session.previewCues.map { try SubtitleExporter.subtitleText(for: $0, kind: session.kind) }.joined(separator: "\n"))
+        } catch { return Text(error.localizedDescription) }
+    }
+
+    private var comparisonControls: some View {
+        VStack(spacing: 12) {
             Picker(L("预览缩放"), selection: $session.zoom) {
                 Text(L("适应窗口")).tag(MediaExportSession.Zoom.fit)
                 Text(verbatim: "100%").tag(MediaExportSession.Zoom.actual)
@@ -126,43 +156,40 @@ struct VideoExportPanel: View {
                 Section {
                     SubtitleKindPicker(title: L("字幕"), selection: $session.kind).pickerStyle(.segmented)
                     Picker(L("字幕输出"), selection: $session.video.subtitles) {
-                        if session.enhancing { Text(L("无字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.none) }
                         Text(L("内封字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.embedded)
                         Text(L("烧录字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.burnedIn)
+                        Text(L("无字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.none).disabled(!session.enhancing)
                     }.pickerStyle(.segmented)
-                    if session.video.subtitles == .burnedIn {
-                        Stepper(L("字号") + "  \(Int(session.fontSize)) pt", value: $session.fontSize, in: 16...72)
-                    }
-                    if session.passthrough {
-                        Text(L("内封字幕可在播放器中开关，音视频无需重新编码。"))
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if session.video.subtitles == .embedded {
-                        LabeledContent(L("字幕语言"), value: session.languageTag)
-                    }
-                }
-            }
-            Section {
-                if !session.item.cues.isEmpty {
                     Toggle(L("画质增强"), isOn: $session.enhancing)
                 }
-                if session.enhancing { enhancementControls }
             }
             Section {
-                if !session.passthrough {
+                if session.passthrough {
+                    LabeledContent(L("编码"), value: L("保留原编码"))
+                } else {
                     Picker(L("编码"), selection: $session.codec) {
                         ForEach(BurnInCodec.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
+                }
+                if session.video.subtitles == .burnedIn {
+                    Stepper(L("字号") + "  \(Int(session.fontSize)) pt", value: $session.fontSize, in: 16...72)
                     if !session.enhancing {
                         Picker(L("质量"), selection: $session.quality) {
                             ForEach(BurnInQuality.allCases, id: \.self) { Text($0.label).tag($0) }
                         }
+                    }
+                } else if session.video.subtitles == .embedded {
+                    LabeledContent(L("字幕语言"), value: session.languageTag)
+                    if session.passthrough {
+                        Text(L("内封字幕可在播放器中开关，音视频无需重新编码。"))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 #if os(iOS)
                 TextField(L("输出文件名"), text: $session.fileName)
                 #endif
             }
+            if session.enhancing { Section { enhancementControls } }
         }.disabled(busy)
     }
 

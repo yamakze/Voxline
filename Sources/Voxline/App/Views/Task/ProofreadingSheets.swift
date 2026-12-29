@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import VoxlineCore
 import VoxlineMedia
@@ -70,7 +71,8 @@ struct ProofreadingSheets: ViewModifier {
                         try edit { try $0.replaceSubtitles(shifted, comparedTo: original) }
                     }
                 case .export:
-                    MediaExportSheet(session: MediaExportSession(item: item, parameters: library.task(for: taskID)?.parameters))
+                    MediaExportSheet(session: MediaExportSession(item: item, parameters: library.task(for: taskID)?.parameters),
+                                     source: playback.player?.currentItem?.asset)
                 case .brief:
                     TranslationBriefSheet(initialBrief: item.effectiveBrief) { brief in
                         try edit { $0.translationBrief = brief ?? TranslationBrief() }

@@ -9,6 +9,7 @@ struct BurnInPreviewCuePicker: View {
     var body: some View {
         #if os(macOS)
         Picker(String(localized: "预览字幕", bundle: appLocalizationBundle), selection: $selection) {
+            Text(L("选择预览字幕")).tag(UUID?.none)
             ForEach(options.cues) { cue in
                 Text(cue.label).tag(Optional(cue.id))
             }
@@ -53,8 +54,7 @@ struct BurnInPreviewCuePicker: View {
 /// A small presentation snapshot; the full task subtitle timeline remains the export input.
 struct BurnInPreviewOptions {
     struct Cue: Identifiable {
-        let subtitle: SubtitleCue
-        var id: UUID { subtitle.id }
+        let id: UUID
         let time: Int64
         let label: String
     }
@@ -73,7 +73,7 @@ struct BurnInPreviewOptions {
             let time = Duration.milliseconds(cue.startMilliseconds).formatted(.time(pattern: .minuteSecond(padMinuteToLength: 2)))
             let label = "\(time) · \(cue.sourceText)"
             #endif
-            return Cue(subtitle: cue, time: cue.startMilliseconds, label: label)
+            return Cue(id: cue.id, time: cue.startMilliseconds, label: label)
         }
         cuesByID = Dictionary(uniqueKeysWithValues: cues.map { ($0.id, $0) })
     }

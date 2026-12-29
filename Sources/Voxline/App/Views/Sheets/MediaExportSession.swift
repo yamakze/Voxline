@@ -44,6 +44,7 @@ final class MediaExportSession: Identifiable {
     }
     private let parameters: TaskParameters?
     let previewOptions: BurnInPreviewOptions
+    @ObservationIgnored private lazy var timeline = SubtitleTimeline(cues: item.cues)
     let missingTranslationCount: Int
     var languageTag: String { kind.subtitleLanguageTag(parameters) }
     var incomplete: Bool { kind != .source && missingTranslationCount > 0 }
@@ -97,12 +98,17 @@ final class MediaExportSession: Identifiable {
             if oldValue != position { previewImage = nil; originalImage = nil; sample = nil }
         }
     }
-    var previewCueID: UUID? {
-        didSet { if previewCueID != oldValue { previewImage = nil } }
+    var previewTime: Int64 { Int64((position * 1000).rounded()) }
+    var previewCues: [SubtitleCue] {
+        timeline.interval(atMilliseconds: previewTime)?.cueIndices.map { item.cues[$0] } ?? []
     }
-    private var previewTime: Int64 {
-        if enhancing { return Int64(position * 1000) }
-        return previewCueID.flatMap { previewOptions.cuesByID[$0]?.time } ?? 0
+    var previewCueID: UUID? {
+        get { previewCues.first(where: { previewOptions.cuesByID[$0.id] != nil })?.id }
+        set {
+            if let newValue, let cue = previewOptions.cuesByID[newValue] {
+                position = Double(cue.time) / 1000
+            }
+        }
     }
     private(set) var isPreparing = false
 
@@ -111,7 +117,7 @@ final class MediaExportSession: Identifiable {
         self.mediaStore = mediaStore
         self.parameters = parameters
         previewOptions = BurnInPreviewOptions(cues: item.cues)
-        previewCueID = item.cues.first?.id
+        position = Double(item.cues.first?.startMilliseconds ?? 0) / 1000
         let missing = item.cues.count { !$0.hasTranslation }
         missingTranslationCount = missing
         kind = missing == 0 ? .bilingual : .source

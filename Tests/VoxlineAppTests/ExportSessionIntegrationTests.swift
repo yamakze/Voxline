@@ -35,13 +35,22 @@ struct ExportSessionIntegrationTests {
         #expect(try await !asset.loadTracks(withMediaType: .video).isEmpty)
         #expect(try await !asset.loadTracks(withMediaType: .subtitle).isEmpty)
 
-        let burnIn = session
-        burnIn.video.subtitles = .burnedIn
-        burnIn.refreshPreview()
-        while burnIn.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
-        try #require(burnIn.plan != nil && burnIn.previewImage != nil)
-        burnIn.close()
-        #expect(burnIn.plan == nil && burnIn.previewImage == nil)
+        #expect(session.previewTime == cue.startMilliseconds)
+        session.position = 0.375
+        session.video.subtitles = .burnedIn
+        session.enhancing = true
+        #expect(session.previewTime == 375 && session.previewCueID == cue.id)
+        session.enhancing = false
+        #expect(session.previewTime == 375)
+        session.position = 0.7
+        #expect(session.previewCues.isEmpty && session.previewCueID == nil)
+        session.previewCueID = cue.id
+        #expect(session.previewTime == cue.startMilliseconds)
+        session.refreshPreview()
+        while session.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
+        try #require(session.plan != nil && session.previewImage != nil)
+        session.close()
+        #expect(session.plan == nil && session.previewImage == nil)
     }
 
     @Test(.timeLimit(.minutes(1))) func enhancementPreviewAndTrialShareSettingsAndInvalidateTogether() async throws {

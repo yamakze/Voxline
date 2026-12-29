@@ -873,3 +873,4 @@
 "将立即清除当前媒体的原文、译文、校对修改和简报，按任务设置重新转写。若已启用翻译，转写后会自动翻译。此操作无法撤销。" = "This immediately clears the subtitles, translations, edits and brief for this media. Transcription will use the task settings, followed by translation if enabled. This cannot be undone.";
 "画质增强" = "Enhance";
 "内封字幕可在播放器中开关，音视频无需重新编码。" = "Switch subtitles on or off in the player. Audio and video are copied without re-encoding.";
+"保留原编码" = "Passthrough";
