@@ -5,7 +5,7 @@ import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
     case original, translation, unmatched, offset, brief
-    case export(MediaExportFormat)
+    case export
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -69,8 +69,8 @@ struct ProofreadingSheets: ViewModifier {
                     TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, original in
                         try edit { try $0.replaceSubtitles(shifted, comparedTo: original) }
                     }
-                case .export(let format):
-                    MediaExportSheet(item: item, parameters: library.task(for: taskID)?.parameters, format: format)
+                case .export:
+                    MediaExportSheet(session: MediaExportSession(item: item, parameters: library.task(for: taskID)?.parameters))
                 case .brief:
                     TranslationBriefSheet(initialBrief: item.effectiveBrief) { brief in
                         try edit { $0.translationBrief = brief ?? TranslationBrief() }

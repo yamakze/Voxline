@@ -1,5 +1,4 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
 
@@ -7,108 +6,21 @@ import VoxlineMedia
 @Observable @MainActor
 final class VideoExportShelf {
     static let shared = VideoExportShelf()
-    private(set) var exports: [VideoExport] = []
+    private(set) var exports: [MediaExportSession] = []
 
-    func minimize(_ export: VideoExport) {
+    func minimize(_ export: MediaExportSession) {
         guard !exports.contains(where: { $0.id == export.id }) else { return }
         exports.append(export)
     }
 
-    func dismiss(_ export: VideoExport) {
-        if export.session.isExporting { minimize(export) }
-        else if !exports.contains(where: { $0.id == export.id }) { export.session.close() }
+    func dismiss(_ export: MediaExportSession) {
+        if export.isExporting { minimize(export) }
+        else if !exports.contains(where: { $0.id == export.id }) { export.close() }
     }
 
-    func reopen(_ export: VideoExport) {
+    func reopen(_ export: MediaExportSession) {
         exports.removeAll { $0.id == export.id }
     }
-}
-
-@Observable @MainActor
-class VideoExportSession {
-    let item: TaskMediaItem
-    let mediaStore: LocalMediaStore
-    var fileName: String
-    var errorMessage: String?
-    var exportedURL: URL?
-    var temporaryExport: TemporaryExportFile?
-    private(set) var isChoosingDestination = false
-    private(set) var isExporting = false
-    private(set) var progress: Double = 0
-    @ObservationIgnored var operation: Task<Void, Never>?
-
-    init(item: TaskMediaItem, mediaStore: LocalMediaStore, suffix: String) {
-        self.item = item
-        self.mediaStore = mediaStore
-        let base = ((item.media?.fileName ?? item.title) as NSString).deletingPathExtension
-        fileName = "\(base).\(suffix).mp4"
-    }
-
-    func cancel() { operation?.cancel() }
-    func close() { cancel(); temporaryExport = nil }
-
-    func chooseDestination(_ start: @escaping (URL, URL, Bool, TemporaryExportFile?) -> Void) {
-        guard !isExporting, !isChoosingDestination else { return }
-        #if os(macOS)
-        isChoosingDestination = true
-        Task {
-            defer { isChoosingDestination = false }
-            guard let url = await MacExportDestinationPicker.choose(suggestedName: fileName, contentType: .mpeg4Movie) else { return }
-            start(url, url, true, nil)
-        }
-        #else
-        do {
-            let file = try TemporaryExportFile(fileName: fileName)
-            start(file.url, file.directory, true, file)
-        } catch { errorMessage = error.localizedDescription }
-        #endif
-    }
-
-    func export(to destination: URL, directory: URL, temporaryFile: TemporaryExportFile?, cancelledMessage: String,
-                write: @escaping @MainActor (@escaping @MainActor @Sendable (Double) -> Void) async throws -> Void) {
-        guard !isExporting else { return }
-        errorMessage = nil
-        exportedURL = nil
-        temporaryExport = nil
-        isExporting = true
-        progress = 0
-        operation = Task {
-            #if os(iOS)
-            let activityID = IOSActivityGuard.shared.begin { [weak self] in self?.cancel() }
-            #endif
-            let access = directory.startAccessingSecurityScopedResource()
-            defer {
-                #if os(iOS)
-                IOSActivityGuard.shared.end(activityID)
-                #endif
-                if access { directory.stopAccessingSecurityScopedResource() }
-                isExporting = false
-                operation = nil
-            }
-            do {
-                try await write { self.progress = $0 }
-                try Task.checkCancellation()
-                temporaryExport = temporaryFile
-                exportedURL = destination
-            } catch {
-                errorMessage = error is CancellationError ? cancelledMessage : error.localizedDescription
-            }
-        }
-    }
-}
-
-enum VideoExport: Identifiable {
-    case embedding(SubtitleEmbeddingSession)
-    case burnIn(SubtitleBurnInSession)
-
-    var session: VideoExportSession {
-        switch self {
-        case .embedding(let session): session
-        case .burnIn(let session): session
-        }
-    }
-
-    var id: ObjectIdentifier { ObjectIdentifier(session) }
 }
 
 struct SubtitleKindPicker: View {
@@ -125,7 +37,7 @@ struct SubtitleKindPicker: View {
 }
 
 struct VideoExportProgress: View {
-    let session: VideoExportSession
+    let session: MediaExportSession
     let label: String
 
     var body: some View {
@@ -167,12 +79,12 @@ struct MoviePreviewButton: View {
 #endif
 
 struct VideoExportDismissButton: View {
-    let export: VideoExport
+    let export: MediaExportSession
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        Button(export.session.isExporting ? L("收起") : L("关闭")) {
-            if export.session.isExporting { VideoExportShelf.shared.minimize(export) }
+        Button(export.isExporting ? L("收起") : L("关闭")) {
+            if export.isExporting { VideoExportShelf.shared.minimize(export) }
             dismiss()
         }
         .keyboardShortcut(.cancelAction)
@@ -180,7 +92,7 @@ struct VideoExportDismissButton: View {
 }
 
 struct VideoExportBar: ViewModifier {
-    @State private var selected: VideoExport?
+    @State private var selected: MediaExportSession?
     private let shelf = VideoExportShelf.shared
 
     func body(content: Content) -> some View {
@@ -188,11 +100,10 @@ struct VideoExportBar: ViewModifier {
             if !shelf.exports.isEmpty {
                 ScrollView(.horizontal) {
                     HStack {
-                        ForEach(shelf.exports) { export in
-                            let session = export.session
+                        ForEach(shelf.exports) { session in
                             Button {
-                                selected = export
-                                shelf.reopen(export)
+                                selected = session
+                                shelf.reopen(session)
                             } label: {
                                 HStack {
                                     Text(session.fileName).lineLimit(1).truncationMode(.middle).frame(maxWidth: 180)
@@ -213,7 +124,7 @@ struct VideoExportBar: ViewModifier {
             }
         }
         .sheet(item: $selected) { export in
-            MediaExportSheet(resuming: export)
+            MediaExportSheet(session: export)
         }
     }
 }

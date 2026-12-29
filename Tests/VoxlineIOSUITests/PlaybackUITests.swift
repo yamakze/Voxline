@@ -16,17 +16,21 @@ final class PlaybackUITests: XCTestCase {
     }
 
     @MainActor
-    func testExportFormatsAndRetranscriptionCancellation() {
+    func testSharedExportControlsAndRetranscriptionCancellation() {
         let app = launchProofreading()
         app.buttons["Media Actions"].tap()
         app.buttons["Export and Share"].tap()
         XCTAssertTrue(app.buttons["Export SRT Subtitles"].waitForExistence(timeout: 4))
-        app.buttons["Embed"].tap()
-        XCTAssertTrue(app.staticTexts["Subtitle Language"].waitForExistence(timeout: 3))
-        app.buttons["Burn In"].tap()
-        XCTAssertTrue(app.buttons["Refresh Preview"].waitForExistence(timeout: 3))
-        app.buttons["Enhance"].tap()
+        XCTAssertTrue(app.buttons["Embed Subtitles"].isSelected)
+        XCTAssertTrue(app.buttons["Export Video"].isEnabled)
+        app.buttons["Source"].firstMatch.tap()
+        app.buttons["Burn In Subtitles"].tap()
         XCTAssertTrue(app.buttons["Update Preview"].waitForExistence(timeout: 3))
+        app.switches["Enhance"].tap()
+        XCTAssertTrue(app.buttons["No Subtitles"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Burn In Subtitles"].isSelected)
+        XCTAssertTrue(app.buttons["Source"].firstMatch.isSelected)
+        XCTAssertTrue(app.buttons["Export SRT Subtitles"].isEnabled)
         app.buttons["Close"].tap()
         app.buttons["Media Actions"].tap()
         app.buttons["Transcribe Again"].tap()

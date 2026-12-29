@@ -9,7 +9,6 @@
 "%lld 失败" = "%1$lld failed";
 "%lld 媒体" = "Media: %1$lld";
 "%lld 完成" = "%1$lld completed";
-"%lld 条" = "%1$lld subtitles";
 "%lld 条字幕 · UTF-8 编码" = "%1$lld subtitles · UTF-8 encoding";
 "API 地址" = "API URL";
 "API 密钥（选填）" = "API key (optional)";
@@ -21,9 +20,6 @@
 "Apple 翻译不支持 iOS 模拟器，请在真实设备准备语言并翻译。" = "Apple Translation isn’t available in iOS Simulator. Use a physical device to download languages and translate.";
 "OpenAI 接口" = "OpenAI API";
 "iCloud 同步" = "iCloud Sync";
-"• 导出无需重新编码画面，耗时极短，画质零损耗。" = "• No video re-encoding, extremely fast export, zero quality loss.";
-"• 支持在 QuickTime Player、VLC 等现代播放器中随时开启或关闭字幕。" = "• Toggle subtitles anytime in QuickTime Player, VLC, and other players.";
-"• 软字幕无损直通音视频画面，并在 MP4 内嵌入独立字幕轨。" = "• Embeds subtitles as a track in MP4, preserving original audio and video quality.";
 "上传中" = "Uploading";
 "下载" = "Download";
 "下载中" = "Downloading";
@@ -88,7 +84,6 @@
 "删除模型文件" = "Delete Model Files";
 "删除翻译服务？" = "Delete this translation service?";
 "删除转写服务？" = "Delete this transcription service?";
-"刷新预览" = "Refresh Preview";
 "原媒体同步选项" = "Source Media Options";
 "原媒体文件" = "Original media files";
 "原文" = "Source";
@@ -117,7 +112,6 @@
 "启用 iCloud 文件夹同步" = "Enable iCloud Folder Sync";
 "启用字幕翻译" = "Enable subtitle translation";
 "在字幕中搜索…" = "Search Subtitles…";
-"在播放器中预览" = "Preview in Player";
 "在访达中打开模型存储目录" = "Open the model storage folder in Finder";
 "在访达中显示" = "Show in Finder";
 "基本信息" = "General";
@@ -134,7 +128,6 @@
 "媒体待关联" = "Media Not Linked";
 "媒体检查已取消。" = "Media inspection canceled.";
 "字幕" = "Subtitles";
-"字幕条数" = "Subtitle Count";
 "字幕类型" = "Subtitle Type";
 "字幕翻译" = "Subtitle translation";
 "字幕语言" = "Subtitle Language";
@@ -147,9 +140,6 @@
 "导出字幕或视频" = "Export subtitles or video";
 "导出完成" = "Export completed";
 "导出已取消。" = "Export canceled.";
-"导出成果" = "Exported Result";
-"导出类型" = "Export Type";
-"导出进度" = "Export Progress";
 "将从本设备删除该服务配置及钥匙串密钥。" = "This removes the service settings and its API key from this device.";
 "将删除设备上的任务及其字幕，源媒体文件不受影响。" = "This deletes the task and its subtitles. The original media files won’t be deleted.";
 "尚未配置云端转写服务" = "No cloud transcription services";
@@ -163,7 +153,6 @@
 "已将草稿另存为独立副本：“%@”" = "The draft has been saved as an independent copy: \"%1$@\"";
 "已就绪" = "Ready";
 "已暂停" = "Paused";
-"已生成软字幕视频" = "Soft subtitle video created";
 "已用 %.0f MB" = "%.0f MB used";
 "已用 %.2f GB" = "%.2f GB used";
 "已绑定" = "In Use";
@@ -248,15 +237,10 @@
 "模型管理" = "Models";
 "模式" = "Mode";
 "正在下载…" = "Downloading…";
-"正在准备画面…" = "Preparing video…";
 "正在加载媒体…" = "Loading media…";
 "正在取消…" = "Canceling…";
 "正在取消，等待当前操作结束" = "Canceling, waiting for current operation to finish";
 "正在处理…" = "Processing…";
-"正在导出 %.0f%%" = "Exporting %.0f%%";
-"正在封装软字幕 %lld%%…" = "Embedding subtitles %1$lld%%…";
-"正在烧录 %lld%%" = "Burning in subtitles %1$lld%%";
-"正在生成预览…" = "Generating preview…";
 "正在读取冲突版本…" = "Reading conflicting version…";
 "正在读取密钥…" = "Reading API key…";
 "正在读取服务…" = "Loading services…";
@@ -273,7 +257,6 @@
 "烧录已取消，未发布输出文件。" = "Export canceled. No video was saved.";
 "版本冲突" = "Version Conflict";
 "现有译文将清除。" = "Changing the target language deletes all existing translations.";
-"画面质量" = "Video Quality";
 "目标同步文件夹" = "Sync Folder";
 "目标语言" = "Target Language";
 "目标转写服务" = "New Transcription Service";
@@ -304,7 +287,6 @@
 "替换" = "Replace";
 "替换现有任务？" = "Replace the existing task?";
 "视频" = "Video";
-"视频编码" = "Video Encoding";
 "视频预览" = "Video preview";
 "解决冲突" = "Resolve Conflict";
 "解决冲突…" = "Resolve Conflict…";
@@ -336,10 +318,8 @@
 "转写方式" = "Transcription Method";
 "转写服务" = "Transcription Service";
 "转写模型" = "Transcription Model";
-"轻点生成画面预览" = "Tap to preview the output";
 "输入任务名称" = "Enter the task name";
 "输出文件名" = "Output File Name";
-"输出设置" = "Output Settings";
 "输出预览" = "Output Preview";
 "迁移并启用" = "Move and Enable";
 "迁移检查失败：%@" = "Migration check failed: %1$@";
@@ -347,7 +327,6 @@
 "返回全部任务 (⌘[)" = "Back to All Tasks (⌘[)";
 "选择" = "Select";
 "未选版本另存副本。" = "Other versions are saved as copies.";
-"选择字幕和输出设置，生成实际合成画面。" = "Select subtitles and output settings to generate actual composite images.";
 "选择新服务" = "Choose a new service";
 "选择转写音轨：" = "Transcription Audio Track:";
 "通过 iCloud Drive 目录跨设备同步您的任务项目与字幕成果。" = "Sync tasks and subtitles across devices via iCloud Drive.";
@@ -545,7 +524,6 @@
 "上移" = "Move Up";
 "下移" = "Move Down";
 "选择预览字幕" = "Choose Preview Cue";
-"字幕字号" = "Subtitle Font Size";
 
 /* Appearance Settings */
 "外观" = "Appearance";
@@ -860,7 +838,6 @@
 "时间轴已调整" = "Timing changed";
 "同步校对外观" = "Sync Proofreading Appearance";
 "同步字幕字体、译文颜色、播放器字幕背景和行距。首次开启时优先使用云端设置。" = "Sync the subtitle font, translation color, player subtitle background and line spacing. Existing cloud settings apply on first use.";
-"视频画质增强" = "Enhance Video";
 "导出视频" = "Export Video";
 "视频导出已取消。" = "Video export canceled.";
 "正在导出视频…" = "Exporting video…";
@@ -894,6 +871,5 @@
 "重新转写" = "Transcribe Again";
 "重新转写当前媒体？" = "Transcribe this media again?";
 "将立即清除当前媒体的原文、译文、校对修改和简报，按任务设置重新转写。若已启用翻译，转写后会自动翻译。此操作无法撤销。" = "This immediately clears the subtitles, translations, edits and brief for this media. Transcription will use the task settings, followed by translation if enabled. This cannot be undone.";
-"内封" = "Embed";
-"烧录" = "Burn In";
 "画质增强" = "Enhance";
+"内封字幕可在播放器中开关，音视频无需重新编码。" = "Switch subtitles on or off in the player. Audio and video are copied without re-encoding.";

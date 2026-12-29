@@ -474,13 +474,8 @@ func captureSimulator(_ options: CaptureOptions) throws {
         try await optional("08-insert-subtitle") {
             try await sheet("08-insert-subtitle") { try await click("添加字幕…", role: kAXButtonRole) }
         }
-        for (item, page) in [("导出字幕文件…", "09-export-subtitles"), ("内封软字幕…", "10-embed-subtitles"), ("烧录硬字幕…", "11-burn-subtitles")] {
-            try await optional(page) {
-                try await sheet(page) {
-                    try await click("导出字幕或视频")
-                    try await menu(item)
-                }
-            }
+        try await optional("09-media-export") {
+            try await sheet("09-media-export") { try await click("导出字幕或视频", role: kAXButtonRole) }
         }
         for (item, page) in [("整体时间偏移…", "12-time-offset"), ("重新关联媒体…", "13-relink-media"), ("替换原文字幕", "14-import-source"), ("导入译文字幕", "15-import-translation")] {
             try await optional(page) {

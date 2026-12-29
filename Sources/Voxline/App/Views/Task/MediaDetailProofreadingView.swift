@@ -134,24 +134,10 @@ public struct MediaDetailProofreadingView: View {
             } label: { Label(L("工具"), systemImage: "ellipsis.circle") }
                 .menuIndicator(.hidden).help(L("校对与媒体工具"))
 
-            Menu {
-                if !item.cues.isEmpty {
-                    Button(L("导出 SRT 字幕")) { session.sheet = .export(.srt) }.keyboardShortcut("e", modifiers: [.command, .shift])
-                    if item.kind == .video {
-                        Button(L("内封字幕")) { session.sheet = .export(.embed) }.keyboardShortcut("e", modifiers: [.command, .option])
-                        Button(L("烧录字幕")) { session.sheet = .export(.burn) }.keyboardShortcut("b", modifiers: [.command, .shift])
-                    }
-                }
-                if item.kind == .video {
-                    Button(L("视频画质增强")) { session.sheet = .export(.enhance) }
-                }
-            } label: {
-                Label(L("导出"), systemImage: "square.and.arrow.up")
-            } primaryAction: {
-                session.sheet = .export(item.cues.isEmpty ? .enhance : .srt)
-            }
-            .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot?.id != nil)
-            .help(L("导出字幕或视频"))
+            Button(L("导出"), systemImage: "square.and.arrow.up") { session.sheet = .export }
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot?.id != nil)
+                .help(L("导出字幕或视频"))
         }
     }
 

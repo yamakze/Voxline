@@ -20,22 +20,23 @@ struct ExportSessionIntegrationTests {
         try await store.save(mediaID: item.id, identity: identity, url: source)
 
         let shelf = VideoExportShelf()
-        let session = SubtitleEmbeddingSession(item: item, parameters: nil, mediaStore: store)
+        let session = MediaExportSession(item: item, mediaStore: store)
         let file = try TemporaryExportFile(fileName: session.fileName)
         session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
         try #require(session.isExporting)
-        shelf.dismiss(.embedding(session))
+        shelf.dismiss(session)
         while session.isExporting { try await Task.sleep(for: .milliseconds(10)) }
         #expect(session.errorMessage == nil)
         let retained = try #require(shelf.exports.first)
-        #expect(retained.session === session)
+        #expect(retained === session)
         shelf.reopen(retained)
         let asset = AVURLAsset(url: try #require(session.exportedURL))
         #expect(try await asset.load(.isPlayable))
         #expect(try await !asset.loadTracks(withMediaType: .video).isEmpty)
         #expect(try await !asset.loadTracks(withMediaType: .subtitle).isEmpty)
 
-        let burnIn = SubtitleBurnInSession(item: item, mediaStore: store)
+        let burnIn = session
+        burnIn.video.subtitles = .burnedIn
         burnIn.refreshPreview()
         while burnIn.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
         try #require(burnIn.plan != nil && burnIn.previewImage != nil)
@@ -53,9 +54,9 @@ struct ExportSessionIntegrationTests {
         let identity = try inspection.identity(audioTrackID: #require(inspection.audioTracks.first).id)
         let item = TaskMediaItem(title: "Sample", kind: .video, source: .associated(identity))
         try await store.save(mediaID: item.id, identity: identity, url: source)
-        let session = SubtitleBurnInSession(item: item, mediaStore: store, enhance: true)
+        let session = MediaExportSession(item: item, mediaStore: store)
         defer { session.close() }
-        #expect(session.options.enhancement?.subtitles == BurnInOptions.EnhancedVideo.Subtitles.none)
+        #expect(session.video.subtitles == BurnInOptions.EnhancedVideo.Subtitles.none)
         session.refreshPreview()
         while session.isPreparing { try await Task.sleep(for: .milliseconds(10)) }
         try #require(session.errorMessage == nil)
@@ -68,7 +69,7 @@ struct ExportSessionIntegrationTests {
         session.renderSample()
         #expect(!session.isPreparing && session.sample?.file.url == url)
         let original = try #require(session.originalImage)
-        session.options.enhancement?.settings.sharpness = 0.7
+        session.video.settings.sharpness = 0.7
         #expect(session.sample == nil && session.plan == nil && session.previewImage == nil && session.originalImage === original)
         #expect(!FileManager.default.fileExists(atPath: url.path))
         session.refreshPreview()
@@ -87,17 +88,18 @@ struct ExportSessionIntegrationTests {
 
     @Test(.timeLimit(.minutes(1))) func minimizedExportRetainsItsSessionAndFailureUntilReopened() async throws {
         let shelf = VideoExportShelf()
-        let item = TaskMediaItem(title: "Missing source", kind: .video, source: .unassociated)
-        let session = SubtitleEmbeddingSession(item: item, parameters: nil)
+        let cue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 500, sourceText: "Caption")
+        let item = TaskMediaItem(title: "Missing source", kind: .video, source: .unassociated, cues: [cue])
+        let session = MediaExportSession(item: item, parameters: nil)
         let file = try TemporaryExportFile(fileName: session.fileName)
         session.startExport(to: file.url, accessDirectory: file.directory, allowOverwrite: false, temporaryFile: file)
-        shelf.minimize(.embedding(session))
-        shelf.dismiss(.embedding(session))
+        shelf.minimize(session)
+        shelf.dismiss(session)
         while session.isExporting { try await Task.sleep(for: .milliseconds(10)) }
         #expect(shelf.exports.count == 1)
         let retained = try #require(shelf.exports.first)
-        #expect(retained.session === session)
-        #expect(retained.session.errorMessage == SubtitleEmbeddingError.missingMedia.localizedDescription)
+        #expect(retained === session)
+        #expect(retained.errorMessage == SubtitleEmbeddingError.missingMedia.localizedDescription)
         shelf.reopen(retained)
         #expect(shelf.exports.isEmpty)
     }
@@ -111,23 +113,31 @@ struct ExportSessionIntegrationTests {
         )
         translatedCue.translation = .succeeded(text: "你好", sourceRevision: translatedCue.sourceRevision)
         let translatedItem = TaskMediaItem(title: "Sample", kind: .video, source: .unassociated, cues: [translatedCue])
-        let enhanced = SubtitleBurnInSession(item: translatedItem, enhance: true)
-        #expect(enhanced.options.enhancement?.subtitles == .embedded)
-        let translatedSession = SubtitleBurnInSession(item: translatedItem)
-        #expect(translatedSession.options.kind == .bilingual)
+        let translatedSession = MediaExportSession(item: translatedItem)
+        #expect(translatedSession.kind == .bilingual)
         #expect(translatedSession.previewCueID == translatedCue.id)
+        #expect(translatedSession.passthrough)
+        translatedSession.kind = .translation
+        translatedSession.video.subtitles = .burnedIn
+        translatedSession.fontSize = 48
+        translatedSession.enhancing = true
+        translatedSession.video.settings.sharpness = 0.7
+        translatedSession.enhancing = false
+        #expect(translatedSession.video.subtitles == .burnedIn)
+        #expect(translatedSession.kind == .translation && translatedSession.fontSize == 48)
+        #expect(translatedSession.video.settings.sharpness == 0.7)
         #expect(translatedSession.fileName == "Sample.subtitled.mp4")
 
         translatedSession.exportedURL = URL(fileURLWithPath: "/tmp/stale.mp4")
         translatedSession.errorMessage = "stale"
-        translatedSession.options.codec = .hevc
+        translatedSession.codec = .hevc
         #expect(translatedSession.exportedURL == nil)
         #expect(translatedSession.errorMessage == nil)
 
         let untranslatedCue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 1000, sourceText: "Only source")
         let sourceItem = TaskMediaItem(title: "Clip", kind: .video, source: .unassociated, cues: [untranslatedCue])
-        let sourceSession = SubtitleBurnInSession(item: sourceItem)
-        #expect(sourceSession.options.kind == .source)
+        let sourceSession = MediaExportSession(item: sourceItem)
+        #expect(sourceSession.kind == .source)
     }
 
     @Test func embeddingSessionResolvesKindAndLanguageTagFromTaskParameters() throws {
@@ -144,14 +154,14 @@ struct ExportSessionIntegrationTests {
             translation: try TranslationSettings(appleSourceLanguage: "en", targetLanguage: "zh-Hans")
         )
         let task = ProcessingTask(title: "Export", items: [item], parameters: parameters)
-        let session = SubtitleEmbeddingSession(item: item, parameters: task.parameters)
+        let session = MediaExportSession(item: item, parameters: task.parameters)
 
         #expect(session.missingTranslationCount == 0)
-        #expect(session.selectedKind == .bilingual)
+        #expect(session.kind == .bilingual)
         #expect(session.fileName == "Movie.embedded.mp4")
         #expect(session.languageTag == "zh-Hans")
 
-        session.selectedKind = .source
+        session.kind = .source
         #expect(session.languageTag == "en")
     }
 }

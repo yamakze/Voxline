@@ -2,27 +2,68 @@ import SwiftUI
 import VoxlineCore
 import VoxlineMedia
 
-struct VideoEnhancementPanel: View {
-    @Bindable var session: SubtitleBurnInSession
-    @Binding var video: BurnInOptions.EnhancedVideo
-    private var busy: Bool { session.isPreparing || session.isExporting || session.isChoosingDestination }
+struct VideoExportPanel: View {
+    @Bindable var session: MediaExportSession
+    private var busy: Bool { session.busy }
 
     var body: some View {
         #if os(macOS)
         HStack(alignment: .top, spacing: 22) {
-            comparison.frame(width: 422)
+            ScrollView { preview }.frame(width: 422)
             Form { controls }.formStyle(.grouped)
         }
         .padding(18).frame(height: 496)
         #else
         ScrollView {
             VStack(spacing: 18) {
-                comparison
+                preview
                 controls
             }
             .padding()
         }
         #endif
+    }
+
+    private var preview: some View {
+        VStack(spacing: 12) {
+            if session.enhancing {
+                comparison
+            } else {
+                ZStack {
+                    Color.black
+                    if session.passthrough {
+                        if let id = session.previewCueID, let cue = session.previewOptions.cuesByID[id]?.subtitle {
+                            subtitlePreview(cue).multilineTextAlignment(.center).foregroundStyle(.white).padding()
+                        }
+                    } else if let image = session.previewImage {
+                        Image(decorative: image, scale: 1).resizable().scaledToFit()
+                    } else if session.isPreparing {
+                        ProgressView().tint(.white)
+                    } else {
+                        Label(L("输出预览"), systemImage: "film").foregroundStyle(.white.secondary)
+                    }
+                }
+                .aspectRatio(16 / 9, contentMode: .fit).clipShape(.rect(cornerRadius: 10))
+                BurnInPreviewCuePicker(options: session.previewOptions, selection: $session.previewCueID).disabled(busy)
+                if !session.passthrough {
+                    Button(L("更新预览")) { session.refreshPreview() }.disabled(busy || session.incomplete)
+                }
+            }
+            if session.isExporting {
+                VideoExportProgress(session: session, label: L("正在导出视频…"))
+            }
+            if let error = session.errorMessage { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
+            #if os(macOS)
+            if let url = session.exportedURL { ExportedMovie(url: url) }
+            #else
+            if let file = session.temporaryExport { MoviePreviewButton(title: L("预览视频"), file: file) }
+            #endif
+        }
+    }
+
+    private func subtitlePreview(_ cue: SubtitleCue) -> Text {
+        do { return Text(try SubtitleExporter.subtitleText(for: cue, kind: session.kind)) }
+        catch { return Text(error.localizedDescription) }
     }
 
     private var comparison: some View {
@@ -54,9 +95,9 @@ struct VideoEnhancementPanel: View {
                 Button(L("更新预览")) { session.refreshPreview() }
             }.disabled(busy)
             Picker(L("预览缩放"), selection: $session.zoom) {
-                Text(L("适应窗口")).tag(SubtitleBurnInSession.Zoom.fit)
-                Text(verbatim: "100%").tag(SubtitleBurnInSession.Zoom.actual)
-                Text(verbatim: "200%").tag(SubtitleBurnInSession.Zoom.double)
+                Text(L("适应窗口")).tag(MediaExportSession.Zoom.fit)
+                Text(verbatim: "100%").tag(MediaExportSession.Zoom.actual)
+                Text(verbatim: "200%").tag(MediaExportSession.Zoom.double)
             }.labelsHidden().pickerStyle(.segmented).disabled(busy)
             if let plan = session.plan {
                 Text("\(Int(plan.sourceSize.width)) × \(Int(plan.sourceSize.height)) → \(Int(plan.renderSize.width)) × \(Int(plan.renderSize.height)) · \(1 / plan.videoComposition.frameDuration.seconds, specifier: "%.2f") fps")
@@ -76,71 +117,86 @@ struct VideoEnhancementPanel: View {
             } else if session.previewImage != nil {
                 Button(L("试算 5 秒")) { session.renderSample() }.disabled(busy || session.plan == nil)
             }
-            if session.isExporting {
-                VideoExportProgress(session: session, label: L("正在导出视频…"))
-            }
-            if let error = session.errorMessage { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
-            #if os(macOS)
-            if let url = session.exportedURL { ExportedMovie(url: url) }
-            #else
-            if let file = session.temporaryExport { MoviePreviewButton(title: L("预览视频"), file: file) }
-            #endif
         }
     }
 
     private var controls: some View {
         Group {
-            Section {
-                Picker(L("增强引擎"), selection: $video.settings.engine) {
-                    Text(verbatim: "Core Image").tag(VideoEnhancement.Engine.coreImage)
-                    Text(L("Apple 超分")).tag(VideoEnhancement.Engine.apple).disabled(VideoEnhancement.appleScales.isEmpty)
-                }
-                .onChange(of: video.settings.engine) { _, engine in
-                    if engine == .apple, let first = VideoEnhancement.appleScales.first { video.settings.scale = first }
-                    if engine == .coreImage { video.settings.scale = 2 }
-                }
-                if VideoEnhancement.appleScales.isEmpty {
-                    Text(L("Apple 超分需要支持的设备和 macOS 26 或 iOS 26。")).font(.caption).foregroundStyle(.secondary)
-                }
-                Picker(L("放大倍率"), selection: $video.settings.scale) {
-                    ForEach(video.settings.engine == .apple ? VideoEnhancement.appleScales : [1, 2], id: \.self) {
-                        Text(verbatim: "\($0)×").tag($0)
-                    }
-                }.pickerStyle(.segmented)
-                if video.settings.engine == .coreImage {
-                    adjustment(L("降噪"), $video.settings.noiseReduction, 0...0.1)
-                    adjustment(L("锐化"), $video.settings.sharpness, 0...1.5)
-                    adjustment(L("对比度"), $video.settings.contrast, 0.75...1.25)
-                    adjustment(L("饱和度"), $video.settings.saturation, 0...1.5)
-                } else {
-                    Toggle(L("Apple 逐帧图像模式"), isOn: $video.settings.appleImageMode)
-                    Text(L("默认使用视频模型。逐帧处理可能出现闪烁。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                Toggle(L("智能补帧至 60 fps"), isOn: $video.settings.interpolate).disabled(!VideoEnhancement.supportsInterpolation)
-                if !VideoEnhancement.supportsInterpolation {
-                    Text(L("当前设备或系统不支持智能补帧。")).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            Section {
-                Picker(L("编码"), selection: $session.options.codec) {
-                    ForEach(BurnInCodec.allCases, id: \.self) { Text($0.label).tag($0) }
-                }
-                if !session.item.cues.isEmpty {
-                    Picker(L("字幕输出"), selection: $video.subtitles) {
-                        Text(L("无字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.none)
+            if !session.item.cues.isEmpty {
+                Section {
+                    SubtitleKindPicker(title: L("字幕"), selection: $session.kind).pickerStyle(.segmented)
+                    Picker(L("字幕输出"), selection: $session.video.subtitles) {
+                        if session.enhancing { Text(L("无字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.none) }
                         Text(L("内封字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.embedded)
                         Text(L("烧录字幕")).tag(BurnInOptions.EnhancedVideo.Subtitles.burnedIn)
+                    }.pickerStyle(.segmented)
+                    if session.video.subtitles == .burnedIn {
+                        Stepper(L("字号") + "  \(Int(session.fontSize)) pt", value: $session.fontSize, in: 16...72)
                     }
-                    if video.subtitles != .none {
-                        SubtitleKindPicker(title: L("字幕"), selection: $session.options.kind)
+                    if session.passthrough {
+                        Text(L("内封字幕可在播放器中开关，音视频无需重新编码。"))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    if video.subtitles == .burnedIn {
-                        Stepper(L("字号") + "  \(Int(session.options.fontSize)) pt", value: $session.options.fontSize, in: 16...72)
+                    if session.video.subtitles == .embedded {
+                        LabeledContent(L("字幕语言"), value: session.languageTag)
                     }
                 }
             }
+            Section {
+                if !session.item.cues.isEmpty {
+                    Toggle(L("画质增强"), isOn: $session.enhancing)
+                }
+                if session.enhancing { enhancementControls }
+            }
+            Section {
+                if !session.passthrough {
+                    Picker(L("编码"), selection: $session.codec) {
+                        ForEach(BurnInCodec.allCases, id: \.self) { Text($0.label).tag($0) }
+                    }
+                    if !session.enhancing {
+                        Picker(L("质量"), selection: $session.quality) {
+                            ForEach(BurnInQuality.allCases, id: \.self) { Text($0.label).tag($0) }
+                        }
+                    }
+                }
+                #if os(iOS)
+                TextField(L("输出文件名"), text: $session.fileName)
+                #endif
+            }
         }.disabled(busy)
+    }
+
+    @ViewBuilder private var enhancementControls: some View {
+        Picker(L("增强引擎"), selection: $session.video.settings.engine) {
+            Text(verbatim: "Core Image").tag(VideoEnhancement.Engine.coreImage)
+            Text(L("Apple 超分")).tag(VideoEnhancement.Engine.apple).disabled(VideoEnhancement.appleScales.isEmpty)
+        }
+        .onChange(of: session.video.settings.engine) { _, engine in
+            if engine == .apple, let first = VideoEnhancement.appleScales.first { session.video.settings.scale = first }
+            if engine == .coreImage { session.video.settings.scale = 2 }
+        }
+        if VideoEnhancement.appleScales.isEmpty {
+            Text(L("Apple 超分需要支持的设备和 macOS 26 或 iOS 26。")).font(.caption).foregroundStyle(.secondary)
+        }
+        Picker(L("放大倍率"), selection: $session.video.settings.scale) {
+            ForEach(session.video.settings.engine == .apple ? VideoEnhancement.appleScales : [1, 2], id: \.self) {
+                Text(verbatim: "\($0)×").tag($0)
+            }
+        }.pickerStyle(.segmented)
+        if session.video.settings.engine == .coreImage {
+            adjustment(L("降噪"), $session.video.settings.noiseReduction, 0...0.1)
+            adjustment(L("锐化"), $session.video.settings.sharpness, 0...1.5)
+            adjustment(L("对比度"), $session.video.settings.contrast, 0.75...1.25)
+            adjustment(L("饱和度"), $session.video.settings.saturation, 0...1.5)
+        } else {
+            Toggle(L("Apple 逐帧图像模式"), isOn: $session.video.settings.appleImageMode)
+            Text(L("默认使用视频模型。逐帧处理可能出现闪烁。"))
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        Toggle(L("智能补帧至 60 fps"), isOn: $session.video.settings.interpolate).disabled(!VideoEnhancement.supportsInterpolation)
+        if !VideoEnhancement.supportsInterpolation {
+            Text(L("当前设备或系统不支持智能补帧。")).font(.caption).foregroundStyle(.secondary)
+        }
     }
 
     private func adjustment(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View {
@@ -156,7 +212,7 @@ struct VideoEnhancementPanel: View {
 private struct FrameComparison: View {
     let original: CGImage
     let enhanced: CGImage
-    let zoom: SubtitleBurnInSession.Zoom
+    let zoom: MediaExportSession.Zoom
     @Environment(\.displayScale) private var displayScale
     @State private var split: CGFloat = 0.5
     @State private var pan = CGSize.zero

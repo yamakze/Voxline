@@ -296,7 +296,7 @@ struct IOSMediaDetailView: View {
             }
             Divider()
             Button(L("导出与分享"), systemImage: "square.and.arrow.up") {
-                session.sheet = .export(item.cues.isEmpty ? .enhance : .srt)
+                session.sheet = .export
             }
             .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot != nil)
             Divider()
