@@ -130,10 +130,10 @@ func captureSimulator(_ options: CaptureOptions) throws {
         return
     }
     let candidates = devices.filter { device in
-        device.state == "Booted" && (options.device.map { $0 == device.udid || $0 == device.name } ?? (device.name == "iPhone 17"))
+        device.state == "Booted" && (options.device.map { $0 == device.udid || $0 == device.name } ?? (device.name == "iPhone 17e"))
     }
     guard candidates.count == 1, let device = candidates.first else {
-        throw CaptureFailure("Select one booted iOS Simulator with --device UUID. Default: booted iPhone 17. Use --list-devices or run make ios-run first.")
+        throw CaptureFailure("Select one booted iOS Simulator with --device UUID. Default: booted iPhone 17e. Use --list-devices or run make ios-run first.")
     }
     let output = URL(fileURLWithPath: options.output).standardizedFileURL
     let manifest = output.appendingPathComponent("manifest.json")
@@ -517,7 +517,7 @@ Task { @MainActor in
             Usage: swift Scripts/capture-ui.swift [options]
               --platform NAME   macos (default) or ios
               --app PATH        Running Mac app (default dist/macos/Voxline.app)
-              --device UUID     Booted iOS Simulator (default iPhone 17)
+              --device UUID     Booted iOS Simulator (default iPhone 17e)
               --list-devices    List available iOS Simulators
               --page NAME       Capture current window/screen as NAME.png; append to gallery
               --output PATH     PNG gallery and manifest (default tmp/ui-captures/<platform>-<time>)

@@ -24,7 +24,7 @@ esac
 action="${3:-ios-run}"
 scene="${4:-tasks}"
 shot="${5:-after}"
-model="iPhone 17"
+model="iPhone 17e"
 bundle=dev.voxline.ios
 output=.build/ios/ui
 if [[ "$action" != ios-run ]]; then

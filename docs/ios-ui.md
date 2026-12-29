@@ -1,6 +1,6 @@
 # iPhone 界面调试
 
-需要 Xcode 和可用的 iPhone 17 模拟器。验证环境为 iOS 26.3。运行 `Scripts/compile_and_run_ios.sh --list` 查看设备。如需指定设备，在同一轮命令中使用相同的 `SIMULATOR_UDID`。
+需要 Xcode 和可用的 iPhone 17e 模拟器。验证环境为 iOS 26.3。运行 `Scripts/compile_and_run_ios.sh --list` 查看设备。如需指定设备，在同一轮命令中使用相同的 `SIMULATOR_UDID`。
 
 ## 一轮修改
 
