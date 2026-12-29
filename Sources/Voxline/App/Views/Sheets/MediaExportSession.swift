@@ -95,22 +95,36 @@ final class MediaExportSession: Identifiable {
     private(set) var sample: (file: TemporaryExportFile, estimatedSeconds: Double)?
     var position: Double = 0 {
         didSet {
-            if oldValue != position { previewImage = nil; originalImage = nil; sample = nil }
+            guard oldValue != position else { return }
+            if previewImage != nil { previewImage = nil }
+            if originalImage != nil { originalImage = nil }
+            if sample != nil { sample = nil }
+            updatePreviewSelection()
         }
     }
     var previewTime: Int64 { Int64((position * 1000).rounded()) }
-    var previewCues: [SubtitleCue] {
-        timeline.interval(atMilliseconds: previewTime)?.cueIndices.map { item.cues[$0] } ?? []
-    }
+    private(set) var previewCues: [SubtitleCue] = []
+    private var activePreviewCueID: UUID?
     var previewCueID: UUID? {
-        get { previewCues.first(where: { previewOptions.cuesByID[$0.id] != nil })?.id }
+        get { activePreviewCueID }
         set {
             if let newValue, let cue = previewOptions.cuesByID[newValue] {
                 position = Double(cue.time) / 1000
             }
         }
     }
+    @ObservationIgnored private var previewCueIndices: [Int] = []
     private(set) var isPreparing = false
+
+    private func updatePreviewSelection() {
+        let indices = timeline.interval(atMilliseconds: previewTime)?.cueIndices ?? []
+        guard indices != previewCueIndices else { return }
+        previewCueIndices = indices
+        let cues = indices.map { item.cues[$0] }
+        previewCues = cues
+        let cueID = cues.first(where: { previewOptions.cuesByID[$0.id] != nil })?.id
+        if cueID != activePreviewCueID { activePreviewCueID = cueID }
+    }
 
     init(item: TaskMediaItem, mediaStore: LocalMediaStore = .shared, parameters: TaskParameters? = nil) {
         self.item = item
@@ -125,6 +139,7 @@ final class MediaExportSession: Identifiable {
         if !item.cues.isEmpty { video.subtitles = .embedded }
         self.video = video
         enhancing = item.cues.isEmpty && item.kind == .video
+        updatePreviewSelection()
     }
 
     func cancel() { operation?.cancel() }

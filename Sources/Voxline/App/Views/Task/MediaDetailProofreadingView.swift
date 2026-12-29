@@ -135,10 +135,8 @@ public struct MediaDetailProofreadingView: View {
                 .menuIndicator(.hidden).help(L("校对与媒体工具"))
 
             Button { session.sheet = .export } label: {
-                Image(systemName: "square.and.arrow.up")
-                    .font(.system(size: 13, weight: .regular))
-                    .offset(y: 1.5)
-                    .accessibilityLabel(L("导出"))
+                Label(L("导出"), systemImage: "square.and.arrow.up")
+                    .imageScale(.medium)
             }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot?.id != nil)

@@ -6,59 +6,36 @@ import VoxlineMedia
 struct VideoExportPanel: View {
     @Bindable var session: MediaExportSession
     let source: AVAsset?
-    @State private var sourceImage: CGImage?
-    @State private var sourceError: String?
-    private var busy: Bool { session.busy }
 
     var body: some View {
         #if os(macOS)
         HStack(alignment: .top, spacing: 22) {
-            ScrollView { preview }.frame(width: 422)
-            Form { controls }.formStyle(.grouped)
+            ScrollView { VideoExportPreview(session: session, source: source) }.frame(width: 422)
+            Form { VideoExportControls(session: session) }.formStyle(.grouped)
         }
         .padding(18).frame(height: 496)
         #else
         ScrollView {
             VStack(spacing: 18) {
-                preview
-                controls
+                VideoExportPreview(session: session, source: source)
+                VideoExportControls(session: session)
             }
             .padding()
         }
         #endif
     }
+}
 
-    private var preview: some View {
+private struct VideoExportPreview: View {
+    @Bindable var session: MediaExportSession
+    let source: AVAsset?
+    @State private var sourceError: String?
+    private var busy: Bool { session.busy }
+
+    var body: some View {
         VStack(spacing: 12) {
-            canvas
-                .task(id: session.previewTime) {
-                    sourceImage = nil
-                    sourceError = nil
-                    guard let source else { return }
-                    let time = CMTime(value: session.previewTime, timescale: 1000)
-                    do {
-                        try await Task.sleep(for: .milliseconds(140))
-                        let generator = AVAssetImageGenerator(asset: source)
-                        generator.maximumSize = CGSize(width: 1280, height: 720)
-                        generator.appliesPreferredTrackTransform = true
-                        generator.requestedTimeToleranceBefore = .zero
-                        generator.requestedTimeToleranceAfter = .zero
-                        let frame = try await withTaskCancellationHandler {
-                            try await generator.image(at: time)
-                        } onCancel: { generator.cancelAllCGImageGeneration() }
-                        try Task.checkCancellation()
-                        sourceImage = frame.image
-                    } catch {
-                        if !Task.isCancelled { sourceError = error.localizedDescription }
-                    }
-                }
-            HStack {
-                Text(TimecodeFormatter.formatDuration(seconds: session.position)).monospacedDigit()
-                Slider(value: $session.position, in: 0...max(0.001, Double((session.item.media?.durationMilliseconds ?? 0) - 1) / 1000))
-                    .accessibilityLabel(L("预览时间"))
-                Button(L("更新预览")) { session.refreshPreview() }
-                    .disabled(session.passthrough || (session.incomplete && session.video.subtitles != .none))
-            }.disabled(busy)
+            VideoExportCanvas(session: session, source: source, sourceError: $sourceError)
+            VideoExportTimelineRow(session: session)
             if !session.item.cues.isEmpty {
                 BurnInPreviewCuePicker(options: session.previewOptions, selection: $session.previewCueID).disabled(busy)
             }
@@ -78,7 +55,57 @@ struct VideoExportPanel: View {
         }
     }
 
-    private var canvas: some View {
+    private var comparisonControls: some View {
+        VStack(spacing: 12) {
+            Picker(L("预览缩放"), selection: $session.zoom) {
+                Text(L("适应窗口")).tag(MediaExportSession.Zoom.fit)
+                Text(verbatim: "100%").tag(MediaExportSession.Zoom.actual)
+                Text(verbatim: "200%").tag(MediaExportSession.Zoom.double)
+            }.labelsHidden().pickerStyle(.segmented).disabled(busy)
+            if let plan = session.plan {
+                Text("\(Int(plan.sourceSize.width)) × \(Int(plan.sourceSize.height)) → \(Int(plan.renderSize.width)) × \(Int(plan.renderSize.height)) · \(1 / plan.videoComposition.frameDuration.seconds, specifier: "%.2f") fps")
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            if session.enhancementError == .modelRequired || session.enhancementError == .modelDownloadFailed {
+                Button(L("下载 Apple 模型并预览")) { session.refreshPreview(downloadModel: true) }.disabled(busy)
+            } else if let sample = session.sample {
+                VStack(spacing: 4) {
+                    #if os(macOS)
+                    Button(L("预览视频")) { NSWorkspace.shared.open(sample.file.url) }
+                    #else
+                    MoviePreviewButton(title: L("预览视频"), file: sample.file)
+                    #endif
+                    Text(L("预计用时约 \(TimecodeFormatter.formatDuration(seconds: sample.estimatedSeconds))")).font(.caption)
+                }
+            } else if session.previewImage != nil {
+                Button(L("试算 5 秒")) { session.renderSample() }.disabled(busy || session.plan == nil)
+            }
+        }
+    }
+}
+
+private struct VideoExportTimelineRow: View {
+    @Bindable var session: MediaExportSession
+
+    var body: some View {
+        HStack {
+            Text(TimecodeFormatter.formatDuration(seconds: session.position)).monospacedDigit()
+            Slider(value: $session.position, in: 0...max(0.001, Double((session.item.media?.durationMilliseconds ?? 0) - 1) / 1000))
+                .accessibilityLabel(L("预览时间"))
+            Button(L("更新预览")) { session.refreshPreview() }
+                .disabled(session.passthrough || (session.incomplete && session.video.subtitles != .none))
+        }.disabled(session.busy)
+    }
+}
+
+private struct VideoExportCanvas: View {
+    let session: MediaExportSession
+    let source: AVAsset?
+    @Binding var sourceError: String?
+    @State private var sourceImage: CGImage?
+    @State private var generator: AVAssetImageGenerator?
+
+    var body: some View {
         Color.black.aspectRatio(16 / 9, contentMode: .fit)
             .overlay {
                 if session.enhancing, let image = session.previewImage, let original = session.originalImage {
@@ -114,6 +141,37 @@ struct VideoExportPanel: View {
                 } else if session.isPreparing { ProgressView().tint(.white) }
             }
             .clipShape(.rect(cornerRadius: 10))
+            .task(id: session.previewTime) {
+                guard let source else {
+                    if sourceImage != nil { sourceImage = nil }
+                    if sourceError != nil { sourceError = nil }
+                    return
+                }
+                let time = CMTime(value: session.previewTime, timescale: 1000)
+                do {
+                    try await Task.sleep(for: .milliseconds(140))
+                    let active: AVAssetImageGenerator
+                    if let existing = generator, existing.asset === source {
+                        active = existing
+                    } else {
+                        let created = AVAssetImageGenerator(asset: source)
+                        created.maximumSize = CGSize(width: 1280, height: 720)
+                        created.appliesPreferredTrackTransform = true
+                        created.requestedTimeToleranceBefore = .zero
+                        created.requestedTimeToleranceAfter = .zero
+                        generator = created
+                        active = created
+                    }
+                    let frame = try await withTaskCancellationHandler {
+                        try await active.image(at: time)
+                    } onCancel: { active.cancelAllCGImageGeneration() }
+                    try Task.checkCancellation()
+                    sourceImage = frame.image
+                    if sourceError != nil { sourceError = nil }
+                } catch {
+                    if !Task.isCancelled { sourceError = error.localizedDescription }
+                }
+            }
     }
 
     private var subtitlePreview: Text {
@@ -121,36 +179,13 @@ struct VideoExportPanel: View {
             return Text(try session.previewCues.map { try SubtitleExporter.subtitleText(for: $0, kind: session.kind) }.joined(separator: "\n"))
         } catch { return Text(error.localizedDescription) }
     }
+}
 
-    private var comparisonControls: some View {
-        VStack(spacing: 12) {
-            Picker(L("预览缩放"), selection: $session.zoom) {
-                Text(L("适应窗口")).tag(MediaExportSession.Zoom.fit)
-                Text(verbatim: "100%").tag(MediaExportSession.Zoom.actual)
-                Text(verbatim: "200%").tag(MediaExportSession.Zoom.double)
-            }.labelsHidden().pickerStyle(.segmented).disabled(busy)
-            if let plan = session.plan {
-                Text("\(Int(plan.sourceSize.width)) × \(Int(plan.sourceSize.height)) → \(Int(plan.renderSize.width)) × \(Int(plan.renderSize.height)) · \(1 / plan.videoComposition.frameDuration.seconds, specifier: "%.2f") fps")
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-            }
-            if session.enhancementError == .modelRequired || session.enhancementError == .modelDownloadFailed {
-                Button(L("下载 Apple 模型并预览")) { session.refreshPreview(downloadModel: true) }.disabled(busy)
-            } else if let sample = session.sample {
-                VStack(spacing: 4) {
-                    #if os(macOS)
-                    Button(L("预览视频")) { NSWorkspace.shared.open(sample.file.url) }
-                    #else
-                    MoviePreviewButton(title: L("预览视频"), file: sample.file)
-                    #endif
-                    Text(L("预计用时约 \(TimecodeFormatter.formatDuration(seconds: sample.estimatedSeconds))")).font(.caption)
-                }
-            } else if session.previewImage != nil {
-                Button(L("试算 5 秒")) { session.renderSample() }.disabled(busy || session.plan == nil)
-            }
-        }
-    }
+private struct VideoExportControls: View {
+    @Bindable var session: MediaExportSession
+    private var busy: Bool { session.busy }
 
-    private var controls: some View {
+    var body: some View {
         Group {
             if !session.item.cues.isEmpty {
                 Section {
