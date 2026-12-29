@@ -87,12 +87,15 @@ public final class TaskLibrary {
                                         skipping: [], skippingURLs: [])
         orderedEntryIDs = local.order ?? []
         libraryError = local.error
-        entries = sortedEntries(local.entries)
+        entries = sortedEntries(local.documents.map(\.entry))
         journalStore.taskProvider = { [weak self] taskID in
             guard let self, let task = self.task(for: taskID), let url = self.url(for: taskID) else { return nil }
             return (task, url)
         }
-        journalStore.adoptRecovered(digests: local.snapshotDigests, pending: local.pendingJournals, overwriteExisting: true)
+        journalStore.onCompactionError = { [weak self] in self?.libraryError = $0.localizedDescription }
+        for (entry, recovery) in local.documents {
+            if let recovery, let url = entry.url { journalStore.adoptRecovered(recovery, at: url) }
+        }
     }
 
     public func task(for id: UUID) -> ProcessingTask? {
@@ -265,16 +268,18 @@ public final class TaskLibrary {
         }
         if delta.isEmpty { return .empty }
         if let documents = sharedDocuments, documents.contains(targetURL) {
-            return documents.savesCheckpointsLocally ? .sharedDelta(documents, delta) : .fullSnapshot(managedLocal: false)
+            guard documents.savesCheckpointsLocally else { return .fullSnapshot(managedLocal: false) }
+            try updated.validate()
+            return .sharedDelta(documents, delta)
         }
         if let target = try journalStore.prepareDelta(taskID: taskID, at: targetURL) {
+            try updated.validate()
             return .localDelta(journalURL: target.journalURL, baseDigest: target.baseDigest, nextSeq: target.nextSeq, delta: delta)
         }
         return .fullSnapshot(managedLocal: false)
     }
 
     private func commitIncremental(taskID: UUID, previous: ProcessingTask, updated: ProcessingTask, publication: PublicationPolicy) throws {
-        try updated.validate()
         let targetURL = self.url(for: taskID) ?? defaultURL(for: taskID)
         switch try planPersistence(from: previous, to: updated, taskID: taskID, at: targetURL) {
         case .empty:
@@ -299,7 +304,6 @@ public final class TaskLibrary {
             let revision = workerRevision
             var current = original
             let result = try mutation(&current)
-            try current.validate()
             let targetURL = url(for: taskID) ?? defaultURL(for: taskID)
             switch try planPersistence(from: original, to: current, taskID: taskID, at: targetURL) {
             case .empty:
@@ -316,21 +320,20 @@ public final class TaskLibrary {
                 }
                 try journalStore.appendDelta(line, taskID: taskID, url: targetURL, journalURL: journalURL, baseDigest: baseDigest, seq: proposedSeq)
             case .fullSnapshot(let managedLocal):
-                let (data, staged, stagedDigest) = try await Task.detached(priority: .userInitiated) { [current] in
-                    if managedLocal {
-                        let (tempURL, digest) = try TaskJournal.stageSnapshot(current, alongside: targetURL)
-                        return (nil as Data?, tempURL as URL?, digest)
+                if managedLocal {
+                    let (staged, digest) = try await Task.detached(priority: .userInitiated) { [current] in
+                        try TaskJournal.stageSnapshot(current, alongside: targetURL)
+                    }.value
+                    guard revision == workerRevision, protectedTaskID == taskID else {
+                        try? FileManager.default.removeItem(at: staged)
+                        continue
                     }
-                    let encoded = try TaskDocumentCodec.encode(current)
-                    return (encoded, nil as URL?, TaskJournal.digest(of: encoded))
-                }.value
-                guard revision == workerRevision, protectedTaskID == taskID else {
-                    if let staged { try? FileManager.default.removeItem(at: staged) }
-                    continue
-                }
-                if let staged {
-                    try journalStore.commitStagedSnapshot(stagedURL: staged, digest: stagedDigest, taskID: taskID, url: targetURL)
-                } else if let data {
+                    try journalStore.commitStagedSnapshot(stagedURL: staged, digest: digest, taskID: taskID, url: targetURL)
+                } else {
+                    let data = try await Task.detached(priority: .userInitiated) { [current] in
+                        try TaskDocumentCodec.encode(current)
+                    }.value
+                    guard revision == workerRevision, protectedTaskID == taskID else { continue }
                     try persistFullSnapshot(data, task: current, to: targetURL)
                 }
             }
@@ -603,6 +606,7 @@ public final class TaskLibrary {
 
     private func attachSharedDocuments(_ documents: SharedTaskDocuments?, archivedURLs: Set<URL>, forgottenURLs: Set<URL>) {
         if !archivedURLs.isEmpty {
+            journalStore.forgetArchivedSnapshots(archivedURLs)
             openTasks = openTasks.filter { $0.value.url.map { !archivedURLs.contains($0.resolvingSymlinksInPath().standardizedFileURL) } ?? true }
         }
         for original in forgottenURLs { forgetRecentDocument(original) }
@@ -754,7 +758,7 @@ public final class TaskLibrary {
         let tasksDirectory = tasksDirectory
         let recentURLs = recentDocumentURLs().filter { documents?.contains($0) != true }
         let retainedEntries = entries.filter { entry in
-            openTasks[entry.taskID] != nil || entry.taskID == protectedTaskID ||
+            journalStore.hasPendingChanges(entry.taskID) || openTasks[entry.taskID] != nil || entry.taskID == protectedTaskID ||
                 entry.url.map { documents?.contains($0) == true } == true
         }
         let retained = Set(retainedEntries.map(\.taskID))
@@ -769,30 +773,29 @@ public final class TaskLibrary {
         let currentByID = Dictionary(entries.map { ($0.taskID, $0) }, uniquingKeysWith: { first, _ in first })
         let currentByURL = Dictionary(entries.compactMap { entry in entry.url.map { ($0, entry) } }, uniquingKeysWith: { first, _ in first })
         var found = entries.filter { entry in
-            openTasks[entry.taskID] != nil || entry.taskID == protectedTaskID || entry.url.map { documents?.contains($0) == true } == true ||
+            retained.contains(entry.taskID) || openTasks[entry.taskID] != nil || entry.taskID == protectedTaskID ||
+                entry.url.map { documents?.contains($0) == true } == true ||
                 (previousByID[entry.taskID] != entry && entry.url.flatMap { previousByURL[$0] } != entry)
         }
         var seenIDs = Set(found.map(\.taskID))
-        for entry in local.entries {
+        for (entry, recovery) in local.documents {
             let previous = previousByID[entry.taskID] ?? entry.url.flatMap { previousByURL[$0] }
             let current = currentByID[entry.taskID] ?? entry.url.flatMap { currentByURL[$0] }
             // An edit, deletion or worker commit after this refresh began wins over disk results.
             guard previous == current, entry.taskID != protectedTaskID,
                   seenIDs.insert(entry.taskID).inserted else { continue }
             found.append(entry)
+            if let recovery, let url = entry.url { journalStore.adoptRecovered(recovery, at: url) }
         }
-        journalStore.adoptRecovered(digests: local.snapshotDigests, pending: local.pendingJournals, overwriteExisting: false)
         if orderedEntryIDs == previousOrder, let order = local.order { orderedEntryIDs = order }
         if let error = local.error { libraryError = error }
         entries = sortedEntries(found)
     }
 
     private struct LocalDocuments: Sendable {
-        var entries: [Entry] = []
+        var documents: [(entry: Entry, recovery: TaskJournal.RecoveryResult?)] = []
         var order: [String]?
         var error: String?
-        var snapshotDigests: [URL: String] = [:]
-        var pendingJournals: [TaskJournalStore.RecoveredEntry] = []
     }
 
     nonisolated private static func localDocuments(tasksDirectory: URL, recentURLs: [URL], skipping: Set<UUID>,
@@ -816,25 +819,18 @@ public final class TaskLibrary {
             let access = url.startAccessingSecurityScopedResource()
             defer { if access { url.stopAccessingSecurityScopedResource() } }
             do {
-                var task: ProcessingTask
-                if let journal = TaskJournalStore.journalURL(for: url, tasksDirectory: tasksDirectory) {
-                    let recovered = try TaskJournal.recover(snapshotURL: url, journalURL: journal)
-                    task = recovered.task
-                    result.snapshotDigests[url.standardizedFileURL] = recovered.snapshotDigest
-                    if recovered.hasPendingEntries {
-                        result.pendingJournals.append(TaskJournalStore.RecoveredEntry(
-                            taskID: task.id, url: url, journalURL: journal, recovery: recovered))
-                    }
-                } else {
-                    task = try TaskDocumentCodec.decode(Data(contentsOf: url))
+                let recovery = try TaskJournalStore.journalURL(for: url, tasksDirectory: tasksDirectory).map {
+                    try TaskJournal.recover(snapshotURL: url, journalURL: $0)
                 }
-                task.interruptRunningItems()
+                var task = try recovery?.task ?? TaskDocumentCodec.decode(Data(contentsOf: url))
                 guard seenIDs.insert(task.id).inserted else { continue }
-                result.entries.append(Entry(id: task.id.uuidString, taskID: task.id, url: url, task: task, failure: nil))
+                task.interruptRunningItems()
+                let entry = Entry(id: task.id.uuidString, taskID: task.id, url: url, task: task, failure: nil)
+                result.documents.append((entry, recovery))
             } catch let error as CocoaError where error.code == .fileReadNoSuchFile && !localURLs.contains(url) {
                 continue // Deleted documents can remain in the system recent list.
             } catch {
-                result.entries.append(Entry(id: url.absoluteString, taskID: UUID(), url: url, task: nil, failure: .init(error)))
+                result.documents.append((Entry(id: url.absoluteString, taskID: UUID(), url: url, task: nil, failure: .init(error)), nil))
             }
         }
         return result

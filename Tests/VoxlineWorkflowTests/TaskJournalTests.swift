@@ -107,6 +107,32 @@ struct TaskJournalTests {
         #expect(afterSecondRecovery.items[0].cues[5].translation == .succeeded(text: "恢复后修改 5", sourceRevision: 1))
     }
 
+    @Test func tornPageWithNewlineRecoversButVerifiedUndecodableRecordIsPreserved() throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let library = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        let task = try makeTask()
+        try library.save(task)
+        try library.commitCheckpoint(taskID: task.id) { $0.title = "Saved" }
+        let snapshot = library.defaultURL(for: task.id)
+        let journal = try #require(TaskJournalStore.journalURL(for: snapshot, tasksDirectory: root))
+        let valid = try Data(contentsOf: journal)
+        var torn = valid
+        torn.append(Data(repeating: 0, count: 4096))
+        torn.append(0x0A)
+        try torn.write(to: journal)
+        #expect(try TaskJournal.recover(snapshotURL: snapshot, journalURL: journal).task.title == "Saved")
+        #expect(try Data(contentsOf: journal) == valid)
+
+        let payload = Data("{}".utf8)
+        let unknown = valid + Data("\(TaskJournal.digest(of: payload).prefix(16)):{}\n".utf8)
+        try unknown.write(to: journal)
+        #expect(throws: DecodingError.self) {
+            try TaskJournal.recover(snapshotURL: snapshot, journalURL: journal)
+        }
+        #expect(try Data(contentsOf: journal) == unknown)
+    }
+
     @Test func crashBeforeAndAfterSnapshotSwapRecoversIdempotentlyWithoutReplayingCompactedWork() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -184,7 +210,7 @@ struct TaskJournalTests {
         #expect(recovered2.task == after4 && recovered2.entryCount == 1 && recovered2.hasPendingEntries)
     }
 
-    @Test func externalSnapshotOverwriteThrowsConflictAndPreservesBothFilesInLibrary() throws {
+    @Test func externalSnapshotOverwriteThrowsConflictAndPreservesBothFilesInLibrary() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -205,6 +231,14 @@ struct TaskJournalTests {
         foreign.title = "External Overwrite"
         try TaskDocumentCodec.encode(foreign).write(to: snapshotURL, options: .atomic)
 
+        let editedTask = try #require(library.task(for: base.id))
+        let journalBefore = try Data(contentsOf: journalURL)
+        await #expect(throws: TaskJournalError.snapshotConflict) {
+            try await library.flushPendingWrites(taskID: base.id)
+        }
+        #expect(throws: TaskJournalError.snapshotConflict) { try library.save(editedTask) }
+        #expect(try Data(contentsOf: journalURL) == journalBefore)
+        #expect(try TaskDocumentCodec.decode(Data(contentsOf: snapshotURL)) == foreign)
         #expect(throws: TaskJournalError.snapshotConflict) {
             _ = try TaskJournal.recover(snapshotURL: snapshotURL, journalURL: journalURL)
         }
@@ -214,6 +248,27 @@ struct TaskJournalTests {
         #expect(entry.task == nil && entry.failure != nil)
         #expect(FileManager.default.fileExists(atPath: snapshotURL.path))
         #expect(FileManager.default.fileExists(atPath: journalURL.path))
+    }
+
+    @Test func refreshKeepsRecoveredEditsUntilCompactionResolvesDiskConflict() async throws {
+        let root = URL.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let base = try makeTask()
+        let original = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        try original.save(base)
+        try original.commitCheckpoint(taskID: base.id) { $0.title = "Local" }
+
+        let reopened = TaskLibrary(tasksDirectory: root, compactionInterval: .seconds(60))
+        let url = reopened.defaultURL(for: base.id)
+        var foreign = base
+        foreign.title = "External"
+        try TaskDocumentCodec.encode(foreign).write(to: url, options: .atomic)
+        await reopened.refresh()
+        #expect(reopened.task(for: base.id)?.title == "Local")
+        await #expect(throws: TaskJournalError.snapshotConflict) {
+            try await reopened.flushPendingWrites()
+        }
+        #expect(try TaskDocumentCodec.decode(Data(contentsOf: url)) == foreign)
     }
 
     @Test func fullSnapshotReplacementOverExistingJournalIsCleanAndTwoPhase() throws {

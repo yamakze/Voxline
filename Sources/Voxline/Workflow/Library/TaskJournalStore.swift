@@ -5,13 +5,6 @@ import VoxlineCore
 /// Owns local managed task journal state, snapshot digest caches, and background compaction scheduling.
 @MainActor
 final class TaskJournalStore {
-    struct RecoveredEntry: Sendable {
-        let taskID: UUID
-        let url: URL
-        let journalURL: URL
-        let recovery: TaskJournal.RecoveryResult
-    }
-
     private struct State {
         let url: URL
         let journalURL: URL
@@ -27,6 +20,7 @@ final class TaskJournalStore {
     private let compactionInterval: Duration
     var taskProvider: (@MainActor (UUID) -> (task: ProcessingTask, url: URL)?)?
 
+    var onCompactionError: (@MainActor (any Error) -> Void)?
     private var states: [UUID: State] = [:]
     private var compactionTasks: [UUID: Task<Void, Never>] = [:]
     private var activeCompactions: [UUID: Task<Void, any Error>] = [:]
@@ -51,18 +45,20 @@ final class TaskJournalStore {
 
     func journalURL(for taskURL: URL) -> URL? { Self.journalURL(for: taskURL, tasksDirectory: tasksDirectory) }
 
-    func adoptRecovered(digests: [URL: String], pending: [RecoveredEntry], overwriteExisting: Bool) {
-        if overwriteExisting { snapshotDigests = digests }
-        else {
-            for (url, digest) in digests where states.values.allSatisfy({ $0.url.standardizedFileURL != url }) {
-                snapshotDigests[url] = digest
-            }
-        }
-        for item in pending where overwriteExisting || states[item.taskID] == nil {
-            states[item.taskID] = State(url: item.url, journalURL: item.journalURL,
-                baseDigest: item.recovery.snapshotDigest, lastSeq: item.recovery.lastSequence,
-                entryCount: item.recovery.entryCount, approxBytes: item.recovery.approxBytes)
-            scheduleCompaction(for: item.taskID, immediate: false)
+    func hasPendingChanges(_ id: UUID) -> Bool { states[id] != nil }
+
+    func adoptRecovered(_ recovery: TaskJournal.RecoveryResult, at url: URL) {
+        let id = recovery.task.id
+        snapshotDigests[url.standardizedFileURL] = recovery.snapshotDigest
+        guard recovery.hasPendingEntries, let journal = journalURL(for: url) else { return }
+        states[id] = State(url: url, journalURL: journal, baseDigest: recovery.snapshotDigest,
+                           lastSeq: recovery.lastSequence, entryCount: recovery.entryCount, approxBytes: recovery.approxBytes)
+        scheduleCompaction(for: id, immediate: false)
+    }
+
+    func forgetArchivedSnapshots(_ urls: Set<URL>) {
+        for key in snapshotDigests.keys where urls.contains(key.resolvingSymlinksInPath().standardizedFileURL) {
+            snapshotDigests[key] = nil
         }
     }
 
@@ -119,7 +115,8 @@ final class TaskJournalStore {
         cancelTimer(for: taskID)
         let journal = journalURL(for: url)
         let digest = try TaskJournal.replaceSnapshot(data: data, targetURL: url, journalURL: journal,
-                                                     lastSeq: matchingSeq(for: taskID, url: url))
+                                                     lastSeq: matchingSeq(for: taskID, url: url),
+                                                     expectedBase: snapshotDigests[url.standardizedFileURL])
         if journal != nil {
             snapshotDigests[url.standardizedFileURL] = digest
             states[taskID] = nil
@@ -136,7 +133,7 @@ final class TaskJournalStore {
         let compactedSeq = lastSeq ?? .max
         try TaskJournal.finalizeCompaction(stagedURL: stagedURL, targetDigest: digest,
             compactedSeq: compactedSeq, commitSeq: lastSeq.map { $0 + 1 } ?? 0, currentSeq: compactedSeq,
-            targetURL: url, journalURL: journal)
+            targetURL: url, journalURL: journal, expectedBase: snapshotDigests[url.standardizedFileURL])
         snapshotDigests[url.standardizedFileURL] = digest
         states[taskID] = nil
     }
@@ -188,7 +185,10 @@ final class TaskJournalStore {
             guard !Task.isCancelled, let self else { return }
             self.compactionTasks[taskID] = nil
             do { try await self.compactTask(taskID, drain: false) }
-            catch { Self.logger.error("Background journal compaction failed: \(error.localizedDescription)") }
+            catch {
+                Self.logger.error("Background journal compaction failed: \(error.localizedDescription)")
+                self.onCompactionError?(error)
+            }
         }
     }
 
@@ -216,7 +216,7 @@ final class TaskJournalStore {
                     let trailing = latestState.pendingTrailingLines
                     try TaskJournal.finalizeCompaction(stagedURL: stagedURL, targetDigest: targetDigest,
                         compactedSeq: compactedSeq, commitSeq: latestState.lastSeq + 1, currentSeq: latestState.lastSeq,
-                        targetURL: targetURL, journalURL: journalURL, trailingLines: trailing)
+                        targetURL: targetURL, journalURL: journalURL, trailingLines: trailing, expectedBase: expectedBase)
                     snapshotDigests[targetURL.standardizedFileURL] = targetDigest
                     if latestState.lastSeq == compactedSeq {
                         states[taskID] = nil

@@ -140,10 +140,20 @@ enum TaskJournal {
     /// Two-phase compaction: record target digest in journal, atomically swap snapshot, then remove or rotate journal.
     nonisolated static func finalizeCompaction(stagedURL: URL, targetDigest: String, compactedSeq: UInt64,
                                                commitSeq: UInt64, currentSeq: UInt64,
-                                               targetURL: URL, journalURL: URL, trailingLines: [Data] = []) throws {
+                                               targetURL: URL, journalURL: URL, trailingLines: [Data] = [],
+                                               expectedBase: String? = nil) throws {
+        // Check the on-disk baseline before altering either file, including explicit full saves.
         let journalExists = FileManager.default.fileExists(atPath: journalURL.path)
-        if journalExists {
-            try appendCommitMarker(targetDigest: targetDigest, compactedSeq: compactedSeq, seq: commitSeq, to: journalURL)
+        do {
+            if let expectedBase, try digest(of: Data(contentsOf: targetURL)) != expectedBase {
+                throw TaskJournalError.snapshotConflict
+            }
+            if journalExists {
+                try appendCommitMarker(targetDigest: targetDigest, compactedSeq: compactedSeq, seq: commitSeq, to: journalURL)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: stagedURL)
+            throw error
         }
         try atomicRename(from: stagedURL, to: targetURL)
         guard journalExists else { return }
@@ -153,13 +163,13 @@ enum TaskJournal {
 
     /// Unified full-snapshot replacement: uses two-phase commit whenever a companion journal exists.
     @discardableResult
-    nonisolated static func replaceSnapshot(data: Data, targetURL: URL, journalURL: URL?, lastSeq: UInt64? = nil) throws -> String {
-        if let journalURL, FileManager.default.fileExists(atPath: journalURL.path) {
+    nonisolated static func replaceSnapshot(data: Data, targetURL: URL, journalURL: URL?, lastSeq: UInt64? = nil, expectedBase: String? = nil) throws -> String {
+        if let journalURL, expectedBase != nil || FileManager.default.fileExists(atPath: journalURL.path) {
             let (stagedURL, targetDigest) = try stageSnapshot(data: data, alongside: targetURL)
             let compactedSeq = lastSeq ?? .max
             try finalizeCompaction(stagedURL: stagedURL, targetDigest: targetDigest, compactedSeq: compactedSeq,
                                    commitSeq: lastSeq.map { $0 + 1 } ?? 0, currentSeq: compactedSeq,
-                                   targetURL: targetURL, journalURL: journalURL)
+                                   targetURL: targetURL, journalURL: journalURL, expectedBase: expectedBase)
             return targetDigest
         }
         try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -193,7 +203,7 @@ enum TaskJournal {
         let raw = try Data(contentsOf: journalURL)
         let decoded = try decodeFrames(from: raw, parameters: diskTask.parameters)
         guard let first = decoded.frames.first, case .header(let baseDigest) = first else {
-            if cleanStaleJournal { try? FileManager.default.removeItem(at: journalURL) }
+            if cleanStaleJournal { try FileManager.default.removeItem(at: journalURL) }
             return RecoveryResult(task: diskTask, snapshotDigest: diskDigest, lastSequence: 0, entryCount: 0, approxBytes: 0)
         }
         let replayAfterSeq: UInt64
@@ -223,9 +233,9 @@ enum TaskJournal {
         if appliedCount > 0 { try task.validate() }
         if cleanStaleJournal {
             if appliedCount == 0 {
-                try? FileManager.default.removeItem(at: journalURL)
+                try FileManager.default.removeItem(at: journalURL)
             } else if matchedCommit {
-                try? rotateJournal(at: journalURL, newBaseDigest: diskDigest, trailingLines: trailingLines)
+                try rotateJournal(at: journalURL, newBaseDigest: diskDigest, trailingLines: trailingLines)
             } else if decoded.validByteCount < raw.count {
                 // Truncate torn tail so future appends never concatenate onto a corrupt line.
                 guard truncate(journalURL.path, off_t(decoded.validByteCount)) == 0 else {
@@ -263,19 +273,15 @@ enum TaskJournal {
                 if isLast { break }
                 throw CocoaError(.fileReadCorruptFile)
             }
-            do {
-                let frame = try decoder.decode(Frame.self, from: Data(line.dropFirst(17)), configuration: parameters)
-                frames.append(frame)
-                if case .delta(let seq, _) = frame {
-                    var terminated = line; terminated.append(0x0A)
-                    rawDeltaLines[seq] = terminated
-                }
-                validByteCount = raw.distance(from: raw.startIndex, to: nextOffset)
-                offset = nextOffset
-            } catch {
-                if isLast { break }
-                throw error
+            // A verified payload that cannot be decoded must survive for diagnosis.
+            let frame = try decoder.decode(Frame.self, from: Data(line.dropFirst(17)), configuration: parameters)
+            frames.append(frame)
+            if case .delta(let seq, _) = frame {
+                var terminated = line; terminated.append(0x0A)
+                rawDeltaLines[seq] = terminated
             }
+            validByteCount = raw.distance(from: raw.startIndex, to: nextOffset)
+            offset = nextOffset
         }
         return (frames, rawDeltaLines, validByteCount)
     }
