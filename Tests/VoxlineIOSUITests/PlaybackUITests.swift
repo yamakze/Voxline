@@ -50,14 +50,21 @@ final class PlaybackUITests: XCTestCase {
         let app = launchProofreading()
         let title = app.navigationBars["Harbour"]
         let video = app.otherElements["Video"].firstMatch
-        let expand = app.buttons["Fullscreen Button"]
+        let expand = app.buttons.matching(NSPredicate(
+            format: "identifier == %@ OR label CONTAINS[c] %@ OR label CONTAINS[c] %@",
+            "Fullscreen Button", "full screen", "fullscreen"
+        )).firstMatch
         for _ in 0..<2 {
             XCTAssertTrue(video.waitForExistence(timeout: 5))
-            if !expand.exists {
-                // Reveal controls away from the central play button on the one-second fixture.
+            // AVKit installs controls asynchronously. Tapping during setup can hide them.
+            for _ in 0..<2 {
+                if expand.waitForExistence(timeout: 3) && expand.isHittable { break }
                 video.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.3)).tap()
             }
-            XCTAssertTrue(expand.waitForExistence(timeout: 3))
+            guard expand.waitForExistence(timeout: 5), expand.isHittable else {
+                XCTFail("AVKit fullscreen control unavailable: \(app.buttons.debugDescription)")
+                return
+            }
             expand.tap()
             XCTAssertTrue(title.waitForNonExistence(timeout: 5))
             XCTAssertTrue(app.staticTexts["The harbour at dawn."].firstMatch.waitForExistence(timeout: 3))
