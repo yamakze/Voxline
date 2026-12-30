@@ -1,5 +1,25 @@
 # Changelog
 
+## 1.9.1 - 2026-12-30
+
+**Upgrading from 1.8.1?** The Mac app requires macOS 26 or later. Let task changes finish syncing on all devices before updating.
+
+### Export and transcription
+
+- Export SRT subtitles and video from one panel. Choose selectable or burned-in subtitles, with optional video enhancement. Switching settings keeps your preview position.
+- Scrub through the export preview with less CPU use on Mac.
+- Transcribe a single recording again using the task’s settings. Confirming clears that recording’s subtitles, edits and brief. If translation is enabled, it starts after transcription.
+
+---
+
+**从 1.8.1 升级时**，请先确认各设备的任务修改已同步完成。Mac 版需要 macOS 26 或更高版本。
+
+### 导出与转写
+
+- 统一字幕和视频导出面板。可单独导出 SRT，或为视频选择内封、烧录字幕和画质增强。切换设置时保留预览位置。
+- 降低 Mac 上拖动导出预览时间轴时的 CPU 占用。
+- 支持按任务设置重新转写单个音视频。确认后会清除该媒体的原文、译文、校对修改和简报。若已启用翻译，转写完成后会自动翻译。
+
 ## 1.9.0 - 2026-12-29
 
 ### Before updating
