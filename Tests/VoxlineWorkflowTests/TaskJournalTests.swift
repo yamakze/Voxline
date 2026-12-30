@@ -15,7 +15,8 @@ struct TaskJournalTests {
         var task = ProcessingTask(title: "Journal Task", items: [item],
             parameters: .init(transcription: .whisperKitBaseline, translation: settings))
         let entries = (0..<count).map { i in
-            SubtitleImportEntry(startMilliseconds: Int64(i * 1000), endMilliseconds: Int64((i + 1) * 1000), text: "Line \(i)")
+            let start = Int64(i) * 1000
+            return SubtitleImportEntry(startMilliseconds: start, endMilliseconds: start + 1000, text: "Line \(i)")
         }
         try task.importOriginalSubtitles(mediaID: item.id, entries: entries, origin: .file(name: "clip.srt"), comparedTo: item)
         for i in task.items[0].cues.indices {
