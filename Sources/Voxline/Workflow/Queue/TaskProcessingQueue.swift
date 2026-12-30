@@ -56,11 +56,10 @@ public final class TaskProcessingQueue {
         guard worker == nil else { throw QueueError.busy }
         guard let task = library.task(for: taskID) else { throw CheckpointError.taskUnavailable }
         guard !task.items.isEmpty else { throw QueueError.unavailable(String(localized: "请先添加本地音视频。", bundle: voxlineLocalizationBundle)) }
-        let candidates = task.items.filter { item in
-            (mediaID == nil || item.id == mediaID) && item.canResumeProcessing
+        let ids = task.items.compactMap { item in
+            (mediaID == nil || item.id == mediaID) && item.canResumeProcessing ? item.id : nil
         }
-        guard !candidates.isEmpty else { throw QueueError.noWork }
-        let ids = candidates.map(\.id)
+        guard !ids.isEmpty else { throw QueueError.noWork }
         let selectedIDs = Set(ids)
         try library.commitCheckpoint(taskID: taskID) { current in
             for index in current.items.indices where selectedIDs.contains(current.items[index].id) {
@@ -228,18 +227,13 @@ public final class TaskProcessingQueue {
                 // checkpoint/storage error: stop scheduling, preserve edits, and expose recovery.
                 let stoppedReason = String(localized: "队列停止，未提交的工作需要恢复：\(error.localizedDescription)", bundle: voxlineLocalizationBundle)
                 taskFailure = TaskFailure(taskID: taskID, message: stoppedReason)
-                if var interrupted = library.task(for: taskID) {
-                    interrupted.interruptRunningItems()
-                    library.register(interrupted, at: library.url(for: taskID))
-                    do { try library.save(interrupted) }
-                    catch {
-                        taskFailure = TaskFailure(taskID: taskID,
-                            message: stoppedReason + String(localized: " 中断状态仅保留在内存，保存失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle))
-                    }
+                do { try library.interruptWorker(taskID: taskID) }
+                catch {
+                    taskFailure = TaskFailure(taskID: taskID,
+                        message: stoppedReason + String(localized: " 中断状态仅保留在内存，保存失败：\(error.localizedDescription)", bundle: voxlineLocalizationBundle))
                 }
                 break
             }
-            // Compact durable deltas once per media item and flush shared publication at run end.
             mediaWork = nil
             progressID = nil
         }
@@ -657,43 +651,7 @@ public final class TaskProcessingQueue {
         guard let item = library.task(for: taskID)?.items.first(where: { $0.id == mediaID }),
               let checkpoint = item.checkpoint else { throw CheckpointError.missingCheckpoint }
         guard checkpoint.transcriptionSettled else { return }
-        if Task.isCancelled {
-            try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
-            return
-        }
-        if translationBlocked {
-            try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.settleProcessingStatus() }
-            return
-        }
-        if item.needsContextBrief, item.cues.contains(where: { !$0.hasTranslation }) {
-            progressText = String(localized: "正在生成全局简报与术语表", bundle: voxlineLocalizationBundle)
-            do {
-                var retry = 0
-                while true {
-                    do {
-                        guard let result = try await translationPipeline.generateBrief(settings: settings, cues: item.cues),
-                              !result.isEmpty else { throw SubtitleTranslationError.invalidTranslationResult }
-                        try Task.checkCancellation()
-                        try await updateMedia(taskID: taskID, mediaID: mediaID) {
-                            $0.translationBrief = settings.initialBrief(generated: result)
-                        }
-                        break
-                    } catch let error as SubtitleTranslationError {
-                        try await waitForTranslationRetry(error, retries: &retry)
-                    }
-                }
-            } catch {
-                if Task.isCancelled || error is CancellationError {
-                    try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
-                    return
-                }
-                blockUnavailableService(error, taskID: taskID)
-                try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
-                    $0.status = .failed(reason: error.localizedDescription)
-                }
-                return
-            }
-        }
+        var needsBrief = item.needsContextBrief && item.cues.contains(where: { !$0.hasTranslation })
         while true {
             if Task.isCancelled {
                 try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
@@ -702,6 +660,25 @@ public final class TaskProcessingQueue {
             if translationBlocked {
                 try await updateMedia(taskID: taskID, mediaID: mediaID) { try $0.settleProcessingStatus() }
                 return
+            }
+            if needsBrief {
+                progressText = String(localized: "正在生成全局简报与术语表", bundle: voxlineLocalizationBundle)
+                do {
+                    let brief = try await generateBrief(settings: settings, cues: item.cues)
+                    try await updateMedia(taskID: taskID, mediaID: mediaID) { $0.translationBrief = settings.initialBrief(generated: brief) }
+                    needsBrief = false
+                } catch {
+                    if Task.isCancelled || error is CancellationError {
+                        try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) { $0.status = .cancelled }
+                        return
+                    }
+                    blockUnavailableService(error, taskID: taskID)
+                    try await updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
+                        $0.status = .failed(reason: error.localizedDescription)
+                    }
+                    return
+                }
+                continue
             }
             let ids: [UUID]
             do { ids = try await planTranslations(taskID, mediaID, settings, limit: 4) }
@@ -714,6 +691,20 @@ public final class TaskProcessingQueue {
             switch try currentItem(taskID, mediaID).status {
             case .completed, .failed, .cancelled, .translationPaused: return
             default: break
+            }
+        }
+    }
+
+    private func generateBrief(settings: TranslationSettings, cues: [SubtitleCue]) async throws -> TranslationBrief {
+        var retry = 0
+        while true {
+            do {
+                guard let result = try await translationPipeline.generateBrief(settings: settings, cues: cues),
+                      !result.isEmpty else { throw SubtitleTranslationError.invalidTranslationResult }
+                try Task.checkCancellation()
+                return result
+            } catch let error as SubtitleTranslationError {
+                try await waitForTranslationRetry(error, retries: &retry)
             }
         }
     }

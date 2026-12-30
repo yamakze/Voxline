@@ -383,10 +383,11 @@ public final class LocalStorageManager {
             warnings.append(warning)
         }
 
-        var itemsByMediaID: [UUID: [(task: ProcessingTask, item: TaskMediaItem)]] = [:]
+        var itemsByMediaID: [UUID: [(reference: StorageTaskReference, item: TaskMediaItem)]] = [:]
         for task in allTasks {
             for item in task.items {
-                itemsByMediaID[item.id, default: []].append((task, item))
+                let reference = StorageTaskReference(taskID: task.id, taskTitle: task.title, mediaID: item.id, itemTitle: item.title)
+                itemsByMediaID[item.id, default: []].append((reference, item))
             }
         }
 
@@ -411,27 +412,37 @@ public final class LocalStorageManager {
         var seenManagedFileIDs = Set<AnyHashable>()
         var categoryScanFailed = false
 
-        let managedRoot = managedMedia.rootURL
-        let managedSubdirs: [URL]
-        do {
-            managedSubdirs = try FileManager.default.contentsOfDirectory(
-                at: managedRoot,
-                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
-                options: [.skipsHiddenFiles]
-            )
-        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-            managedSubdirs = []
-        } catch {
-            managedSubdirs = []
-            categoryScanFailed = true
-            warnings.append("\(managedRoot.path)：\(error.localizedDescription)")
+        // Both storage roots contain UUID directories. Never follow symlinks.
+        func directories(in root: URL) throws -> [(URL, UUID, Date?)] {
+            let keys: Set<URLResourceKey> = [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]
+            let children: [URL]
+            do {
+                children = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: Array(keys),
+                                                                        options: [.skipsHiddenFiles])
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                return []
+            } catch {
+                categoryScanFailed = true
+                warnings.append("\(root.path)：\(error.localizedDescription)")
+                return []
+            }
+            return try children.compactMap { url in
+                try Task.checkCancellation()
+                guard let id = UUID(uuidString: url.lastPathComponent) else { return nil }
+                do {
+                    let values = try url.resourceValues(forKeys: keys)
+                    guard values.isDirectory == true, values.isSymbolicLink != true else { return nil }
+                    return (url, id, values.contentModificationDate)
+                } catch {
+                    categoryScanFailed = true
+                    warnings.append("\(url.path)：\(error.localizedDescription)")
+                    return nil
+                }
+            }
         }
 
-        for dir in managedSubdirs {
+        for (dir, _, modified) in try directories(in: managedMedia.rootURL) {
             try Task.checkCancellation()
-            let values = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey])
-            guard values?.isSymbolicLink != true, values?.isDirectory == true,
-                  UUID(uuidString: dir.lastPathComponent) != nil else { continue }
             let key = dir.standardizedFileURL
             let measure = selection.map { $0.media[key] != nil } ?? true
             let measurement = measure ? try measureDirectory(dir, globalSeenIDs: &seenManagedFileIDs) : DirectoryMeasurement()
@@ -444,31 +455,24 @@ public final class LocalStorageManager {
             let records = associationsByContainer[key] ?? []
             var refs: [StorageTaskReference] = []
             var seenRefIDs = Set<String>()
-            var matchedPairs: [(task: ProcessingTask, item: TaskMediaItem)] = []
+            var needsOriginalForTranscription = false
             var fingerprints = Set<String>()
 
             for record in records {
                 fingerprints.insert(record.identity.fingerprint)
                 for pair in itemsByMediaID[record.mediaID] ?? [] {
                     guard let media = pair.item.media, media.matchesContent(of: record.identity) else { continue }
-                    let ref = StorageTaskReference(taskID: pair.task.id, taskTitle: pair.task.title,
-                                                   mediaID: pair.item.id, itemTitle: pair.item.title)
-                    if seenRefIDs.insert(ref.id).inserted {
-                        refs.append(ref)
-                        matchedPairs.append(pair)
-                    }
+                    if seenRefIDs.insert(pair.reference.id).inserted { refs.append(pair.reference) }
+                    // An older copy of the same task may still need the original.
+                    if !pair.item.hasSourceSubtitles && pair.item.status != .completed { needsOriginalForTranscription = true }
                 }
             }
 
             let isActiveLease = snapshot.activeLeases.contains(key)
-            let isQueuedOrRunning = matchedPairs.contains { pair in
-                snapshot.taskContext.protectedTaskID == pair.task.id
-                    || snapshot.scheduledMediaIDs.contains(pair.item.id)
+            let isQueuedOrRunning = refs.contains {
+                snapshot.taskContext.protectedTaskID == $0.taskID || snapshot.scheduledMediaIDs.contains($0.mediaID)
             }
             let isSyncUploading = snapshot.isSyncChanging || !fingerprints.isDisjoint(with: snapshot.uploadingFingerprints)
-            let needsOriginalForTranscription = matchedPairs.contains { pair in
-                !pair.item.hasSourceSubtitles && pair.item.status != .completed && pair.item.media != nil
-            }
 
             let protection: StorageProtectionReason?
             if isActiveLease {
@@ -491,7 +495,7 @@ public final class LocalStorageManager {
                 containerURL: key,
                 fileName: displayName,
                 byteCount: measurement.directoryBytes,
-                modifiedAt: values?.contentModificationDate,
+                modifiedAt: modified,
                 references: refs.sorted { $0.taskTitle.localizedStandardCompare($1.taskTitle) == .orderedAscending },
                 associationRecordURLs: records.map(\.recordURL),
                 fingerprints: fingerprints,
@@ -517,26 +521,8 @@ public final class LocalStorageManager {
         ]
         for (kind, root) in cacheSpecs {
             try Task.checkCancellation()
-            let subdirs: [URL]
-            do {
-                subdirs = try FileManager.default.contentsOfDirectory(
-                    at: root,
-                    includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
-                    options: [.skipsHiddenFiles]
-                )
-            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
-                subdirs = []
-            } catch {
-                subdirs = []
-                categoryScanFailed = true
-                warnings.append("\(root.path)：\(error.localizedDescription)")
-            }
-
-            for dir in subdirs {
+            for (dir, mediaID, modified) in try directories(in: root) {
                 try Task.checkCancellation()
-                let values = try? dir.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey])
-                guard values?.isSymbolicLink != true, values?.isDirectory == true,
-                      let mediaID = UUID(uuidString: dir.lastPathComponent) else { continue }
                 let cacheID = ProcessingCacheEntry.ID(kind: kind, mediaID: mediaID)
                 if let selection, !selection.caches.contains(cacheID), !relatedIDs.contains(mediaID) { continue }
                 let measurement = try measureDirectory(dir, globalSeenIDs: &seenCacheFileIDs)
@@ -548,14 +534,9 @@ public final class LocalStorageManager {
 
                 let pairs = itemsByMediaID[mediaID] ?? []
                 var seenCacheRefs = Set<String>()
-                var refs: [StorageTaskReference] = []
-                for pair in pairs {
-                    let ref = StorageTaskReference(taskID: pair.task.id, taskTitle: pair.task.title,
-                                                   mediaID: pair.item.id, itemTitle: pair.item.title)
-                    if seenCacheRefs.insert(ref.id).inserted { refs.append(ref) }
-                }
+                let refs = pairs.map(\.reference).filter { seenCacheRefs.insert($0.id).inserted }
                 let isQueuedOrRunning = snapshot.scheduledMediaIDs.contains(mediaID)
-                    || pairs.contains { snapshot.taskContext.protectedTaskID == $0.task.id }
+                    || refs.contains { snapshot.taskContext.protectedTaskID == $0.taskID }
                 let protection: StorageProtectionReason?
                 if isQueuedOrRunning {
                     protection = .queuedOrRunning
@@ -570,7 +551,7 @@ public final class LocalStorageManager {
                     id: cacheID,
                     directoryURL: dir.standardizedFileURL,
                     byteCount: measurement.directoryBytes,
-                    modifiedAt: values?.contentModificationDate,
+                    modifiedAt: modified,
                     references: refs.sorted { $0.taskTitle.localizedStandardCompare($1.taskTitle) == .orderedAscending },
                     protectionReason: protection,
                     isUnused: isUnused

@@ -28,25 +28,12 @@ public struct StorageManagementView: View {
     @State private var showCleanUnusedConfirm = false
 
     public init(manager: LocalStorageManager? = nil, onOpenModels: (() -> Void)? = nil) {
-        if let manager {
-            self.manager = manager
-        } else {
-            #if os(macOS)
-            self.manager = LocalStorageManager(
-                library: TaskLibrary.shared,
-                queue: TaskProcessingQueue.shared,
-                syncCoordinator: TaskSyncCoordinator.shared,
-                managedMedia: .shared
-            )
-            #else
-            self.manager = LocalStorageManager(
-                library: IOSTaskLibrary.shared.storage,
-                queue: IOSTaskLibrary.shared.queue,
-                syncCoordinator: TaskSyncCoordinator.shared,
-                managedMedia: .shared
-            )
-            #endif
-        }
+        #if os(macOS)
+        self.manager = manager ?? LocalStorageManager(library: .shared, queue: .shared, syncCoordinator: .shared)
+        #else
+        self.manager = manager ?? LocalStorageManager(library: IOSTaskLibrary.shared.storage,
+                                                      queue: IOSTaskLibrary.shared.queue, syncCoordinator: .shared)
+        #endif
         self.onOpenModels = onOpenModels
     }
 
@@ -268,32 +255,38 @@ public struct StorageManagementView: View {
         return InlineBanner(parts.joined(separator: " "), tone: tone, icon: icon)
     }
 
-    // MARK: - Managed Media
+    // MARK: - Storage sections
+
+    private func selectionBar<ID: Hashable>(_ selection: Binding<Set<ID>>, visible: Set<ID>,
+                                            bytes: @autoclosure () -> Int64, selectAll: String, action: String,
+                                            confirm: @escaping () -> Void) -> some View {
+        let selected = selection.wrappedValue
+        let allSelected = visible.isSubset(of: selected)
+        return HStack {
+            if !selected.isEmpty { Text(formatBytes(bytes())).font(.caption.monospacedDigit()) }
+            Spacer()
+            if !visible.isEmpty {
+                Button(allSelected ? L("取消全选") : selectAll) {
+                    if allSelected { selection.wrappedValue.subtract(visible) }
+                    else { selection.wrappedValue.formUnion(visible) }
+                }
+                .buttonStyle(.borderless).font(.caption)
+            }
+            Button(action, role: .destructive, action: confirm)
+                .buttonStyle(.bordered).controlSize(.small)
+                .disabled(selected.isEmpty || isScanning || isCleaning)
+        }
+    }
 
     private func managedMediaSection(_ inventory: LocalStorageInventory) -> some View {
         let filtered = filteredManagedMedia(inventory.managedMedia)
         let removableIDs = Set(filtered.filter(\.isRemovable).map(\.id))
-        let allSelected = !removableIDs.isEmpty && removableIDs.isSubset(of: selectedMediaURLs)
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                if !selectedMediaURLs.isEmpty { Text(formatBytes(selectedMediaBytes)).font(.caption.monospacedDigit()) }
-                Spacer()
-                if !removableIDs.isEmpty {
-                    Button(allSelected ? L("取消全选") : L("全选可移除")) {
-                        if allSelected { selectedMediaURLs.subtract(removableIDs) }
-                        else { selectedMediaURLs.formUnion(removableIDs) }
-                    }
-                    .buttonStyle(.borderless).font(.caption)
-                }
-                Button(role: .destructive) {
-                    alsoClearCachesOnMediaRemoval = false
-                    showRemoveMediaConfirm = true
-                } label: {
-                    Text(L("移除所选 (\(selectedMediaURLs.count))"))
-                }
-                .buttonStyle(.bordered).controlSize(.small)
-                .disabled(selectedMediaURLs.isEmpty || isScanning || isCleaning)
+            selectionBar($selectedMediaURLs, visible: removableIDs, bytes: selectedMediaBytes,
+                         selectAll: L("全选可移除"), action: L("移除所选 (\(selectedMediaURLs.count))")) {
+                alsoClearCachesOnMediaRemoval = false
+                showRemoveMediaConfirm = true
             }
 
             if inventory.managedMedia.isEmpty {
@@ -321,39 +314,22 @@ public struct StorageManagementView: View {
                 }
                 StorageRows(count: filtered.count) { limit in
                     ForEach(filtered.prefix(limit)) { entry in
-                        managedMediaRow(entry)
+                        storageRow(id: entry.id, selection: $selectedMediaURLs, title: entry.fileName,
+                                   detail: L("本地副本"), bytes: entry.byteCount, references: entry.references,
+                                   unused: entry.isUnused, protection: entry.protectionReason)
                     }
                 }
             }
         }
     }
 
-    private func managedMediaRow(_ entry: ManagedMediaStorageEntry) -> some View {
-        storageRow(id: entry.id, selection: $selectedMediaURLs, title: entry.fileName,
-                   detail: L("本地副本"), bytes: entry.byteCount, references: entry.references,
-                   unused: entry.isUnused, protection: entry.protectionReason)
-    }
-
     private func processingCachesSection(_ inventory: LocalStorageInventory) -> some View {
         let removableIDs = Set(inventory.processingCaches.filter(\.isRemovable).map(\.id))
-        let allSelected = !removableIDs.isEmpty && removableIDs.isSubset(of: selectedCacheIDs)
 
         return VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                if !selectedCacheIDs.isEmpty { Text(formatBytes(selectedCacheBytes)).font(.caption.monospacedDigit()) }
-                Spacer()
-                if !removableIDs.isEmpty {
-                    Button(allSelected ? L("取消全选") : L("全选可清理")) {
-                        if allSelected { selectedCacheIDs.subtract(removableIDs) }
-                        else { selectedCacheIDs.formUnion(removableIDs) }
-                    }
-                    .buttonStyle(.borderless).font(.caption)
-                }
-                Button(role: .destructive) { showClearCachesConfirm = true } label: {
-                    Text(L("清理所选 (\(selectedCacheIDs.count))"))
-                }
-                .buttonStyle(.bordered).controlSize(.small)
-                .disabled(selectedCacheIDs.isEmpty || isScanning || isCleaning)
+            selectionBar($selectedCacheIDs, visible: removableIDs, bytes: selectedCacheBytes,
+                         selectAll: L("全选可清理"), action: L("清理所选 (\(selectedCacheIDs.count))")) {
+                showClearCachesConfirm = true
             }
 
             Text(L("清理音频提取或转写缓存后，若后续重新处理，可能需要重新提取音频或再次调用收费转写服务。"))
@@ -364,18 +340,14 @@ public struct StorageManagementView: View {
             } else {
                 StorageRows(count: inventory.processingCaches.count) { limit in
                     ForEach(inventory.processingCaches.prefix(limit)) { entry in
-                        cacheRow(entry)
+                        storageRow(id: entry.id, selection: $selectedCacheIDs,
+                                   title: entry.kind == .audioExtraction ? L("音频提取缓存") : L("转写缓存"),
+                                   detail: entry.references.first?.itemTitle, bytes: entry.byteCount,
+                                   references: entry.references, unused: entry.isUnused, protection: entry.protectionReason)
                     }
                 }
             }
         }
-    }
-
-    private func cacheRow(_ entry: ProcessingCacheEntry) -> some View {
-        storageRow(id: entry.id, selection: $selectedCacheIDs,
-                   title: entry.kind == .audioExtraction ? L("音频提取缓存") : L("转写缓存"),
-                   detail: entry.references.first?.itemTitle, bytes: entry.byteCount,
-                   references: entry.references, unused: entry.isUnused, protection: entry.protectionReason)
     }
 
     // MARK: - Unused Files Subset

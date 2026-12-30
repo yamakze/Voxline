@@ -414,6 +414,24 @@ struct LocalStorageManagerTests {
         #expect(reopened.task(for: recTask.id)?.items.first?.checkpoint == recTask.items[0].checkpoint)
     }
 
+    @Test func unfinishedCopyStillProtectsMediaWhenItsReferenceIsAlreadyListed() async throws {
+        let fixture = try Fixture()
+        defer { fixture.cleanup() }
+        let (_, file, identity) = try fixture.makeManagedFile(name: "pending.mp4", bytes: 2048,
+                                                               fingerprint: String(repeating: "a", count: 64))
+        let (completed, item) = try fixture.makeSettledTask(title: "Video", identity: identity)
+        var pending = completed
+        try pending.useSpeechRecognition(mediaID: item.id, comparedTo: item)
+        try fixture.library.save(pending)
+        fixture.library.register(completed, at: fixture.library.defaultURL(for: completed.id))
+        try await fixture.mediaStore.save(mediaID: item.id, identity: identity, url: file)
+
+        let inventory = try await fixture.manager.scan()
+        let entry = try #require(inventory.managedMedia.first)
+        #expect(entry.references.count == 1)
+        #expect(entry.protectionReason == .incompleteTranscription)
+    }
+
     @Test func mergesReferencesAcrossMultipleDocumentVersionsOfSameTaskIDAndDefaultInitSharesLeases() async throws {
         let fixture = try Fixture()
         defer { fixture.cleanup() }

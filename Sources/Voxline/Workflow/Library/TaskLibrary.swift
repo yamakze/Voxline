@@ -138,18 +138,6 @@ public final class TaskLibrary {
         finishSavedTask(task, previous: previous, at: targetURL, publication: publication)
     }
 
-    private func reclaimMediaIfNeeded(previous: ProcessingTask?, current: ProcessingTask, excluding targetURL: URL) {
-        guard let previous, previous.items.map(\.media) != current.items.map(\.media)
-            || previous.items.map(\.id) != current.items.map(\.id) else { return }
-        let byID = Dictionary(uniqueKeysWithValues: current.items.map { ($0.id, $0) })
-        let removed = Set(previous.items.compactMap { item -> UUID? in
-            guard let next = byID[item.id] else { return item.id }
-            return item.media != nil && next.media != item.media ? item.id : nil
-        })
-        guard !removed.isEmpty else { return }
-        scheduleReclaimRemovedMedia(removed, excluding: targetURL)
-    }
-
     private func scheduleReclaimRemovedMedia(_ ids: Set<UUID>, excluding url: URL) {
         pendingReclaimIDs.formUnion(ids)
         reclaimWork?.cancel()
@@ -196,11 +184,29 @@ public final class TaskLibrary {
     private func finishSavedTask(_ task: ProcessingTask, previous: ProcessingTask?, at targetURL: URL,
                                  publication: PublicationPolicy) {
         register(task, at: targetURL)
+        let sameMedia = previous?.items.elementsEqual(task.items, by: { $0.media == $1.media }) == true
         if let documents = sharedDocuments, documents.contains(targetURL) {
-            if previous?.items.map(\.media) != task.items.map(\.media) { onMediaSourcesSaved?(task) }
+            if !sameMedia { onMediaSourcesSaved?(task) }
             if documents.savesCheckpointsLocally { scheduleSharedPublication(policy: publication) }
         }
-        reclaimMediaIfNeeded(previous: previous, current: task, excluding: targetURL)
+        guard let previous, !sameMedia || !previous.items.elementsEqual(task.items, by: { $0.id == $1.id }) else { return }
+        let byID = Dictionary(uniqueKeysWithValues: task.items.lazy.map { ($0.id, $0) })
+        let removed = Set(previous.items.compactMap { item -> UUID? in
+            guard let next = byID[item.id] else { return item.id }
+            return item.media != nil && next.media != item.media ? item.id : nil
+        })
+        if !removed.isEmpty { scheduleReclaimRemovedMedia(removed, excluding: targetURL) }
+    }
+
+    /// After a failed worker commit the interrupted state must remain visible even if the snapshot also fails.
+    func interruptWorker(taskID: UUID) throws {
+        guard var interrupted = task(for: taskID) else { return }
+        interrupted.interruptRunningItems()
+        do { try save(interrupted) }
+        catch {
+            register(interrupted, at: url(for: taskID))
+            throw error
+        }
     }
 
     /// Triggers original media upload after a local re-association even when the document identity did not change.
