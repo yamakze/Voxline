@@ -97,19 +97,26 @@ public struct SubtitleTimeline: Sendable {
         return intervals[lower - 1]
     }
 
-    public func cueIndices(overlappingStart start: Int64, end: Int64) -> [Int] {
+    /// Start at the first interval still visible at or after the requested time.
+    public func intervals(fromMilliseconds start: Int64) -> ArraySlice<SubtitleDisplayInterval> {
         var lower = 0, upper = intervals.count
         while lower < upper {
             let middle = (lower + upper) >> 1
             if intervals[middle].endMilliseconds <= start { lower = middle + 1 } else { upper = middle }
         }
-        guard lower < intervals.count, intervals[lower].startMilliseconds < end else { return [] }
+        return intervals[lower...]
+    }
+
+    public func cueIndices(overlappingStart start: Int64, end: Int64) -> [Int] {
+        let intervals = intervals(fromMilliseconds: start)
+        var lower = intervals.startIndex
+        guard lower < intervals.endIndex, intervals[lower].startMilliseconds < end else { return [] }
         let next = lower + 1
-        if next == intervals.count || intervals[next].startMilliseconds >= end {
+        if next == intervals.endIndex || intervals[next].startMilliseconds >= end {
             return intervals[lower].cueIndices
         }
         var indices = Set<Int>()
-        while lower < intervals.count, intervals[lower].startMilliseconds < end {
+        while lower < intervals.endIndex, intervals[lower].startMilliseconds < end {
             indices.formUnion(intervals[lower].cueIndices)
             lower += 1
         }

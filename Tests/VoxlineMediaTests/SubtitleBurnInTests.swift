@@ -81,6 +81,8 @@ struct SubtitleBurnInTests {
             try await SubtitleBurnInExporter.export(plan, to: url, codec: .h264, quality: .original,
                 sampleStart: trial ? 2 : nil, languageTag: "en") { progress.append($0) }
             #expect(progress.last == 1 && progress == progress.sorted())
+            // The remux starts before publication, with no more frames left to encode.
+            #expect(progress.contains { $0 < 1 && plan.encodingFraction(at: $0) == nil })
             let asset = AVURLAsset(url: url)
             let video = try #require(try await asset.loadTracks(withMediaType: .video).first)
             #expect(try await video.load(.naturalSize) == plan.renderSize)

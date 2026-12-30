@@ -65,6 +65,12 @@ public final class SubtitleBurnInPlan {
     private let source: AVURLAsset
     private var originalComposition: AVVideoComposition?
     fileprivate let captions: VideoExportCaptions?
+    fileprivate var encodingWeight: Double { captions == nil ? 1 : 0.95 }
+
+    /// The final remux advances file progress without encoding more frames.
+    public func encodingFraction(at progress: Double) -> Double? {
+        captions != nil && progress >= encodingWeight ? nil : progress / encodingWeight
+    }
     private let hasScopedAccess: Bool
     private var accessReleased = false
     private let mediaLease: ManagedMediaLease?
@@ -263,10 +269,22 @@ public enum SubtitleBurnInExporter {
         session.audioMix = audioMix
         let temporary = plan.captions == nil ? outputFile.temporaryURL :
             outputFile.temporaryURL.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".mp4")
-        let encodingWeight = plan.captions == nil ? 1.0 : 0.95
+        let encodingWeight = plan.encodingWeight
+        let instruction = plan.videoComposition.instructions.first as? EnhancementInstruction
+        instruction?.renderedTime?.withLock { $0 = .invalid }
         let monitor = Task { @MainActor in
+            var lastFraction = 0.0
             for await state in session.states(updateInterval: 0.2) {
-                if case .exporting(let value) = state, !Task.isCancelled { progress(value.fractionCompleted * encodingWeight) }
+                guard case .exporting(let value) = state, !Task.isCancelled else { continue }
+                var fraction = value.fractionCompleted
+                if let time = instruction?.renderedTime?.withLock({ $0 }) {
+                    guard time.isNumeric else { continue }
+                    fraction = (time - exportRange.start).seconds / exportRange.duration.seconds
+                }
+                // Only remux and publication may announce their respective boundaries.
+                guard fraction > lastFraction, fraction < 1 else { continue }
+                lastFraction = fraction
+                progress(fraction * encodingWeight)
             }
         }
         let cancelExport: @MainActor @Sendable () -> Void = { session.cancelExport() }

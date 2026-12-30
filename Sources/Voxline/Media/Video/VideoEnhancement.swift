@@ -94,6 +94,8 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
     enum Mode { case playback, export(downloadModel: Bool) }
     let overlay: (@Sendable (CIImage, Double) throws -> CIImage)?
     let context: CIContext
+    // AVAssetExportSession can report input completion while super-resolution is still rendering.
+    let renderedTime: Mutex<CMTime>?
     private let pending = Mutex<Task<Void, Never>?>(nil)
     private let filters: [any NativeFrameFilter]
     private var lastBatch: CompositionBatch?
@@ -114,6 +116,7 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
             .concatenating(preferred)
             .concatenating(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: -bounds.minX, ty: bounds.maxY))
             .concatenating(CGAffineTransform(scaleX: size.width / bounds.width, y: size.height / bounds.height))
+        if case .export = mode { renderedTime = Mutex(.invalid) } else { renderedTime = nil }
         self.overlay = overlay
         context = CIContext(options: [.cacheIntermediates: false])
         self.options = options
@@ -171,6 +174,7 @@ final class EnhancementInstruction: NSObject, AVVideoCompositionInstructionProto
         }
         let rendered = try overlay?(image, time.seconds) ?? image
         context.render(rendered, to: output)
+        renderedTime?.withLock { $0 = time }
         request.finish(withComposedVideoFrame: output)
     }
 

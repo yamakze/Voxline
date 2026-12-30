@@ -13,7 +13,7 @@ SUITES = {
     "workflow": ["MEDIA", "EDITS"],
     "download": ["LIVE_URL", "LIVE_ENDPOINT", "LIVE_DOWNLOAD", "LATENCY_MS", "RATE_MIB"],
     "playback": ["MEDIA", "HEIGHT", "UI", "APPLE"],
-    "video": ["MEDIA", "HEIGHT", "CODEC", "APPLE", "INTERPOLATE", "FULL", "REFERENCE"],
+    "video": ["MEDIA", "HEIGHT", "CODEC", "APPLE", "INTERPOLATE", "FULL", "REFERENCE", "VIDEO_MODE"],
     "speech": ["ENGINE", "MODEL", "LEVEL_SPEECH"],
 }
 
@@ -35,7 +35,8 @@ def parameters(suite, env):
     if "MEDIA" in env:
         options.pop("HEIGHT", None)
     if suite in ("video", "playback") and "MEDIA" not in env:
-        options["pattern"] = "ramp-stripes-moving-board-30fps-6s"
+        length = env.get("VIDEO_SECONDS", "6") if suite == "video" else "6"
+        options["pattern"] = f"ramp-stripes-moving-board-30fps-{length}s"
     if "MEDIA" in SUITES[suite]:
         options["mediaSHA256"] = fingerprint(Path(options.pop("MEDIA", "Tests/VoxlineMediaTests/Fixtures/multi-audio.mov")))
     if "REFERENCE" in options:
@@ -100,6 +101,8 @@ def main():
     for key in ("APPLE", "INTERPOLATE", "UI", "LEVEL_SPEECH", "FULL", "LIVE_DOWNLOAD"):
         if env.setdefault(key, "0") not in ("0", "1"):
             sys.exit(f"Expected {key}=0 or 1")
+    if "VIDEO_SECONDS" in env and ("MEDIA" in env or not env["VIDEO_SECONDS"].isdecimal() or int(env["VIDEO_SECONDS"]) < 6):
+        sys.exit("VIDEO_SECONDS requires synthetic input and at least 6 seconds")
     if env.setdefault("HEIGHT", "480") not in ("480", "720", "1080"):
         sys.exit("HEIGHT must be 480, 720 or 1080")
     if env.setdefault("CODEC", "h264") not in ("h264", "hevc"):

@@ -100,24 +100,10 @@ public enum SubtitleEmbeddingExporter {
         subtitles.naturalSize = CGSize(width: displaySize.width, height: max(1, displaySize.height * 0.15))
         guard writer.canAdd(subtitles) else { throw SubtitleEmbeddingError.unsupportedFormat }
         writer.add(subtitles)
-        // Explicit empty samples clear captions in gaps and before the first cue.
-        var samples: [CMSampleBuffer] = []
-        var previousEnd: Int64 = 0
+        // Materialize only the sample the writer can accept, including explicit gaps.
         let length = Int64((duration.seconds * 1000).rounded())
-        for interval in captions.timeline.intervals {
-            let start = max(0, interval.startMilliseconds - startMilliseconds)
-            let end = min(length, interval.endMilliseconds - startMilliseconds)
-            guard start < end else { continue }
-            if start > previousEnd {
-                samples.append(try textSample("", start: previousEnd, end: start, format: format))
-            }
-            let text = interval.cueIndices.map { captions.texts[$0] }.joined(separator: "\n")
-            samples.append(try textSample(text, start: start, end: end, format: format))
-            previousEnd = end
-        }
-        if previousEnd < length {
-            samples.append(try textSample("", start: previousEnd, end: length, format: format))
-        }
+        var intervals = captions.timeline.intervals(fromMilliseconds: startMilliseconds)
+        var subtitleTime: Int64 = 0
         do {
             await progress(0)
             try Task.checkCancellation()
@@ -125,13 +111,12 @@ public enum SubtitleEmbeddingExporter {
             writer.startSession(atSourceTime: .zero)
             guard reader.startReading() else { throw reader.error ?? SubtitleEmbeddingError.unsupportedFormat }
             var ended = Set<Int>()
-            var subtitleIndex = 0
             let clock = ContinuousClock()
             var lastPublication = clock.now
             var lastProgress: Double = 0
             var audioPriming = CMTime.zero
             var audioStarted = false
-            while ended.count < pairs.count || subtitleIndex < samples.count {
+            while ended.count < pairs.count || subtitleTime < length {
                 try Task.checkCancellation()
                 var advanced = false
                 for (index, pair) in pairs.enumerated() where !ended.contains(index) && pair.1.isReadyForMoreMediaData {
@@ -160,10 +145,21 @@ public enum SubtitleEmbeddingExporter {
                     } else { pair.1.markAsFinished(); ended.insert(index) }
                     advanced = true
                 }
-                if subtitleIndex < samples.count, subtitles.isReadyForMoreMediaData {
-                    guard subtitles.append(samples[subtitleIndex]) else { throw writer.error ?? SubtitleEmbeddingError.invalidOutput }
-                    subtitleIndex += 1
-                    if subtitleIndex == samples.count { subtitles.markAsFinished() }
+                if subtitleTime < length, subtitles.isReadyForMoreMediaData {
+                    let end: Int64
+                    let text: String
+                    if let interval = intervals.first, interval.startMilliseconds - startMilliseconds <= subtitleTime {
+                        end = min(length, interval.endMilliseconds - startMilliseconds)
+                        text = interval.cueIndices.map { captions.texts[$0] }.joined(separator: "\n")
+                        intervals.removeFirst()
+                    } else {
+                        end = min(length, intervals.first.map { $0.startMilliseconds - startMilliseconds } ?? length)
+                        text = ""
+                    }
+                    let sample = try textSample(text, start: subtitleTime, end: end, format: format)
+                    guard subtitles.append(sample) else { throw writer.error ?? SubtitleEmbeddingError.invalidOutput }
+                    subtitleTime = end
+                    if subtitleTime == length { subtitles.markAsFinished() }
                     advanced = true
                 }
                 guard writer.status == .writing else { throw writer.error ?? SubtitleEmbeddingError.invalidOutput }

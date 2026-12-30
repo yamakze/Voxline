@@ -29,7 +29,8 @@ extension Benchmark {
             let source = AVURLAsset(url: media)
             let composition = AVMutableComposition()
             let range = CMTimeRange(start: .zero, duration: CMTime(seconds: 1, preferredTimescale: 600))
-            for index in 0..<6 {
+            let seconds = try #require(Int(env["SUITE"] == "video" ? env["VIDEO_SECONDS"] ?? "6" : "6"))
+            for index in 0..<seconds {
                 try await composition.insertTimeRange(range, of: source, at: CMTime(value: Int64(index), timescale: 1))
             }
             url = directory.appending(path: "source.mov")
@@ -69,15 +70,20 @@ extension Benchmark {
         let codec = try #require(BurnInCodec(rawValue: env["CODEC"] ?? "h264"))
         let source = try #require(item.media)
         let time = min(500, source.durationMilliseconds / 2)
-        let subtitles = directory.appending(path: "subtitles.mp4")
-        try await measureIO("remux") {
-            try await SubtitleEmbeddingExporter.export(item: item, kind: .source, to: subtitles, mediaStore: store)
-        }
         var modes = ["baseline", "core2x", "core2xEmbed", "burnIn"]
-        if env["APPLE"] == "1" { modes += ["video4x", "image4x"] }
+        if env["APPLE"] == "1" { modes += ["video4x", "video4xEmbed", "video4xBurn", "image4x"] }
         if env["INTERPOLATE"] == "1" {
             modes.append("fps60")
             if env["APPLE"] == "1" { modes.append("video4x60") }
+        }
+        if let mode = env["VIDEO_MODE"] {
+            try #require(modes.contains(mode), "Mode unavailable. Check APPLE and INTERPOLATE. Available: \(modes)")
+            modes = [mode]
+        } else {
+            let subtitles = directory.appending(path: "subtitles.mp4")
+            try await measureIO("remux") {
+                try await SubtitleEmbeddingExporter.export(item: item, kind: .source, to: subtitles, mediaStore: store)
+            }
         }
         let referenceGenerator: AVAssetImageGenerator? = env["REFERENCE"].map { path in
             let generator = AVAssetImageGenerator(asset: AVURLAsset(url: URL(filePath: path)))
@@ -98,6 +104,8 @@ extension Benchmark {
         }
         let previewReference = try await referenceImage(at: CMTime(value: time, timescale: 1000))
         for mode in modes {
+            let embedded = mode.hasSuffix("Embed")
+            let burned = mode == "burnIn" || mode.hasSuffix("Burn")
             var options = BurnInOptions()
             options.kind = .source
             options.codec = codec
@@ -116,7 +124,7 @@ extension Benchmark {
                 }
                 settings.interpolate = mode.hasSuffix("60")
                 enhancement.settings = settings
-                enhancement.subtitles = mode == "core2xEmbed" ? .embedded : .none
+                enhancement.subtitles = embedded ? .embedded : burned ? .burnedIn : .none
                 options.enhancement = enhancement
             }
             let plan = try await measure(mode + ".plan") {
@@ -127,7 +135,7 @@ extension Benchmark {
             values[mode + ".height"] = plan.renderSize.height
             let image = try await measure(mode + ".preview.first") { try await plan.preview(atMilliseconds: time) }
             _ = try await measure(mode + ".preview.next") { try await plan.preview(atMilliseconds: time / 2) }
-            let scoresQuality = mode != "burnIn" && mode != "core2xEmbed"
+            let scoresQuality = !burned
             if let previewReference, scoresQuality {
                 let metrics = try compareLuma(image, reference: previewReference)
                 values[mode + ".SSIM"] = metrics.ssim
@@ -142,7 +150,7 @@ extension Benchmark {
             let seconds = min(5, plan.duration.seconds)
             let asset = AVURLAsset(url: trial)
             let track = try #require(try await asset.loadTracks(withMediaType: .video).first)
-            if mode == "core2xEmbed" {
+            if embedded {
                 try #require(try await asset.loadTracks(withMediaType: .subtitle).count == 1)
             }
             let cursor = try #require(track.makeSampleCursorAtFirstSampleInDecodeOrder())
@@ -178,9 +186,22 @@ extension Benchmark {
             }
             if env["FULL"] == "1" {
                 let full = directory.appending(path: mode + "-full.mp4")
+                var remuxStart: ContinuousClock.Instant?
                 try await measureIO(mode + ".full") {
-                    try await SubtitleBurnInExporter.export(plan, to: full, codec: codec, quality: .original) { _ in }
+                    try await SubtitleBurnInExporter.export(plan, to: full, codec: codec, quality: .original) { progress in
+                        if remuxStart == nil && plan.encodingFraction(at: progress) == nil { remuxStart = .now }
+                    }
                 }
+                let movie = AVURLAsset(url: full)
+                if embedded {
+                    let start = try #require(remuxStart)
+                    values[mode + ".full.remux.ms"] = start.duration(to: .now).milliseconds
+                    try #require(try await movie.loadTracks(withMediaType: .subtitle).count == 1)
+                }
+                let duration = try await movie.load(.duration).seconds
+                try #require(abs(duration - plan.duration.seconds) < 0.5)
+                values[mode + ".full.speed"] = 1000 * duration / values[mode + ".full.ms"]!
+                values[mode + ".full.MiB"] = Double(try #require(full.resourceValues(forKeys: [.fileSizeKey]).fileSize)) / 1048576
                 values[mode + ".estimateError.pct"] = 100 * (values[mode + ".estimate.ms"]! / values[mode + ".full.ms"]! - 1)
                 try FileManager.default.removeItem(at: full)
             }
