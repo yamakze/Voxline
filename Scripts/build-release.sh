@@ -14,7 +14,7 @@ case "$mode" in adhoc|notarized) ;; *) echo "Use --help." >&2; exit 2 ;; esac
 if (( $# > 2 )); then echo "Too many arguments; use --help." >&2; exit 2; fi
 export VOXLINE_BUILD_VERSION
 VOXLINE_BUILD_VERSION=$(python3 Scripts/lib/build-metadata.py version)
-output="$PWD/dist/release"
+output="${VOXLINE_DIST:-dist}/release"
 work="$PWD/.build/packaging/release"
 mkdir -p "$output" "$work"
 if [[ "$platform" != ios ]]; then

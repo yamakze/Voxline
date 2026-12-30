@@ -79,17 +79,15 @@ jobs:
           ref: ${{ needs.notes.outputs.revision }}
           persist-credentials: false
       - name: Select Xcode toolchain
-        run: |
-          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
-            echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
-          fi
+        id: toolchain
+        run: bash Scripts/ci-xcode.sh
       - name: Cache SwiftPM and iOS build
         uses: actions/cache@v4
         with:
           path: .build
-          key: ${{ runner.os }}-release-build-${{ hashFiles('Package.resolved') }}
+          key: ${{ runner.os }}-release-build-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
-            ${{ runner.os }}-release-build-
+            ${{ runner.os }}-release-build-${{ steps.toolchain.outputs.xcode }}-
       - name: Test core workflows
         timeout-minutes: 10
         run: make test

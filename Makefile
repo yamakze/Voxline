@@ -3,10 +3,12 @@ SCENE ?= tasks
 SHOT ?= after
 SIMULATOR_UDID ?=
 
-.PHONY: help build run lint test ios ios-run ipa release clean ios-ui ios-test ios-ui-test ios-shot ios-ui-clean ios-scene
+.PHONY: help build run lint test test-hardware preflight ios ios-run ipa release clean ios-ui ios-test ios-ui-test ios-shot ios-ui-clean ios-scene
 help:
 	@echo 'make build/run       Build or launch the Mac app (CONFIGURATION=debug|release)'
-	@echo 'make test            Run core workflow tests'
+	@echo 'make test            Core tests (FILTER=SuiteName QUIET=1)'
+	@echo 'make test-hardware   Native frame processing with installed Apple model'
+	@echo 'make preflight       Local release checks and packages in tmp/preflight'
 	@echo 'make benchmark       Run Release benchmarks (SUITE=all|video|workflow|download|playback|speech, RUNS=3)'
 	@echo 'make lint            Check Swift module boundaries'
 	@echo 'make ios/ios-run     Build or launch the iPhone 17e Simulator (SIMULATOR_UDID=...)'
@@ -33,13 +35,18 @@ lint:
 	printf '%s\n' "$$manifest" | \
 	"$$toolchain/swift" -I "$$host" -L "$$host" -Xlinker -rpath -Xlinker "$$host" Scripts/check-module-boundaries.swift
 test: lint
-	python3 Tests/Distribution/test_altstore.py
-	swift test --no-parallel --filter 'VoxlineCoreTests|VoxlineMediaTests|VoxlineTranslationTests|VoxlineWorkflowTests|VoxlineAppTests|VoxlineWhisperKitTests|VoxlineBenchmarks'
+	@bash Scripts/test.sh mac
+test-hardware:
+	@$(MAKE) test VOXLINE_TEST_APPLE_SR=1 FILTER=SubtitleBurnInTests
+preflight:
+	@bash Scripts/preflight.sh
 ios:
 	Scripts/build-ios.sh simulator $(CONFIGURATION)
 ios-run:
 	Scripts/compile_and_run_ios.sh "$(SIMULATOR_UDID)" $(CONFIGURATION)
-ios-ui ios-scene ios-test ios-ui-test ios-shot ios-ui-clean:
+ios-test ios-ui-test:
+	@bash Scripts/test.sh "$@" "$(SIMULATOR_UDID)"
+ios-ui ios-scene ios-shot ios-ui-clean:
 	@Scripts/compile_and_run_ios.sh "$(SIMULATOR_UDID)" debug "$@" "$(SCENE)" "$(SHOT)"
 ipa:
 	Scripts/build-ios-ipa.sh release

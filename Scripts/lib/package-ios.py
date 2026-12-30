@@ -1,6 +1,7 @@
 """Package the device build without carrying macOS extended attributes."""
 import hashlib
 import json
+import os
 import plistlib
 import subprocess
 import sys
@@ -14,7 +15,7 @@ info = plistlib.loads((app / "Info.plist").read_bytes())
 if info["CFBundleIdentifier"] != "dev.voxline.ios":
     raise SystemExit("IPA Bundle ID changed; refusing to replace the existing package")
 root = Path(__file__).resolve().parents[2]
-output = root / "dist" / "ios"
+output = root / os.environ.get("VOXLINE_DIST", "dist") / "ios"
 output.mkdir(parents=True, exist_ok=True)
 workspace = root / ".build" / "packaging" / "ios"
 workspace.mkdir(parents=True, exist_ok=True)

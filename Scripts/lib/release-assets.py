@@ -10,7 +10,8 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 root = Path(__file__).resolve().parents[2]
-output = root / "dist" / "release"
+dist = root / os.environ.get("VOXLINE_DIST", "dist")
+output = dist / "release"
 workspace = root / ".build" / "packaging" / "release"
 workspace.mkdir(parents=True, exist_ok=True)
 output.mkdir(parents=True, exist_ok=True)
@@ -41,7 +42,7 @@ elif command == "ios" and len(sys.argv) == 2:
         raise SystemExit("iOS application version does not match Version.xcconfig")
     destination = output / f"Voxline-iOS-{version}.ipa"
     temporary = destination.with_suffix(".ipa.tmp")
-    shutil.copy2(root / "dist" / "ios" / "Voxline-unsigned.ipa", temporary)
+    shutil.copy2(dist / "ios" / "Voxline-unsigned.ipa", temporary)
     temporary.replace(destination)
 elif command == "appcast" and len(sys.argv) == 4:
     tag, notes = sys.argv[2], Path(sys.argv[3])

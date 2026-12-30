@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.9.2 - 2026-12-30
+
+- During video encoding, view the average processing speed and estimated time left. The final subtitle embedding step is shown separately.
+- Embed subtitles as the video is written to avoid buffering all subtitle samples in memory.
+- Keep local media protected if another copy of the same task still needs it for transcription.
+
+---
+
+- 视频编码时显示平均处理倍速和预计剩余时间，最后的字幕内封阶段单独提示。
+- 内封字幕时按需写入字幕样本，减少长视频的内存占用。
+- 同一任务的其他副本仍需转写时，保留对应本地媒体的删除保护。
+
 ## 1.9.1 - 2026-12-30
 
 **Upgrading from 1.8.1?** The Mac app requires macOS 26 or later. Let task changes finish syncing on all devices before updating.

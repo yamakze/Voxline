@@ -39,11 +39,22 @@ if [[ -n "${VOXLINE_UI_ACTION:-}" ]]; then
         actions=(test -parallel-testing-enabled NO
             -resultBundlePath "$PWD/.build/ios/ui/Test.xcresult")
         case "${IOS_TEST_SCOPE:-all}" in
-            all) ;;
-            unit) actions+=(-only-testing:VoxlineIOSTests) ;;
-            ui) actions+=(-only-testing:VoxlineIOSUITests) ;;
+            all) target= ;;
+            unit) target=VoxlineIOSTests ;;
+            ui) target=VoxlineIOSUITests ;;
             *) echo "Expected IOS_TEST_SCOPE=all, unit or ui" >&2; exit 2 ;;
         esac
+        if [[ -n "${FILTER:-}" ]]; then
+            if [[ "$FILTER" == VoxlineIOS*Tests/* ]]; then
+                target="$FILTER"
+            elif [[ -n "$target" ]]; then
+                target="$target/$FILTER"
+            else
+                echo "Use FILTER=VoxlineIOSTests/Suite or FILTER=VoxlineIOSUITests/Suite" >&2
+                exit 2
+            fi
+        fi
+        if [[ -n "$target" ]]; then actions+=("-only-testing:$target"); fi
     else
         signing_arguments+=(VOXLINE_UI_SUFFIX=.preview)
     fi

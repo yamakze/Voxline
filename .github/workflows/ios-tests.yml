@@ -26,16 +26,8 @@ jobs:
           ref: ${{ inputs.revision }}
           persist-credentials: false
       - name: Select Xcode toolchain
-        run: |
-          if [[ -d /Applications/Xcode_26.2.app/Contents/Developer ]]; then
-            echo 'DEVELOPER_DIR=/Applications/Xcode_26.2.app/Contents/Developer' >> "$GITHUB_ENV"
-          fi
-      - name: Show toolchain
         id: toolchain
-        run: |
-          xcodebuild -version
-          swift --version
-          echo "xcode=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+        run: bash Scripts/ci-xcode.sh
       - name: Cache simulator dependencies or build
         if: inputs.cache-mode != 'off'
         uses: actions/cache@v4
