@@ -125,7 +125,14 @@ if [[ "$action" != ios-run ]]; then
         exec Scripts/clean.sh simulator
     fi
 fi
-open -a Simulator --args -CurrentDeviceUDID "$device_id"
+developer_dir=$(xcode-select -p)
+if [[ -d "$developer_dir/Applications/Simulator.app" ]]; then
+    open -a "$developer_dir/Applications/Simulator.app" --args -CurrentDeviceUDID "$device_id"
+elif [[ -d "$(dirname "$developer_dir")/Applications/DeviceHub.app" ]]; then
+    open -a "$(dirname "$developer_dir")/Applications/DeviceHub.app"
+else
+    open -a Simulator --args -CurrentDeviceUDID "$device_id"
+fi
 xcrun simctl install "$device_id" "$app_bundle"
 # Replacing the installed app preserves its sandbox data; launch terminates an old instance.
 if [[ "$action" != ios-run ]]; then
