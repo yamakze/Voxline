@@ -194,7 +194,10 @@ struct SubtitleBurnInTests {
         _ = try await plan.preview(atMilliseconds: 1100)
     }
 
-    @Test(.enabled(if: VideoEnhancement.supportsInterpolation)) func interpolatedMovieUsesRealIntermediateFrames() async throws {
+    @Test(.enabled(if: VideoEnhancement.supportsInterpolation),
+          .disabled(if: ProcessInfo.processInfo.environment["RUNNER_ENVIRONMENT"] == "github-hosted",
+                    "Hosted macOS VMs advertise frame conversion but fail during VTFrameProcessor submission."))
+    func interpolatedMovieUsesRealIntermediateFrames() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let store = LocalMediaStore(directory: root.appending(path: "access"))
@@ -405,7 +408,9 @@ struct SubtitleBurnInTests {
         let preview = try await plan.preview(atMilliseconds: 2500)
         #expect(preview.height > preview.width)
         let destination = directory.appendingPathComponent("portrait.mp4")
-        try await SubtitleBurnInExporter.export(plan, to: destination, codec: options.codec, quality: options.quality) { _ in }
+        // Encode only the preview window. Keep the full movie for cancellation during overwrite.
+        try await SubtitleBurnInExporter.export(plan, to: destination, codec: options.codec, quality: options.quality,
+                                                sampleStart: 0) { _ in }
         let image = try await Self.outputFrame(destination, milliseconds: 2500)
         #expect(image.width == preview.width && image.height == preview.height)
         let asset = AVURLAsset(url: destination)
