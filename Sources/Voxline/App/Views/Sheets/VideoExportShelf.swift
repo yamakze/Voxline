@@ -38,16 +38,28 @@ struct SubtitleKindPicker: View {
 
 struct VideoExportProgress: View {
     let session: MediaExportSession
-    let label: String
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             ProgressView(value: session.progress)
             HStack {
-                Text(label).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Text(session.progress, format: .percent.precision(.fractionLength(0)))
+                if let media = session.item.media, session.progress > 0, session.exportElapsed >= 2 {
+                    if let fraction = session.passthrough ? session.progress : session.plan?.encodingFraction(at: session.progress) {
+                        let speed = Double(media.durationMilliseconds) / 1000 * fraction / session.exportElapsed
+                        let remaining = session.exportElapsed * (1 - fraction) / fraction
+                        Text(L("预计剩余 \(TimecodeFormatter.formatDuration(seconds: remaining.rounded(.up)))"))
+                        Text("\(speed, specifier: "%.2f")×")
+                    } else {
+                        Text(L("正在内封字幕…"))
+                    }
+                } else {
+                    Text(L("正在导出视频…"))
+                }
                 Spacer()
                 Button(L("取消")) { session.cancel() }.controlSize(.small)
             }
+            .font(.caption.monospacedDigit())
         }
     }
 }

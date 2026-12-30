@@ -153,7 +153,7 @@ final class ProofreadingSession {
 
     @discardableResult
     func retranslate(_ cues: [SubtitleCue], taskID: UUID, mediaID: UUID, queue: TaskProcessingQueue, mode: TranslationMode = .translate) -> Task<Void, Never> {
-        Task {
+        Task { [self] in
             do {
                 try await queue.startRetranslation(taskID: taskID, mediaID: mediaID, cueIDs: cues.map(\.id), mode: mode) { [weak self] before, after in
                     guard let self, self.revisionInProgress else { return }

@@ -31,6 +31,7 @@ final class MediaExportSession: Identifiable {
     private(set) var isChoosingDestination = false
     private(set) var isExporting = false
     private(set) var progress: Double = 0
+    private(set) var exportElapsed: Double = 0
     @ObservationIgnored private var operation: Task<Void, Never>?
 
     enum Zoom: Int { case fit = 0, actual = 1, double = 2 }
@@ -208,8 +209,7 @@ final class MediaExportSession: Identifiable {
                 let start = ContinuousClock.now
                 try await SubtitleBurnInExporter.export(plan, to: file.url, codec: codec,
                     quality: .original, sampleStart: position, languageTag: languageTag) { self.sampleProgress = $0 }
-                let elapsed = start.duration(to: .now).components
-                let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+                let seconds = start.duration(to: .now) / .seconds(1)
                 try Task.checkCancellation()
                 sample = (file, seconds * plan.duration.seconds / min(5, plan.duration.seconds))
             } catch {
@@ -264,6 +264,7 @@ final class MediaExportSession: Identifiable {
         temporaryExport = nil
         isExporting = true
         progress = 0
+        exportElapsed = 0
         operation = Task { [self] in
             #if os(iOS)
             let activityID = IOSActivityGuard.shared.begin { [weak self] in self?.cancel() }
@@ -278,7 +279,11 @@ final class MediaExportSession: Identifiable {
                 operation = nil
             }
             do {
-                try await write { self.progress = $0 }
+                let start = ContinuousClock.now
+                try await write { fraction in
+                    self.progress = fraction
+                    self.exportElapsed = start.duration(to: .now) / .seconds(1)
+                }
                 try Task.checkCancellation()
                 temporaryExport = temporaryFile
                 exportedURL = destination

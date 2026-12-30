@@ -106,27 +106,11 @@ public struct MediaDetailProofreadingView: View {
                 Button(L("撤销"), systemImage: "arrow.uturn.backward") {}.disabled(true)
             }
             Menu {
-                SubtitleImportActions(session: session, item: item, isDisabled: queue.taskID == taskID || session.editingSnapshot != nil)
-                if item.checkpoint != nil || !item.cues.isEmpty {
-                    Button(L("重新转写"), systemImage: "waveform") { session.retranscribingItem = item }
-                        .disabled(queue.taskID != nil || session.editingSnapshot != nil || !playbackController.isReady)
-                }
-                Divider()
-                Button(L("整体时间偏移…"), systemImage: "clock") { session.sheet = .offset }
-                    .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil)
-                if item.supportsRevision {
-                    Button(L("术语与简报…"), systemImage: "book.pages") { session.sheet = .brief }
-                        .disabled(queue.taskID == taskID || session.editingSnapshot?.id != nil)
-                }
+                ProofreadingMediaActions(session: session, item: item, taskID: taskID,
+                                         runningTaskID: queue.taskID, playbackReady: playbackController.isReady)
                 if item.canRetranslate {
                     Button(L("选择字幕"), systemImage: "checkmark.circle") { session.isSelecting = true }
                         .disabled(session.editingSnapshot != nil || queue.taskID != nil)
-                }
-                Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
-                    .disabled(item.cues.isEmpty || session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
-                if item.supportsRevision && session.flaggedCount > 0 {
-                    Button(L("润色待审字幕 (\(session.flaggedCount))…"), systemImage: "sparkles") { session.polishingCues = session.flaggedCues }
-                        .disabled(session.editingSnapshot?.id != nil || queue.taskID != nil || !item.canRetranslate)
                 }
                 Divider()
                 if item.kind == .video { PlaybackQualityMenu(playback: playbackController, session: session) }

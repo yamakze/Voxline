@@ -44,7 +44,7 @@ private struct VideoExportPreview: View {
                 Text(sourceError).font(.caption).foregroundStyle(.secondary)
             }
             if session.isExporting {
-                VideoExportProgress(session: session, label: L("正在导出视频…"))
+                VideoExportProgress(session: session)
             }
             if let error = session.errorMessage { Text(error).foregroundStyle(.red).font(.callout).textSelection(.enabled) }
             #if os(macOS)

@@ -739,7 +739,6 @@
 "导入任务文件" = "Import Task File";
 "分享任务文件" = "Share Task File";
 "选择字幕" = "Select Subtitles";
-"重译全部字幕" = "Retranslate All Subtitles";
 "重新关联媒体" = "Relink Media";
 "选择文件" = "Choose Files";
 "从相册选择视频" = "Choose Video from Photos";
@@ -805,7 +804,6 @@
 "润色所选字幕？" = "Polish Selected Subtitles?";
 "将结合上下文、时长与术语表对 %lld 句译文进行审校润色。" = "Critique and polish %lld translated cues using context, timing, and glossary.";
 "润色待审字幕 (%lld)…" = "Polish Flagged Subtitles (%lld)…";
-"润色待审字幕 (%lld)" = "Polish Flagged Subtitles (%lld)";
 "编辑…" = "Edit…";
 "%lld 条术语" = "%1$lld terms";
 "常用术语" = "Common Terms";
@@ -874,3 +872,5 @@
 "画质增强" = "Enhance";
 "内封字幕可在播放器中开关，音视频无需重新编码。" = "Switch subtitles on or off in the player. Audio and video are copied without re-encoding.";
 "保留原编码" = "Passthrough";
+"预计剩余 %@" = "About %@ left";
+"正在内封字幕…" = "Embedding subtitles…";

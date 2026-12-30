@@ -289,40 +289,25 @@ struct IOSMediaDetailView: View {
             }
             Divider()
             if item.kind == .video { PlaybackQualityMenu(playback: playback, session: session) }
-            SubtitleImportActions(session: session, item: item, isDisabled: library.queue.taskID == taskID || session.editingSnapshot != nil)
-            if item.checkpoint != nil || !item.cues.isEmpty {
-                Button(L("重新转写"), systemImage: "waveform") { session.retranscribingItem = item }
-                    .disabled(library.queue.taskID != nil || session.editingSnapshot != nil || !playback.isReady)
-            }
+            ProofreadingMediaActions(session: session, item: item, taskID: taskID,
+                                     runningTaskID: library.queue.taskID, playbackReady: playback.isReady)
             Divider()
             Button(L("导出与分享"), systemImage: "square.and.arrow.up") {
                 session.sheet = .export
             }
             .disabled((item.cues.isEmpty && item.kind != .video) || session.editingSnapshot != nil)
             Divider()
-            if item.canRetranslate {
-                if session.hasUntranslatedCues {
-                    Button(L("继续翻译"), systemImage: "character.bubble") {
-                        do { try library.startTranslation(taskID: taskID, mediaID: mediaID) } catch { session.errorMessage = error.localizedDescription }
-                    }
-                    .disabled(library.queue.taskID != nil)
+            if item.canRetranslate && session.hasUntranslatedCues {
+                Button(L("继续翻译"), systemImage: "character.bubble") {
+                    do { try library.startTranslation(taskID: taskID, mediaID: mediaID) } catch { session.errorMessage = error.localizedDescription }
                 }
-                if !item.cues.isEmpty {
-                    Button(L("重译全部字幕"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = item.cues }.disabled(library.queue.taskID != nil)
-                }
-                if item.supportsRevision && session.flaggedCount > 0 {
-                    Button(L("润色待审字幕 (\(session.flaggedCount))"), systemImage: "sparkles") { session.polishingCues = session.flaggedCues }.disabled(library.queue.taskID != nil)
-                }
-            }
-            if item.supportsRevision {
-                Button(L("术语与简报"), systemImage: "book.pages") { session.sheet = .brief }.disabled(library.queue.taskID == taskID)
+                .disabled(library.queue.taskID != nil || session.editingSnapshot != nil)
             }
             Divider()
             Button(L("重新关联媒体"), systemImage: "paperclip") { importingMedia = true }
             if item.kind == .video {
                 Button(L("从相册选择视频"), systemImage: "photo.on.rectangle") { importingPhotoVideo = true }
             }
-            Button(L("整体时间偏移"), systemImage: "clock") { session.sheet = .offset }
         } label: { Image(systemName: "ellipsis.circle").font(.title3) }
             .menuIndicator(.hidden).accessibilityLabel(L("媒体操作"))
     }
