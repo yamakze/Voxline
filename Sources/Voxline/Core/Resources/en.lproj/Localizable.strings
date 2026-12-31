@@ -109,3 +109,7 @@
 "译文包含疑似模型标签或格式残留。" = "Translation contains stray model tags or formatting.";
 "请核对译文中的数字或百分比。" = "Check numbers and percentages in the translation.";
 "相邻原文不同，译文却完全相同。" = "Different adjacent lines have identical translations.";
+"字幕显示不足半秒。" = "Shown for less than half a second.";
+"与上一条字幕重叠。" = "Overlaps the preceding subtitle.";
+"相邻原文重复。" = "Repeated source on adjacent lines.";
+"原文阅读速度过快。" = "Source is too dense for its duration.";

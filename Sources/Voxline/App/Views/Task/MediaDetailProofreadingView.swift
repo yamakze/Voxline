@@ -66,6 +66,7 @@ public struct MediaDetailProofreadingView: View {
         }
         .onAppear { workspaceFocused = true }
         .onDisappear {
+            session.rememberPosition(mediaID: item.id, seconds: playbackController.isReady ? playbackController.currentTimeSeconds : nil)
             playbackController.releaseMedia()
             Task { await TaskLibrary.shared.persistPendingChanges(taskID: taskID) }
         }
@@ -106,6 +107,10 @@ public struct MediaDetailProofreadingView: View {
                 Button(L("撤销"), systemImage: "arrow.uturn.backward") {}.disabled(true)
             }
             Menu {
+                Button(L("重做"), systemImage: "arrow.uturn.forward") {
+                    do { try session.redo(in: item, onCommit: onCommit) } catch { session.errorMessage = error.localizedDescription }
+                }
+                .disabled(!session.canRedo(in: item) || queue.taskID == taskID || isSearchFocused).keyboardShortcut("z", modifiers: [.command, .shift])
                 ProofreadingMediaActions(session: session, item: item, taskID: taskID,
                                          runningTaskID: queue.taskID, playbackReady: playbackController.isReady)
                 if !item.cues.isEmpty {
@@ -241,7 +246,10 @@ public struct MediaDetailProofreadingView: View {
                 Button(session.selectedCueIDs.count == session.visibleCues.count ? L("取消全选") : L("全选")) {
                     session.toggleVisibleSelection()
                 }
-                Button(L("导出所选字幕"), systemImage: "square.and.arrow.up") { session.sheet = .selectedExport }
+                Menu {
+                    Button(L("导出所选字幕")) { session.sheet = .selectedExport }
+                    Button(L("查找与替换")) { session.sheet = .replace }
+                } label: { Label(L("所选字幕"), systemImage: "ellipsis.circle") }
                     .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
                 if item.canRetranslate { SelectedTranslationActions(session: session, item: item).disabled(queue.taskID != nil) }
                 Button(L("完成")) { session.endSelection() }
@@ -342,6 +350,7 @@ public struct MediaDetailProofreadingView: View {
                                         onSaveEdit: { saveEdit() },
                                         onDelete: { session.delete([$0], in: item, onCommit: onCommit) }
                                     )
+                                    .onScrollVisibilityChange { session.setVisible(cue.id, $0) }
                                     .background {
                                         if cue.id == playbackCueID {
                                             Color.clear
@@ -361,6 +370,7 @@ public struct MediaDetailProofreadingView: View {
                             }
                             .padding(.vertical, 18).padding(.horizontal, 10)
                         }
+                        .onAppear { if let id = session.savedCue(mediaID: item.id) { proxy.scrollTo(id, anchor: .center) } }
                         .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
                         .overlay {
                             if session.visibleCues.isEmpty { ContentUnavailableView.search }

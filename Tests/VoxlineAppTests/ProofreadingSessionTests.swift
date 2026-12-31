@@ -6,6 +6,57 @@ import VoxlineWorkflow
 
 @Suite("Proofreading commits", .serialized) @MainActor
 struct ProofreadingSessionTests {
+    @Test func replacementHistoryIsAtomicAndBranchesOnlyAfterSaving() throws {
+        var cue = try SubtitleCue(id: UUID(), startMilliseconds: 1000, endMilliseconds: 2000, sourceText: "Kid kid")
+        cue.translation = .succeeded(text: "kid", sourceRevision: 1)
+        let original = TaskMediaItem(title: "Clip", kind: .audio, source: .unassociated, cues: [cue])
+        let session = ProofreadingSession(item: original)
+        let matches = try SubtitleReplacement.matches(in: [cue], query: "Kid", replacement: "Kit", kind: .bilingual, caseSensitive: false)
+        let match = try #require(matches.first)
+        #expect(match.count == 3 && match.updated.sourceText == "Kit Kit")
+        #expect(match.updated.translation == .succeeded(text: "Kit", sourceRevision: 2))
+        let source = try SubtitleReplacement.matches(in: [cue], query: "Kid", replacement: "Kit", kind: .source, caseSensitive: true)
+        #expect(source.first?.updated.translation == cue.translation && source.first?.updated.sourceText == "Kit kid")
+        var saved = original
+        saved.cues = [match.updated]
+        session.recordSavedChange(saved, comparedTo: original)
+        var next = saved
+        next.cues = []
+        session.recordSavedChange(next, comparedTo: saved)
+        try session.undo(in: next) { updated, _ in #expect(updated == saved) }
+        try session.undo(in: saved) { updated, _ in #expect(updated == original) }
+        #expect(throws: CheckpointError.self) { try session.redo(in: original) { _, _ in throw CheckpointError.editedCue } }
+        try session.redo(in: original) { updated, _ in #expect(updated == saved) }
+        #expect(session.canRedo(in: saved))
+        session.recordSavedChange(original, comparedTo: saved)
+        #expect(!session.canRedo(in: original))
+    }
+
+    @Test func reviewAndCalibrationIncludeUntranslatedLines() throws {
+        let first = try SubtitleCue(id: UUID(), startMilliseconds: 1000, endMilliseconds: 2000, sourceText: "Repeat this")
+        let second = try SubtitleCue(id: UUID(), startMilliseconds: 1900, endMilliseconds: 2200, sourceText: first.sourceText)
+        let item = TaskMediaItem(title: "Clip", kind: .audio, source: .unassociated, cues: [first, second])
+        let session = ProofreadingSession(item: item)
+        session.filter = .issue(.timing)
+        #expect(session.visibleCues == [second] && session.polishableCues.isEmpty)
+        session.filter = .issue(.repetition)
+        #expect(session.visibleCues == [second])
+        session.ignoreIssues(for: second)
+        #expect(session.visibleCues.isEmpty)
+        let mapped = try SubtitleTimeOffset.calibrated(item.cues, source: 1000...2000, target: 1200...2400, withinDuration: 3000)
+        #expect(mapped[0].id == first.id && mapped[1].endMilliseconds == 2640)
+        #expect(throws: DomainValidationError.self) {
+            try SubtitleTimeOffset.calibrated(item.cues, source: 1000...2000, target: 1200...2400, withinDuration: 2500)
+        }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        session.setVisible(second.id, true)
+        session.rememberPosition(mediaID: item.id, seconds: 1.9, defaults: defaults)
+        #expect(session.savedCue(mediaID: item.id, defaults: defaults) == second.id)
+        #expect(session.savedCue(mediaID: UUID(), defaults: defaults) == nil)
+    }
+
     @Test func advanceUsesFilteredOrderButMergeKeepsPhysicalNeighbor() async throws {
         var cues = try (0..<4).map { index -> SubtitleCue in
             let start = Int64(index * 1000)

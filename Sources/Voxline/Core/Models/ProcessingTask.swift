@@ -268,16 +268,7 @@ public struct TaskMediaItem: Encodable, DecodableWithConfiguration, Equatable, I
               cues[index].sourceText == original.sourceText,
               cues[index].sourceRevision == original.sourceRevision,
               cues[index].translation == original.translation else { throw CheckpointError.editedCue }
-        var edited = cues[index]
-        try edited.replaceSourceText(with: sourceText)
-        let previousTranslation: String
-        if case .succeeded(let text, _) = original.translation { previousTranslation = text }
-        else { previousTranslation = "" }
-        if translationText != previousTranslation {
-            edited.translation = translationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                ? .pending : .succeeded(text: translationText, sourceRevision: edited.sourceRevision)
-        }
-        try edited.validate()
+        let edited = try cues[index].editing(sourceText: sourceText, translationText: translationText)
         cues[index] = edited
         updateProofreadingStatus()
     }

@@ -121,6 +121,7 @@ struct IOSMediaDetailView: View {
             }
             .onDisappear {
                 if !playerCoordinator.isFullScreen {
+                    session.rememberPosition(mediaID: item.id, seconds: playback.isReady ? playback.currentTimeSeconds : nil)
                     playback.releaseMedia()
                     Task { await library.storage.persistPendingChanges(taskID: taskID) }
                 }
@@ -238,10 +239,12 @@ struct IOSMediaDetailView: View {
                         onPolish: item.supportsRevision ? { session.retranslate([$0], taskID: taskID, mediaID: mediaID, queue: library.queue, mode: .polish) } : nil,
                         onDelete: { session.delete([$0], in: item, onCommit: commit) }
                     )
+                    .onScrollVisibilityChange { session.setVisible(cue.id, $0) }
                     .id(cue.id)
                 }
             }
             .listStyle(.plain)
+            .onAppear { if let id = session.savedCue(mediaID: item.id) { proxy.scrollTo(id, anchor: .center) } }
             .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
             .onChange(of: playback.isPlaying) { _, playing in if playing { followsPlayback = true } }
             .onChange(of: playback.activeSubtitle?.id) { _, newID in
@@ -260,7 +263,10 @@ struct IOSMediaDetailView: View {
             .font(.subheadline)
             Text(L("已选 \(session.selectedCueIDs.count) 句")).font(.caption.bold()).foregroundStyle(.secondary)
             Spacer()
-            Button(L("导出所选字幕"), systemImage: "square.and.arrow.up") { session.sheet = .selectedExport }
+            Menu {
+                    Button(L("导出所选字幕")) { session.sheet = .selectedExport }
+                    Button(L("查找与替换")) { session.sheet = .replace }
+                } label: { Label(L("所选字幕"), systemImage: "ellipsis.circle") }
                 .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
             if let adjacent = selectedAdjacentCues(in: item) {
                 Button { session.sheet = .merging(adjacent) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
@@ -291,6 +297,10 @@ struct IOSMediaDetailView: View {
             }
             Divider()
             if item.kind == .video { PlaybackQualityMenu(playback: playback, session: session) }
+            Button(L("重做"), systemImage: "arrow.uturn.forward") {
+                do { try session.redo(in: item, onCommit: commit) } catch { session.errorMessage = error.localizedDescription }
+            }
+            .disabled(!session.canRedo(in: item) || library.queue.taskID == taskID)
             ProofreadingMediaActions(session: session, item: item, taskID: taskID,
                                      runningTaskID: library.queue.taskID, playbackReady: playback.isReady)
             Divider()

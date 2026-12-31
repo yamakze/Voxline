@@ -32,8 +32,13 @@ struct ProofreadingMediaActions: View {
                 .disabled(runningTaskID != nil || editing || !playbackReady)
         }
         Divider()
+        Button(L("查找与替换"), systemImage: "magnifyingglass") { session.sheet = .replace }
+            .disabled(processing || editing || item.cues.isEmpty)
+            #if os(macOS)
+            .keyboardShortcut("f", modifiers: [.option, .command])
+            #endif
         Button(L("整体时间偏移…"), systemImage: "clock") { session.sheet = .offset }
-            .disabled(item.cues.isEmpty || editing)
+            .disabled(item.cues.isEmpty || editing || processing)
         if item.supportsRevision {
             Button(L("术语与简报…"), systemImage: "book.pages") { session.sheet = .brief }
                 .disabled(processing || editing)
@@ -41,8 +46,8 @@ struct ProofreadingMediaActions: View {
         if item.canRetranslate && !item.cues.isEmpty {
             Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
                 .disabled(editing || runningTaskID != nil)
-            if item.supportsRevision && session.flaggedCount > 0 {
-                Button(L("润色待审字幕 (\(session.flaggedCount))…"), systemImage: "sparkles") { session.polishingCues = session.flaggedCues }
+            if item.supportsRevision && !session.polishableCues.isEmpty {
+                Button(L("润色待审字幕 (\(session.polishableCues.count))…"), systemImage: "sparkles") { session.polishingCues = session.polishableCues }
                     .disabled(editing || runningTaskID != nil)
             }
         }

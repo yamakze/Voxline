@@ -29,7 +29,7 @@ struct ProofreadingCueRow: View {
     private var appearance: AppearanceManager { AppearanceManager.shared }
     private var isEditing: Bool { onSaveEdit != nil && session.editingSnapshot?.id == cue.id }
     private var actionsDisabled: Bool { isTaskRunning || session.editingSnapshot?.id != nil }
-    private var issues: [SubtitleQualityIssue] { session.qualityIssues[cue.id] ?? [] }
+    private var issues: [ProofreadingIssue] { session.qualityIssues[cue.id] ?? [] }
 
     var body: some View {
         let density = appearance.cueDensity
@@ -124,6 +124,7 @@ struct ProofreadingCueRow: View {
                                 let tooltip = issues.map(\.summary).joined(separator: "\n")
                                 Menu {
                                     ForEach(issues, id: \.self) { issue in Text(issue.summary) }
+                                    Button(L("本次忽略")) { session.ignoreIssues(for: cue) }
                                 } label: {
                                     Label(L("待检查"), systemImage: "exclamationmark.triangle.fill")
                                         .font(.caption).foregroundStyle(.orange)

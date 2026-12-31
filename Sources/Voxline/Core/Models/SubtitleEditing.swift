@@ -86,3 +86,52 @@ public enum SubtitleEditingError: Error, LocalizedError {
         String(localized: "请选择相邻字幕合并。", bundle: voxlineLocalizationBundle)
     }
 }
+
+extension SubtitleCue {
+    func editing(sourceText: String, translationText: String) throws -> SubtitleCue {
+        var edited = self
+        try edited.replaceSourceText(with: sourceText)
+        let previousTranslation: String
+        if case .succeeded(let text, _) = translation { previousTranslation = text }
+        else { previousTranslation = "" }
+        if translationText != previousTranslation {
+            edited.translation = translationText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                ? .pending : .succeeded(text: translationText, sourceRevision: edited.sourceRevision)
+        }
+        try edited.validate()
+        return edited
+    }
+}
+
+public struct SubtitleReplacement: Sendable {
+    public let original: SubtitleCue
+    public let updated: SubtitleCue
+    public let count: Int
+
+    public static func matches(in cues: [SubtitleCue], query: String, replacement: String, kind: SRTOutputKind,
+                               caseSensitive: Bool) throws -> [SubtitleReplacement] {
+        guard !query.isEmpty else { return [] }
+        let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
+        return try cues.compactMap { cue in
+            var count = 0
+            func replace(_ text: String) -> String {
+                var start = text.startIndex
+                var output = ""
+                while let range = text.range(of: query, options: options, range: start..<text.endIndex) {
+                    output += text[start..<range.lowerBound] + replacement
+                    start = range.upperBound
+                    count += 1
+                }
+                return output + text[start...]
+            }
+            let source = kind == .translation ? cue.sourceText : replace(cue.sourceText)
+            var translation = ""
+            if case .succeeded(let value, _) = cue.translation {
+                translation = kind == .source ? value : replace(value)
+            }
+            guard count > 0 else { return nil }
+            let updated = try cue.editing(sourceText: source, translationText: translation)
+            return updated == cue ? nil : SubtitleReplacement(original: cue, updated: updated, count: count)
+        }
+    }
+}

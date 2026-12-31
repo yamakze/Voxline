@@ -6,7 +6,7 @@ import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
     case original, translation, unmatched, offset, brief
-    case export, selectedExport
+    case export, selectedExport, replace
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -15,6 +15,7 @@ enum ProofreadingSheet: Identifiable {
         case .translation: 1
         case .unmatched: 2
         case .offset: 3
+        case .replace: 11
         case .selectedExport: 5
         case .export: 4
         case .brief: 6
@@ -54,6 +55,11 @@ struct ProofreadingSheets: ViewModifier {
             .onChange(of: item.checkpoint?.parameters.translation?.targetLanguage) { _, _ in session.updateMedia(item) }
             .onChange(of: item.effectiveBrief) { _, _ in session.updateMedia(item) }
             .onAppear { session.updateMedia(item) }
+            .onChange(of: playback.isReady) { _, ready in
+                guard ready else { return }
+                let seconds = UserDefaults.standard.double(forKey: "proofreading.\(item.id).seconds")
+                if seconds > 0 && seconds < playback.durationSeconds { playback.seek(to: seconds) }
+            }
             .task(id: session.searchQuery) { await session.refreshSearchResults() }
             .sheet(item: $session.sheet) { sheet in
                 switch sheet {
@@ -70,6 +76,10 @@ struct ProofreadingSheets: ViewModifier {
                 case .offset:
                     TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, original in
                         try edit { try $0.replaceSubtitles(shifted, comparedTo: original) }
+                    }
+                case .replace:
+                    SubtitleReplacementSheet(snapshot: item, selection: session.selectedCueIDs, query: session.searchQuery) { updated, before in
+                        try session.saveChanges(updated, comparedTo: before, onCommit: onCommit)
                     }
                 case .selectedExport:
                     BatchSubtitleSheet(items: [item], selection: session.selectedCueIDs)
@@ -163,6 +173,10 @@ struct ProofreadingFilter: View {
         case .all: L("全部")
         case .pending: L("未翻译 \(session.pendingCount)")
         case .failed: L("翻译失败 \(session.failedCount)")
+        case .issue(.translation): L("翻译问题")
+        case .issue(.timing): L("时间问题")
+        case .issue(.speed): L("阅读速度")
+        case .issue(.repetition): L("重复内容")
         case .flagged: L("待检查 \(session.flaggedCount)")
         }
     }
@@ -170,6 +184,10 @@ struct ProofreadingFilter: View {
     var body: some View {
         Picker(L("筛选字幕"), selection: $session.filter) {
             Text(L("全部")).tag(ProofreadingSession.Filter.all)
+            Text(L("翻译问题")).tag(ProofreadingSession.Filter.issue(.translation))
+            Text(L("时间问题")).tag(ProofreadingSession.Filter.issue(.timing))
+            Text(L("阅读速度")).tag(ProofreadingSession.Filter.issue(.speed))
+            Text(L("重复内容")).tag(ProofreadingSession.Filter.issue(.repetition))
             Text(L("未翻译 \(session.pendingCount)")).tag(ProofreadingSession.Filter.pending)
             Text(L("翻译失败 \(session.failedCount)")).tag(ProofreadingSession.Filter.failed)
             Text(L("待检查 \(session.flaggedCount)")).tag(ProofreadingSession.Filter.flagged)
@@ -242,5 +260,78 @@ struct PlaybackQualityMenu: View {
                     .disabled(!VideoEnhancement.supportsRealtime)
             }.pickerStyle(.inline)
         }.disabled(!playback.isReady || playback.changingEnhancement)
+    }
+}
+
+private struct SubtitleReplacementSheet: View {
+    @State var snapshot: TaskMediaItem
+    @State var selection: Set<UUID>
+    @State var query: String
+    let save: (TaskMediaItem, TaskMediaItem) throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var kind = SRTOutputKind.bilingual
+    @State private var replacement = ""
+    @State private var sensitive = false
+    @State private var matches: [SubtitleReplacement] = []
+    @State private var error: String?
+
+    var body: some View {
+        ModalSheetScaffold(title: L("查找与替换"), icon: "magnifyingglass", width: 560) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    TextField(L("查找"), text: $query)
+                    TextField(L("替换为"), text: $replacement)
+                }.textFieldStyle(.roundedBorder)
+                SubtitleKindPicker(title: L("字幕类型"), selection: $kind).pickerStyle(.segmented)
+                Toggle(L("区分大小写"), isOn: $sensitive)
+                if !selection.isEmpty { Text(L("已选 \(selection.count) 句")) }
+                if let error { Text(error).foregroundStyle(.red) }
+                Text(L("\(matches.reduce(0) { $0 + $1.count }) 处 · \(matches.count) 句"))
+                List(matches, id: \.original.id) { match in
+                    HStack {
+                        VStack(alignment: .leading) {
+                            Text(match.original.sourceText).foregroundStyle(.secondary)
+                            Text(match.updated.sourceText)
+                            if case .succeeded(let old, _) = match.original.translation, match.original.translation != match.updated.translation {
+                                Text(old).foregroundStyle(.secondary)
+                                if case .succeeded(let text, _) = match.updated.translation { Text(text) }
+                            }
+                        }
+                        Spacer()
+                        Button(L("替换")) { apply([match]) }.buttonStyle(.bordered)
+                    }
+                }.frame(minHeight: 180, maxHeight: 360)
+            }.padding()
+        } footerLeading: {
+            Button(L("关闭")) { dismiss() }
+        } footerTrailing: {
+            Button(L("全部替换")) { apply(matches) }.disabled(matches.isEmpty)
+        }
+        .onChange(of: kind) { preview() }
+        .onChange(of: sensitive) { preview() }
+        .onChange(of: query) { preview() }
+        .onChange(of: replacement) { preview() }
+        .onAppear { preview() }
+    }
+
+    private func preview() {
+        error = nil
+        do {
+            let cues = selection.isEmpty ? snapshot.cues : snapshot.cues.filter { selection.contains($0.id) }
+            matches = try SubtitleReplacement.matches(in: cues, query: query, replacement: replacement,
+                                                       kind: kind, caseSensitive: sensitive)
+        } catch { matches = []; self.error = error.localizedDescription }
+    }
+
+    private func apply(_ changes: [SubtitleReplacement]) {
+        do {
+            let updates = Dictionary(uniqueKeysWithValues: changes.map { ($0.original.id, $0.updated) })
+            var item = snapshot
+            try item.replaceSubtitles(item.cues.map { updates[$0.id] ?? $0 }, comparedTo: snapshot.cues)
+            try save(item, snapshot)
+            snapshot = item
+            matches.removeAll { updates[$0.original.id] != nil }
+            error = nil
+        } catch { self.error = error.localizedDescription }
     }
 }

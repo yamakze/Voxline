@@ -185,3 +185,45 @@ public struct SubtitleQualityInspector: Sendable {
         return letterCount >= 4
     }
 }
+
+/// Editorial checks stay separate from the translation hints sent to a service.
+public enum ProofreadingIssue: Hashable, Sendable {
+    case translation(SubtitleQualityIssue)
+    case tooBrief, overlap, duplicate, denseSource
+
+    public enum Category: Hashable, Sendable { case translation, timing, speed, repetition }
+
+    public var category: Category {
+        switch self {
+        case .translation(.highReadingSpeed), .denseSource: .speed
+        case .translation(.repeatedLine), .duplicate: .repetition
+        case .translation: .translation
+        case .tooBrief, .overlap: .timing
+        }
+    }
+
+    public var summary: String {
+        switch self {
+        case .translation(let issue): issue.summary
+        case .tooBrief: String(localized: "字幕显示不足半秒。", bundle: voxlineLocalizationBundle)
+        case .overlap: String(localized: "与上一条字幕重叠。", bundle: voxlineLocalizationBundle)
+        case .duplicate: String(localized: "相邻原文重复。", bundle: voxlineLocalizationBundle)
+        case .denseSource: String(localized: "原文阅读速度过快。", bundle: voxlineLocalizationBundle)
+        }
+    }
+}
+
+public extension SubtitleQualityInspector {
+    func review(_ cue: SubtitleCue, previous: SubtitleCue?) -> [ProofreadingIssue] {
+        var issues = inspect(cue, previous: previous).map(ProofreadingIssue.translation)
+        let duration = cue.endMilliseconds - cue.startMilliseconds
+        let width = SubtitleSegmenter.visualWidth(cue.sourceText)
+        if duration < 500 && width > 4 { issues.append(.tooBrief) }
+        if Double(width) * 1000 > Self.maximumColumnsPerSecond * Double(max(duration, 500)) { issues.append(.denseSource) }
+        if let previous {
+            if previous.endMilliseconds > cue.startMilliseconds { issues.append(.overlap) }
+            if width >= 6 && cue.sourceText == previous.sourceText { issues.append(.duplicate) }
+        }
+        return issues
+    }
+}

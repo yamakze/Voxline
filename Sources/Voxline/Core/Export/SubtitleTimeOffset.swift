@@ -9,14 +9,36 @@ public enum SubtitleTimeOffset {
         return Int64(value)
     }
 
+    public static func calibrated(_ cues: [SubtitleCue], source: ClosedRange<Int64>, target: ClosedRange<Int64>,
+                                  withinDuration duration: Int64?) throws -> [SubtitleCue] {
+        guard source.lowerBound >= 0, target.lowerBound >= 0, source.upperBound > source.lowerBound,
+              target.upperBound > target.lowerBound, duration.map({ target.upperBound <= $0 }) ?? true else {
+            throw SubtitleTimeOffsetError.invalidOffset
+        }
+        let scale = Double(target.upperBound - target.lowerBound) / Double(source.upperBound - source.lowerBound)
+        func mapped(_ value: Int64) throws -> Int64 {
+            let time = Double(target.lowerBound) + Double(value - source.lowerBound) * scale
+            guard let result = Int64(exactly: time.rounded()) else { throw SubtitleTimeOffsetError.invalidOffset }
+            return result
+        }
+        return try transformed(cues, duration: duration, map: mapped)
+    }
+
     /// Validate the entire shifted timeline before replacing any editable cue.
     public static func shifted(_ cues: [SubtitleCue], by milliseconds: Int64,
                                withinDuration duration: Int64?) throws -> [SubtitleCue] {
+        try transformed(cues, duration: duration) { value in
+            let (result, overflow) = value.addingReportingOverflow(milliseconds)
+            guard !overflow else { throw SubtitleTimeOffsetError.invalidOffset }
+            return result
+        }
+    }
+
+    private static func transformed(_ cues: [SubtitleCue], duration: Int64?, map: (Int64) throws -> Int64) throws -> [SubtitleCue] {
         var shifted = cues
         for index in shifted.indices {
-            let (start, startOverflow) = shifted[index].startMilliseconds.addingReportingOverflow(milliseconds)
-            let (end, endOverflow) = shifted[index].endMilliseconds.addingReportingOverflow(milliseconds)
-            guard !startOverflow, !endOverflow else { throw SubtitleTimeOffsetError.invalidOffset }
+            let start = try map(shifted[index].startMilliseconds)
+            let end = try map(shifted[index].endMilliseconds)
             guard start >= 0 else { throw SubtitleTimeOffsetError.negativeTime }
             shifted[index].startMilliseconds = start
             shifted[index].endMilliseconds = end

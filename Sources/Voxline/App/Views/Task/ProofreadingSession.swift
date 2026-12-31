@@ -9,13 +9,20 @@ final class ProofreadingSession {
     var previewKind: SRTOutputKind
     var searchQuery = ""
     private(set) var visibleCues: [SubtitleCue] = []
-    enum Filter { case all, pending, failed, flagged }
+    enum Filter: Hashable { case all, pending, failed, flagged, issue(ProofreadingIssue.Category) }
     var filter = Filter.all { didSet { filterTranscriptRows() } }
     private(set) var pendingCount = 0
     private(set) var failedCount = 0
-    private(set) var qualityIssues: [UUID: [SubtitleQualityIssue]] = [:]
+    private(set) var qualityIssues: [UUID: [ProofreadingIssue]] = [:]
     var flaggedCount: Int { qualityIssues.count }
-    var flaggedCues: [SubtitleCue] { allCues.filter { qualityIssues[$0.id] != nil } }
+    var polishableCues: [SubtitleCue] {
+        allCues.filter { cue in qualityIssues[cue.id]?.contains { if case .translation = $0 { true } else { false } } == true }
+    }
+
+    func ignoreIssues(for cue: SubtitleCue) {
+        qualityIssues.removeValue(forKey: cue.id)
+        filterTranscriptRows()
+    }
     var hasUntranslatedCues: Bool { pendingCount + failedCount > 0 }
     var readingMode = false
     private var allCues: [SubtitleCue] = []
@@ -35,7 +42,30 @@ final class ProofreadingSession {
     var retranslatingCues: [SubtitleCue]?
     var polishingCues: [SubtitleCue]?
     @ObservationIgnored private var revisionInProgress = false
-    private var lastEdit: (before: TaskMediaItem, after: TaskMediaItem)?
+    private var history: [TaskMediaItem] = []
+    private var cursor = 0
+    var undoCount: Int { cursor }
+    var redoCount: Int { max(0, history.count - cursor - 1) }
+    @ObservationIgnored private var visibleIDs = Set<UUID>()
+
+    func setVisible(_ id: UUID, _ visible: Bool) {
+        if visible { visibleIDs.insert(id) } else { visibleIDs.remove(id) }
+    }
+
+    func rememberPosition(mediaID: UUID, seconds: Double?, defaults: UserDefaults = .standard) {
+        let key = "proofreading.\(mediaID)"
+        if let seconds, seconds.isFinite { defaults.set(seconds, forKey: key + ".seconds") }
+        let rows = visibleIDs.compactMap { positions[$0] }.sorted()
+        if let id = editingSnapshot?.id ?? (rows.isEmpty ? nil : allCues[rows[rows.count / 2]].id) {
+            defaults.set(id.uuidString, forKey: key + ".cue")
+        }
+    }
+
+    func savedCue(mediaID: UUID, defaults: UserDefaults = .standard) -> UUID? {
+        guard let value = defaults.string(forKey: "proofreading.\(mediaID).cue"), let id = UUID(uuidString: value),
+              positions[id] != nil else { return nil }
+        return id
+    }
 
     init(previewKind: SRTOutputKind) {
         self.previewKind = previewKind
@@ -58,7 +88,7 @@ final class ProofreadingSession {
         guard languageChanged || allCues != cues || currentBrief != brief else { return }
         let glossaryChanged = languageChanged || allCues.isEmpty || currentBrief?.glossary != brief?.glossary
         if glossaryChanged { inspector = SubtitleQualityInspector(glossary: brief?.glossary ?? [], targetLanguage: targetLanguage) }
-        var flagged: [UUID: [SubtitleQualityIssue]] = [:]
+        var flagged: [UUID: [ProofreadingIssue]] = [:]
         var pending = 0, failed = 0
         positions.removeAll(keepingCapacity: true)
         positions.reserveCapacity(cues.count)
@@ -67,7 +97,7 @@ final class ProofreadingSession {
                index == 0 || allCues[index - 1] == cues[index - 1] {
                 flagged[cue.id] = qualityIssues[cue.id]
             } else {
-                let issues = inspector.inspect(cue, previous: index > 0 ? cues[index - 1] : nil)
+                let issues = inspector.review(cue, previous: index > 0 ? cues[index - 1] : nil)
                 if !issues.isEmpty { flagged[cue.id] = issues }
             }
             positions[cue.id] = index
@@ -104,6 +134,7 @@ final class ProofreadingSession {
             case .all: break
             case .pending: guard case .pending = cue.translation else { return false }
             case .failed: guard case .failed = cue.translation else { return false }
+            case .issue(let category): guard qualityIssues[cue.id]?.contains(where: { $0.category == category }) == true else { return false }
             case .flagged: guard qualityIssues[cue.id] != nil else { return false }
             }
             if searchQuery.isEmpty { return true }
@@ -203,22 +234,41 @@ final class ProofreadingSession {
     /// Also records commands whose checkpoint/source mutation was saved by the task library.
     func recordSavedChange(_ updated: TaskMediaItem, comparedTo original: TaskMediaItem) {
         revisionInProgress = false
-        if updated != original { lastEdit = (original, updated) }
+        if updated != original {
+            if history.isEmpty || history[cursor] != original { history = [original]; cursor = 0 }
+            history.removeSubrange((cursor + 1)...)
+            history.append(updated)
+            if history.count > 21 { history.removeFirst() }
+            cursor = history.count - 1
+        }
         updateSubtitles(updated.cues, brief: updated.effectiveBrief)
         if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(updated.cues.map(\.id)) }
         errorMessage = nil
     }
 
     func canUndo(in item: TaskMediaItem) -> Bool {
-        editingSnapshot == nil && lastEdit?.after == item
+        editingSnapshot == nil && cursor > 0 && history[cursor] == item
     }
 
     func undo(in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
-        guard editingSnapshot == nil, let edit = lastEdit, edit.after == item else { throw CheckpointError.editedCue }
-        try onCommit(edit.before, item)
-        updateSubtitles(edit.before.cues, brief: edit.before.effectiveBrief)
-        lastEdit = nil
-        if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(edit.before.cues.map(\.id)) }
+        try restore(cursor - 1, in: item, onCommit: onCommit)
+    }
+
+    func canRedo(in item: TaskMediaItem) -> Bool {
+        editingSnapshot == nil && redoCount > 0 && history[cursor] == item
+    }
+
+    func redo(in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
+        try restore(cursor + 1, in: item, onCommit: onCommit)
+    }
+
+    private func restore(_ index: Int, in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
+        guard editingSnapshot == nil, history.indices.contains(index), history[cursor] == item else { throw CheckpointError.editedCue }
+        let target = history[index]
+        try onCommit(target, item)
+        cursor = index
+        updateMedia(target)
+        selectedCueIDs.formIntersection(target.cues.map(\.id))
         errorMessage = nil
     }
 }
