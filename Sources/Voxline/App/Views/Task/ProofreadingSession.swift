@@ -61,7 +61,11 @@ final class ProofreadingSession {
         }
     }
 
-    func savedCue(mediaID: UUID, defaults: UserDefaults = .standard) -> UUID? {
+    @ObservationIgnored private var restored = false
+
+    func takeSavedCue(mediaID: UUID, defaults: UserDefaults = .standard) -> UUID? {
+        guard !restored, !visibleCues.isEmpty else { return nil }
+        restored = true
         guard let value = defaults.string(forKey: "proofreading.\(mediaID).cue"), let id = UUID(uuidString: value),
               positions[id] != nil else { return nil }
         return id

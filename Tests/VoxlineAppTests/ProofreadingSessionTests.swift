@@ -53,8 +53,12 @@ struct ProofreadingSessionTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         session.setVisible(second.id, true)
         session.rememberPosition(mediaID: item.id, seconds: 1.9, defaults: defaults)
-        #expect(session.savedCue(mediaID: item.id, defaults: defaults) == second.id)
-        #expect(session.savedCue(mediaID: UUID(), defaults: defaults) == nil)
+        let reopened = ProofreadingSession(previewKind: .source)
+        #expect(reopened.takeSavedCue(mediaID: item.id, defaults: defaults) == nil)
+        reopened.updateMedia(item)
+        #expect(reopened.takeSavedCue(mediaID: item.id, defaults: defaults) == second.id)
+        #expect(reopened.takeSavedCue(mediaID: item.id, defaults: defaults) == nil)
+        #expect(ProofreadingSession(item: item).takeSavedCue(mediaID: UUID(), defaults: defaults) == nil)
     }
 
     @Test func advanceUsesFilteredOrderButMergeKeepsPhysicalNeighbor() async throws {

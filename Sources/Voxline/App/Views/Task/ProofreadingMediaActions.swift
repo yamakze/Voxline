@@ -28,7 +28,7 @@ struct ProofreadingMediaActions: View {
         }
         .disabled(processing || editing)
         Button(L("局部重新转写"), systemImage: "waveform.badge.magnifyingglass") { session.sheet = .range }
-            .disabled(runningTaskID != nil || editing || !playbackReady)
+            .disabled(runningTaskID != nil || editing || !playbackReady || !item.hasSourceSubtitles)
         if item.checkpoint != nil || !item.cues.isEmpty {
             Button(L("重新转写"), systemImage: "waveform") { session.retranscribingItem = item }
                 .disabled(runningTaskID != nil || editing || !playbackReady)
@@ -50,8 +50,9 @@ struct ProofreadingMediaActions: View {
         if item.canRetranslate && !item.cues.isEmpty {
             Button(L("重译全部字幕…"), systemImage: "character.bubble") { session.retranslatingCues = item.cues }
                 .disabled(editing || runningTaskID != nil)
-            if item.supportsRevision && !session.polishableCues.isEmpty {
-                Button(L("润色待审字幕 (\(session.polishableCues.count))…"), systemImage: "sparkles") { session.polishingCues = session.polishableCues }
+            let polishable = item.supportsRevision ? session.polishableCues : []
+            if !polishable.isEmpty {
+                Button(L("润色待审字幕 (\(polishable.count))…"), systemImage: "sparkles") { session.polishingCues = polishable }
                     .disabled(editing || runningTaskID != nil)
             }
         }

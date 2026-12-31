@@ -247,7 +247,6 @@ public struct MediaDetailProofreadingView: View {
                     session.toggleVisibleSelection()
                 }
                 SelectedCueActions(session: session, item: item, busy: queue.taskID != nil)
-                if item.canRetranslate { SelectedTranslationActions(session: session, item: item).disabled(queue.taskID != nil) }
                 Button(L("完成")) { session.endSelection() }
             } else {
                 let filter = ProofreadingFilter(session: session)
@@ -366,8 +365,8 @@ public struct MediaDetailProofreadingView: View {
                             }
                             .padding(.vertical, 18).padding(.horizontal, 10)
                         }
-                        .onAppear {
-                            if let id = session.savedCue(mediaID: item.id) {
+                        .onChange(of: session.visibleCues.isEmpty, initial: true) { _, empty in
+                            if !empty, let id = session.takeSavedCue(mediaID: item.id) {
                                 followsPlayback = false
                                 proxy.scrollTo(id, anchor: .center)
                             }

@@ -18,36 +18,43 @@ public protocol MediaTranscriptionPipeline: Sendable {
                     progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence
 }
 
+private struct PreviewRangeComplete: Error {}
+
 public extension MediaTranscriptionPipeline {
     func prewarm(_ settings: TranscriptionSettings) async {}
 
     /// A preview never writes recognition checkpoints or replaces edited cues.
     @concurrent
-    func preview(item: TaskMediaItem, range: Range<Int64>, settings: TranscriptionSettings) async throws -> [SubtitleCue] {
+    internal func preview(item: TaskMediaItem, range: Range<Int64>, settings: TranscriptionSettings) async throws -> [SubtitleCue] {
         guard let media = item.media, !range.isEmpty, range.lowerBound >= 0,
               range.upperBound <= media.durationMilliseconds else { throw CheckpointError.invalidRange }
-        let recognized = Mutex<[SubtitleCue]>([])
-        let context = TranscriptionRunContext(lockedLanguage: item.checkpoint?.lockedLanguage)
-        try await extractBatches(item: item, progress: { _ in }) { batch in
-            for block in batch {
-                try Task.checkCancellation()
-                let start = max(block.sourceStartMilliseconds, range.lowerBound)
-                let end = min(block.sourceStartMilliseconds + block.durationMilliseconds, range.upperBound)
-                guard start < end, !block.isSilent else { continue }
-                let slice = try TranscriptionAudioSlicer.slice(block, range: .init(
-                    sourceStartMilliseconds: start, durationMilliseconds: end - start))
-                for audio in try await self.speechChunks(from: [slice], settings: settings) where !audio.isSilent {
-                    try Task.checkCancellation()
-                    let evidence = try await self.transcribe(mediaID: item.id, audio: audio, settings: settings,
-                                                             context: context, progress: { _ in })
-                    let result = try SubtitleSegmenter.segment(evidence, sourceID: UUID(),
-                                                               mediaDurationMilliseconds: media.durationMilliseconds)
-                    recognized.withLock { $0.append(contentsOf: result.cues) }
+        let slices = Mutex<[TranscriptionAudio]>([])
+        do {
+            try await extractBatches(item: item, progress: { _ in }) { batch in
+                for block in batch {
+                    let start = max(block.sourceStartMilliseconds, range.lowerBound)
+                    let limit = block.sourceStartMilliseconds + block.durationMilliseconds
+                    let end = min(limit, range.upperBound)
+                    if start < end, !block.isSilent {
+                        let slice = try TranscriptionAudioSlicer.slice(block, range: .init(
+                            sourceStartMilliseconds: start, durationMilliseconds: end - start))
+                        slices.withLock { $0.append(slice) }
+                    }
+                    if limit >= range.upperBound { throw PreviewRangeComplete() }
                 }
             }
+        } catch is PreviewRangeComplete {
+            // Each delivered block is already in the recoverable PCM manifest.
         }
         try Task.checkCancellation()
-        let cues = recognized.withLock { $0 }
+        let context = TranscriptionRunContext(lockedLanguage: item.checkpoint?.lockedLanguage)
+        var cues: [SubtitleCue] = []
+        for audio in try await speechChunks(from: slices.withLock({ $0 }), settings: settings) where !audio.isSilent {
+            try Task.checkCancellation()
+            let evidence = try await transcribe(mediaID: item.id, audio: audio, settings: settings, context: context, progress: { _ in })
+            cues += try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: media.durationMilliseconds).cues
+        }
+        try Task.checkCancellation()
         guard !cues.isEmpty else { throw QueueError.unavailable(String(localized: "所选时间内未识别到语音。", bundle: voxlineLocalizationBundle)) }
         guard cues.allSatisfy({ $0.startMilliseconds >= range.lowerBound && $0.endMilliseconds <= range.upperBound })
         else { throw CheckpointError.invalidRange }

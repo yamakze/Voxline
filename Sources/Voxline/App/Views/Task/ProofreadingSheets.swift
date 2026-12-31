@@ -108,12 +108,10 @@ struct ProofreadingSheets: ViewModifier {
                         Text(L("选择版本恢复")).font(.caption)
                     }
                 case .range:
-                    if let settings = library.task(for: taskID)?.parameters.transcription {
-                        RangeTranscriptionSheet(item: item, settings: settings, selected: session.selectedCues,
-                                                position: playback.currentTimeSeconds) { updated, before in
-                            try session.saveChanges(updated, comparedTo: before, onCommit: onCommit)
-                            session.endSelection()
-                        }
+                    RangeTranscriptionSheet(item: item, selected: session.selectedCues, position: playback.currentTimeSeconds,
+                                            queue: queue, taskID: taskID) { updated, before in
+                        try session.saveChanges(updated, comparedTo: before, onCommit: onCommit)
+                        session.endSelection()
                     }
                 case .replace:
                     SubtitleReplacementSheet(snapshot: item, selection: session.selectedCueIDs, query: session.searchQuery) { updated, before in
@@ -242,30 +240,19 @@ struct SelectedCueActions: View {
     var body: some View {
         Menu {
             Button(L("局部重新转写")) { session.sheet = .range }
-                .disabled(!session.selectionIsContinuous || busy || item.media == nil)
+                .disabled(!session.selectionIsContinuous || busy || !item.hasSourceSubtitles)
             Button(L("导出所选字幕")) { session.sheet = .selectedExport }
             Button(L("查找与替换")) { session.sheet = .replace }.disabled(busy)
+            if item.canRetranslate {
+                Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = session.selectedCues }
+                    .disabled(busy)
+                if item.supportsRevision {
+                    Button(L("润色"), systemImage: "sparkles") { session.polishingCues = session.selectedCues }
+                        .disabled(busy || !session.selectedCues.allSatisfy(\.hasTranslation))
+                }
+            }
         } label: { Label(L("所选字幕"), systemImage: "ellipsis.circle") }
         .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
-    }
-}
-
-struct SelectedTranslationActions: View {
-    let session: ProofreadingSession
-    let item: TaskMediaItem
-
-    var body: some View {
-        let selected = session.selectedCues
-        Menu {
-            Button(L("重译"), systemImage: "arrow.triangle.2.circlepath") { session.retranslatingCues = selected }
-            if item.supportsRevision {
-                Button(L("润色"), systemImage: "sparkles") { session.polishingCues = selected }
-                    .disabled(!selected.allSatisfy(\.hasTranslation))
-            }
-        } label: {
-            Label(L("翻译所选字幕"), systemImage: "character.bubble")
-        }
-        .disabled(selected.isEmpty)
     }
 }
 
@@ -393,7 +380,9 @@ private struct SubtitleReplacementSheet: View {
 private struct RangeTranscriptionSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var snapshot: TaskMediaItem
-    let settings: TranscriptionSettings
+    @State private var selected: [SubtitleCue]
+    let queue: TaskProcessingQueue
+    let taskID: UUID
     let save: (TaskMediaItem, TaskMediaItem) throws -> Void
     @State private var start: String
     @State private var end: String
@@ -401,10 +390,12 @@ private struct RangeTranscriptionSheet: View {
     @State private var operation: Task<Void, Never>?
     @State private var error: String?
 
-    init(item: TaskMediaItem, settings: TranscriptionSettings, selected: [SubtitleCue], position: Double,
+    init(item: TaskMediaItem, selected: [SubtitleCue], position: Double, queue: TaskProcessingQueue, taskID: UUID,
          save: @escaping (TaskMediaItem, TaskMediaItem) throws -> Void) {
         _snapshot = State(initialValue: item)
-        self.settings = settings
+        _selected = State(initialValue: selected)
+        self.queue = queue
+        self.taskID = taskID
         self.save = save
         let from = selected.first?.startMilliseconds ?? Int64(position * 1000)
         let to = selected.map(\.endMilliseconds).max() ?? min(from + 30000, item.media?.durationMilliseconds ?? from)
@@ -421,11 +412,12 @@ private struct RangeTranscriptionSheet: View {
 
     var body: some View {
         let current = range
-        let old = snapshot.cues.filter { cue in
-            guard let current else { return false }
-            return cue.startMilliseconds < current.upperBound && cue.endMilliseconds > current.lowerBound
-        }
-        let cutsCue = old.contains { $0.startMilliseconds < (current?.lowerBound ?? 0) || $0.endMilliseconds > (current?.upperBound ?? 0) }
+        let old = selected.isEmpty ? current.map { range in
+            snapshot.cues.filter { range.overlaps($0.startMilliseconds..<$0.endMilliseconds) }
+        } ?? [] : selected
+        let cutsCue = current.map { range in
+            old.contains { $0.startMilliseconds < range.lowerBound || $0.endMilliseconds > range.upperBound }
+        } ?? false
         ModalSheetScaffold(title: L("局部重新转写"), icon: "waveform", width: 580) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
@@ -433,7 +425,7 @@ private struct RangeTranscriptionSheet: View {
                     TextField("0", text: $start)
                     Text(L("结束（秒）"))
                     TextField("30", text: $end)
-                }.textFieldStyle(.roundedBorder).disabled(operation != nil)
+                }.textFieldStyle(.roundedBorder).disabled(operation != nil || !selected.isEmpty)
                 if current == nil { Text(L("请输入媒体内的有效时间范围。")).foregroundStyle(.orange) }
                 if cutsCue {
                     Button(L("扩展到完整字幕边界")) {
@@ -443,7 +435,7 @@ private struct RangeTranscriptionSheet: View {
                     }
                 }
                 Text(L("沿用任务的转写设置。确认替换后，范围内的旧字幕及译文会被新原文取代。")).font(.caption)
-                if settings.cloud != nil { Text(L("所选音频将发送至任务配置的云端转写服务。")).foregroundStyle(.orange) }
+                if snapshot.checkpoint?.parameters.transcription.cloud != nil { Text(L("所选音频将发送至任务配置的云端转写服务。")).foregroundStyle(.orange) }
                 if let error { Text(error).foregroundStyle(.red) }
                 if operation != nil { ProgressView() }
                 List {
@@ -463,8 +455,7 @@ private struct RangeTranscriptionSheet: View {
                     operation = Task {
                         defer { operation = nil }
                         do {
-                            preview = try await ConfiguredMediaTranscriptionPipeline().preview(
-                                item: snapshot, range: current, settings: settings)
+                            preview = try await queue.previewTranscription(taskID: taskID, item: snapshot, range: current)
                         } catch is CancellationError { return }
                         catch { self.error = error.localizedDescription }
                     }

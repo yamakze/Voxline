@@ -86,7 +86,7 @@ struct EndToEndSmokeTests {
         #expect(!completed.cues.isEmpty)
         #expect(completed.checkpoint?.transcriptionSettled == true)
         let window = Int64(500)..<min(7000, identity.durationMilliseconds)
-        let preview = try await pipeline.preview(item: completed, range: window, settings: settings)
+        let preview = try await retry.previewTranscription(taskID: task.id, item: completed, range: window)
         #expect(!preview.isEmpty && preview.allSatisfy {
             $0.startMilliseconds >= window.lowerBound && $0.endMilliseconds <= window.upperBound
         })

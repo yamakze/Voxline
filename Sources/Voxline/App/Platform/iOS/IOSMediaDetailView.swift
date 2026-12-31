@@ -244,7 +244,9 @@ struct IOSMediaDetailView: View {
                 }
             }
             .listStyle(.plain)
-            .onAppear { if let id = session.savedCue(mediaID: item.id) { proxy.scrollTo(id, anchor: .center) } }
+            .onChange(of: session.visibleCues.isEmpty, initial: true) { _, empty in
+                if !empty, let id = session.takeSavedCue(mediaID: item.id) { proxy.scrollTo(id, anchor: .center) }
+            }
             .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
             .onChange(of: playback.isPlaying) { _, playing in if playing { followsPlayback = true } }
             .onChange(of: playback.activeSubtitle?.id) { _, newID in
@@ -267,11 +269,6 @@ struct IOSMediaDetailView: View {
             if session.selectedCueIDs.count >= 2 && session.selectionIsContinuous {
                 Button { session.sheet = .merging(session.selectedCues) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
                     .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID == taskID)
-            }
-            if item.canRetranslate {
-                SelectedTranslationActions(session: session, item: item)
-                    .labelStyle(.iconOnly).buttonStyle(.borderedProminent).controlSize(.small)
-                    .disabled(library.queue.taskID != nil)
             }
             Button(role: .destructive) {
                 session.delete(session.selectedCues, in: item, onCommit: commit)

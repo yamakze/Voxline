@@ -13,6 +13,8 @@ public final class TaskProcessingQueue {
     private let retrySleep: @Sendable (Duration) async throws -> Void
     private let retryJitter: @Sendable () -> Double
     private var worker: Task<Void, Never>?
+    private var previewing = false
+    private var busy: Bool { worker != nil || previewing }
     private var mediaWork: Task<Void, any Error>?
     private var queuedIDs = Set<UUID>()
     private var cancelledIDs: Set<UUID> = []
@@ -53,7 +55,7 @@ public final class TaskProcessingQueue {
     }
 
     public func start(taskID: UUID, mediaID: UUID? = nil) throws {
-        guard worker == nil else { throw QueueError.busy }
+        guard !busy else { throw QueueError.busy }
         guard let task = library.task(for: taskID) else { throw CheckpointError.taskUnavailable }
         guard !task.items.isEmpty else { throw QueueError.unavailable(String(localized: "请先添加本地音视频。", bundle: voxlineLocalizationBundle)) }
         let ids = task.items.compactMap { item in
@@ -71,8 +73,18 @@ public final class TaskProcessingQueue {
         beginRun(taskID: taskID, parameters: task.parameters, mediaIDs: ids)
     }
 
+    public func previewTranscription(taskID: UUID, item: TaskMediaItem, range: Range<Int64>) async throws -> [SubtitleCue] {
+        guard !busy else { throw QueueError.busy }
+        guard item.hasSourceSubtitles else { throw CheckpointError.incompleteWork }
+        guard let task = library.task(for: taskID), task.items.contains(item) else { throw CheckpointError.editedCue }
+        guard item.checkpoint?.parameters == task.parameters else { throw CheckpointError.incompatibleContext }
+        previewing = true
+        defer { previewing = false }
+        return try await pipeline.preview(item: item, range: range, settings: task.parameters.transcription)
+    }
+
     public func retranscribe(taskID: UUID, comparedTo original: TaskMediaItem) throws {
-        guard worker == nil else { throw QueueError.busy }
+        guard !busy else { throw QueueError.busy }
         guard original.media != nil else { throw TaskValidationError.unassociatedMedia(original.id) }
         let parameters = try library.commitCheckpoint(taskID: taskID, publishingImmediately: true) { task in
             try task.useSpeechRecognition(mediaID: original.id, comparedTo: original)
@@ -83,7 +95,7 @@ public final class TaskProcessingQueue {
     }
 
     public func skipBrief(taskID: UUID, mediaID: UUID) throws {
-        guard worker == nil else { throw QueueError.busy }
+        guard !busy else { throw QueueError.busy }
         try updateMedia(taskID: taskID, mediaID: mediaID) { item in
             guard item.needsContextBrief, case .failed = item.status else { throw CheckpointError.staleResult }
             item.translationBrief = item.effectiveBrief ?? TranslationBrief()
@@ -92,7 +104,7 @@ public final class TaskProcessingQueue {
     }
 
     public func skipTranscription(taskID: UUID, mediaID: UUID, chunk: TranscriptionChunkCheckpoint) throws {
-        guard worker == nil else { throw QueueError.busy }
+        guard !busy else { throw QueueError.busy }
         let status = try updateMedia(taskID: taskID, mediaID: mediaID, publishingImmediately: true) {
             try $0.setTranscriptionSkipped(true, for: chunk)
             return $0.status
@@ -101,7 +113,7 @@ public final class TaskProcessingQueue {
     }
 
     public func retryTranscription(taskID: UUID, mediaID: UUID, chunk: TranscriptionChunkCheckpoint) throws {
-        guard worker == nil else { throw QueueError.busy }
+        guard !busy else { throw QueueError.busy }
         guard let task = library.task(for: taskID) else { throw CheckpointError.taskUnavailable }
         try updateMedia(taskID: taskID, mediaID: mediaID) {
             try $0.setTranscriptionSkipped(false, for: chunk)
@@ -158,7 +170,7 @@ public final class TaskProcessingQueue {
 
     public func startRetranslation(taskID: UUID, mediaID: UUID, cueIDs: [UUID], mode: TranslationMode = .translate,
                                    onRevision: (@MainActor (TaskMediaItem, TaskMediaItem) -> Void)? = nil) async throws {
-        guard worker == nil else { throw QueueError.busy }
+        guard !busy else { throw QueueError.busy }
         guard let task = library.task(for: taskID),
               let item = task.items.first(where: { $0.id == mediaID }),
               let settings = task.parameters.translation else {
@@ -170,7 +182,7 @@ public final class TaskProcessingQueue {
         guard checkpoint.parameters == task.parameters else { throw CheckpointError.incompatibleContext }
         let (planned, batchIDs) = try await Self.translationPlan(for: item, settings: settings, selection: cueIDs, mode: mode)
         try Task.checkCancellation()
-        guard worker == nil else { throw QueueError.busy }
+        guard !busy else { throw QueueError.busy }
         try library.commitCheckpoint(taskID: taskID) { current in
             guard let index = current.items.firstIndex(where: { $0.id == mediaID }), current.items[index] == item else {
                 throw CheckpointError.editedCue

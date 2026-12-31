@@ -795,7 +795,6 @@
 "清空术语" = "Clear Terms";
 "保存后用于当前任务和同一目标语言的新任务。其他已保存任务不受影响。" = "Save these terms for this task and new tasks in the same target language. Other saved tasks stay unchanged.";
 "说话人 %@" = "Speaker %@";
-"翻译所选字幕" = "Translate Selection";
 "显示全部字幕" = "Show All Subtitles";
 "重试生成简报" = "Retry Brief";
 "跳过简报并继续翻译" = "Translate Without Brief";

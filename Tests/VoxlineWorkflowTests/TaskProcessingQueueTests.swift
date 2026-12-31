@@ -26,14 +26,23 @@ struct TaskProcessingQueueTests {
     @Test func previewTranscribesOnlyIntersectingAudioWithoutChangingTheTask() async throws {
         let (directory, library, task) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let item = task.items[0]
         let pipeline = ControlledPipeline(streamBlocks: true)
-        let cues = try await pipeline.preview(item: item, range: 2000..<4000, settings: task.parameters.transcription)
+        let queue = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: TranslationNotExpected())
+        await #expect(throws: CheckpointError.incompleteWork) {
+            try await queue.previewTranscription(taskID: task.id, item: task.items[0], range: 0..<4000)
+        }
+        #expect(await pipeline.events.isEmpty)
+        var imported = task
+        let item = try imported.importOriginalSubtitles(mediaID: task.items[0].id,
+            entries: [.init(startMilliseconds: 0, endMilliseconds: 1000, text: "Before")],
+            origin: .file(name: "fixture.srt"), comparedTo: task.items[0])
+        try library.save(imported)
+        let cues = try await queue.previewTranscription(taskID: task.id, item: item, range: 2000..<4000)
         #expect(cues.map(\.startMilliseconds) == [2000])
         #expect(await pipeline.settingsUsed == [task.parameters.transcription])
-        let both = try await pipeline.preview(item: item, range: 0..<4000, settings: task.parameters.transcription)
+        let both = try await queue.previewTranscription(taskID: task.id, item: item, range: 0..<4000)
         #expect(both.map(\.startMilliseconds) == [0, 2000])
-        #expect(library.task(for: task.id)?.items == task.items)
+        #expect(library.task(for: task.id)?.items == imported.items)
     }
 
     @Test func retranscriptionReplacesOnlyConfirmedMediaAndRejectsStaleEdits() async throws {
