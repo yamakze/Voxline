@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.10.0 - Unreleased
+
+### Proofreading and export
+
+- Preview a new transcript for consecutive subtitles or a time range before replacing text. Other cues keep their edits.
+- Find and replace across a media item or selected subtitles, review timing and repeated lines, and correct drift using two sync points.
+- Resume playback and proofreading separately on each device. Undo and redo up to 20 edits in a session.
+- Export SRT, WebVTT, plain text or timestamped Markdown for selected lines, a full transcript or multiple media items.
+
+---
+
+### 校对与导出
+
+- 选中连续字幕或指定时间段重新转写，对照新旧字幕后再替换，保留范围外的校对成果。
+- 支持在当前媒体或选区内查找替换，按时间、阅读速度、重复内容和翻译问题筛选字幕，用两个时间点校准字幕漂移。
+- 在本机分别记住播放和校对位置。一次校对会话内可撤销、重做最近 20 次修改。
+- 支持导出 SRT、WebVTT、纯文本和带时间戳的 Markdown，可导出所选字幕、完整字幕或批量导出多个媒体的字幕。
+
 ## 1.9.3 - 2026-12-31
 
 ### TinyASR on-device transcription

@@ -66,10 +66,10 @@ It supports an end-to-end on-device workflow—local media and link import, Whis
 - 🌐 **Dual Translation Engines & Quality Review** —
   - **Apple Translation**: Native offline translation powered by installed language models, zero configuration, and no API key required;
   - **OpenAI-Compatible API Translation**: Batch LLM translation with customizable batch sizes, model IDs, system prompts, per-language common glossaries, per-media context briefs and terminology editing, local quality issue filtering (reading speed, glossary terms, numbers, repeated lines, untranslated text, malformed tags), and selective retranslation or reflection polish.
-- ▶️ **Bilingual Proofreading Player** — Native AVKit playback controls on macOS and iOS with Source, Translation, and Bilingual views, overlapping subtitles, millisecond-accurate timeline jump, cue looping, undo, and Mac keyboard shortcuts.
+- ▶️ **Bilingual Proofreading Player** — Native AVKit playback controls on macOS and iOS with Source, Translation, and Bilingual views, overlapping subtitles, millisecond-accurate timeline jump, cue looping, and Mac keyboard shortcuts. Resume at your last position, preview a range transcription, replace text in bulk, correct timing drift, and undo or redo edits.
 - ✂️ **Timeline & Structure Editing** — Complete subtitle timeline operations: insert cues, fine-tune timing, natural sentence split, merge adjacent subtitles, and global timecode offsets.
 - 🎞️ **Subtitle Export & Video Packaging** —
-  - **SRT Export**: Export source, translated, or bilingual SRT subtitle files;
+  - **Subtitle export** — Save original, translated or bilingual subtitles as SRT, WebVTT, plain text or timestamped Markdown. Export selected lines or multiple media items.
   - **Soft Subtitle Embedding**: Lossless MP4 muxing with selectable subtitle tracks;
   - **Hard Subtitle Burn-in**: Native GPU rendering via Core Image and AVAssetExportSession for SDR video with frame preview and configurable subtitle track, H.264/HEVC codec, output quality, and font size.
 - ✨ **Video Enhancement** — Independent SDR enhancement for playback and export via Core Image (denoising, sharpening, color adjustment, and 2× scaling), 60 fps frame interpolation, and Apple Super Resolution (macOS 26+ and iOS 26+, on supported devices), with side-by-side frame preview, sample rendering, and optional soft or burned-in subtitles.
