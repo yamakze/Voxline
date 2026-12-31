@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.9.2 - 2026-12-30
+## 1.9.2 - 2026-12-31
 
 - During video encoding, view the average processing speed and estimated time left. The final subtitle embedding step is shown separately.
 - Embed subtitles as the video is written to avoid buffering all subtitle samples in memory.
