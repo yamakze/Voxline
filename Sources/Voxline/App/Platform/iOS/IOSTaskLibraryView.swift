@@ -152,15 +152,6 @@ struct IOSTaskLibraryView: View {
                         }
                 } else {
                     placeholderEntryRow(entry: entry, fileState: fileState)
-                        .contextMenu {
-                            if fileState == .conflict {
-                                Button(L("解决冲突"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = entry.taskID }
-                                Divider()
-                            }
-                            if entry.failure == .downloadRequired, let url = entry.url {
-                                Button(L("从云端下载"), systemImage: "arrow.down.circle") { downloadPlaceholder(url: url) }
-                            }
-                        }
                 }
             }
             .onMove { source, destination in
@@ -174,25 +165,16 @@ struct IOSTaskLibraryView: View {
 
     private func placeholderEntryRow(entry: TaskLibrary.Entry, fileState: TaskSyncCoordinator.FileState?) -> some View {
         HStack(alignment: .center, spacing: 12) {
-            Image(systemName: "icloud.and.arrow.down").font(.title3).foregroundStyle(.secondary)
-                .frame(width: 32, height: 32).background(Color.secondary.opacity(0.12), in: Circle())
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 8) {
-                    Text(entry.title).font(.headline).lineLimit(1)
-                    if let fileState { SyncFileStatusBadge(state: fileState) }
-                }
-                if entry.failure == .downloadRequired || fileState == .notDownloaded {
-                    Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary)
-                } else if let problem = entry.error {
-                    Text(problem).font(.caption2).foregroundStyle(.red)
-                    if let url = entry.url { ShareLink(item: url) }
-                }
+                Text(entry.title).font(.headline).lineLimit(1)
+                TaskEntryNotice(entry: entry, state: fileState)
             }
             Spacer()
             if fileState == .conflict {
-                Button(L("解决冲突")) { conflictResolutionTaskID = entry.taskID }.buttonStyle(.bordered).controlSize(.small)
-            } else if entry.failure == .downloadRequired || fileState == .notDownloaded, let url = entry.url {
-                Button(L("下载"), systemImage: "arrow.down.circle") { downloadPlaceholder(url: url) }.buttonStyle(.bordered).controlSize(.small)
+                Button(L("解决冲突"), systemImage: "exclamationmark.triangle") { conflictResolutionTaskID = entry.taskID }
+                    .buttonStyle(.bordered).controlSize(.small)
+            } else {
+                CloudTaskAction(entry: entry, state: fileState, download: downloadPlaceholder)
             }
         }
         .padding(.vertical, 4)

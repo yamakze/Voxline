@@ -191,8 +191,7 @@ public struct SubtitleImportSheet: View {
                         Spacer()
                         if isMerged {
                             Label(L("多对一合并"), systemImage: "arrow.triangle.merge")
-                                .font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
-                                .background(Color.orange.opacity(0.15), in: .capsule).foregroundStyle(.orange)
+                                .attributeBadge(.orange)
                         }
                     }
                     HStack(spacing: 8) {

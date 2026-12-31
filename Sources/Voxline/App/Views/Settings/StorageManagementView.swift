@@ -5,7 +5,6 @@ import VoxlineWorkflow
 
 public struct StorageManagementView: View {
     private let manager: LocalStorageManager
-    private let onOpenModels: (() -> Void)?
 
     @State private var inventory: LocalStorageInventory?
     @State private var isScanning = false
@@ -27,14 +26,13 @@ public struct StorageManagementView: View {
     @State private var showClearCachesConfirm = false
     @State private var showCleanUnusedConfirm = false
 
-    public init(manager: LocalStorageManager? = nil, onOpenModels: (() -> Void)? = nil) {
+    public init(manager: LocalStorageManager? = nil) {
         #if os(macOS)
         self.manager = manager ?? LocalStorageManager(library: .shared, queue: .shared, syncCoordinator: .shared)
         #else
         self.manager = manager ?? LocalStorageManager(library: IOSTaskLibrary.shared.storage,
                                                       queue: IOSTaskLibrary.shared.queue, syncCoordinator: .shared)
         #endif
-        self.onOpenModels = onOpenModels
     }
 
     public var body: some View {
@@ -113,6 +111,7 @@ public struct StorageManagementView: View {
             #endif
         }
         #if os(iOS)
+        .background(Color(.systemGroupedBackground))
         .navigationTitle(L("存储管理")).navigationBarTitleDisplayMode(.inline)
         #endif
         .disabled(isCleaning)
@@ -203,16 +202,13 @@ public struct StorageManagementView: View {
                         StorageSegment(title: L("模型文件"), byteCount: inventory.modelBytes, color: .purple),
                         StorageSegment(title: L("任务与字幕"), byteCount: inventory.taskDocumentsBytes, color: .teal)
                     ]
-                ) {
-                    EmptyView()
-                }
+                )
 
                 Text(L("仅统计当前设备的受管文件与缓存，不含云端原件、外部文件、照片图库原件及导出成品。"))
                     .font(.caption2).foregroundStyle(.secondary)
             }
         }
-        .padding(16)
-        .settingsGroup()
+        .settingsCard()
     }
 
     private func warningsCard(_ warnings: [String]) -> some View {
@@ -463,38 +459,19 @@ public struct StorageManagementView: View {
     private func readOnlyCategoriesSection(_ inventory: LocalStorageInventory) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(L("其他类别")).font(.headline)
-            VStack(spacing: 8) {
-                let models = HStack {
-                    Label(L("语音识别模型"), systemImage: "cpu").font(.subheadline)
-                    Spacer(minLength: 4)
-                    Text(formatBytes(inventory.modelBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                    #if os(macOS)
-                    if let onOpenModels {
-                        Button(L("管理模型"), action: onOpenModels).buttonStyle(.bordered).controlSize(.small)
-                    }
-                    #else
-                    Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.secondary)
-                    #endif
-                }
-                #if os(iOS)
-                NavigationLink { ModelManagementView() } label: {
-                    models.padding(12).nativeControlSurface(cornerRadius: 10).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityHint(L("管理模型"))
-                #else
-                models.padding(12).settingsGroup()
-                #endif
-
-                HStack {
-                    Label(L("任务与字幕文档"), systemImage: "doc.text").font(.subheadline)
-                    Spacer()
-                    Text(formatBytes(inventory.taskDocumentsBytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
-                    Text(L("只读")).font(.caption2).foregroundStyle(.secondary).fixedSize()
-                }
-                .padding(12).settingsGroup(iOSCornerRadius: 10)
-            }
+            readOnlyCategory(L("语音识别模型"), icon: "cpu", bytes: inventory.modelBytes)
+            readOnlyCategory(L("任务与字幕文档"), icon: "doc.text", bytes: inventory.taskDocumentsBytes)
         }
+    }
+
+    private func readOnlyCategory(_ title: String, icon: String, bytes: Int64) -> some View {
+        HStack {
+            Label(title, systemImage: icon).font(.subheadline)
+            Spacer()
+            Text(formatBytes(bytes)).font(.subheadline.monospacedDigit()).foregroundStyle(.secondary).fixedSize()
+            Text(L("只读")).font(.caption2).foregroundStyle(.secondary).fixedSize()
+        }
+        .padding(12).settingsGroup(iOSCornerRadius: 10)
     }
 
     // MARK: - Remove Managed Media Confirmation Sheet
@@ -630,60 +607,6 @@ public struct StorageManagementView: View {
 
     private func formatBytes(_ bytes: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: max(0, bytes), countStyle: .file)
-    }
-}
-
-private struct StorageGroup<Content: View>: View {
-    let title: String
-    let count: Int
-    let size: String?
-    @ViewBuilder let content: () -> Content
-    @State private var expanded = false
-
-    var body: some View {
-        #if os(macOS)
-        VStack(spacing: 0) {
-            Button { expanded.toggle() } label: {
-                HStack {
-                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
-                        .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 10)
-                    header
-                }
-                .padding(12)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityRepresentation {
-                DisclosureGroup(isExpanded: $expanded) { EmptyView() } label: { header }
-            }
-            if expanded { content().padding([.horizontal, .bottom], 12) }
-        }
-        .settingsGroup()
-        #else
-        DisclosureGroup(isExpanded: $expanded) {
-            if expanded { content().padding(.top, 8) }
-        } label: { header }
-        .padding(12)
-        .settingsGroup()
-        #endif
-    }
-
-    private var header: some View {
-        HStack {
-            Text(title).font(.headline).foregroundStyle(Color.primary)
-            if size != nil {
-                Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(Color.secondary)
-                    .padding(.horizontal, 6).padding(.vertical, 2)
-                    .background(Color.secondary.opacity(0.12), in: .capsule).fixedSize()
-            }
-            Spacer(minLength: 4)
-            if let size {
-                Text(size).monospacedDigit().foregroundStyle(Color.secondary).fixedSize()
-            } else {
-                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
-            }
-        }
-        .font(.subheadline)
     }
 }
 

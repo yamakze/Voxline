@@ -35,7 +35,8 @@ struct AppleTranslationLanguageSettings: View {
             } else {
                 LanguagePicker(title: L("原文语言"), selection: $source, identifiers: languages.map(\.minimalIdentifier)).disabled(isPreparing)
                 LanguagePicker(title: L("目标语言"), selection: $target, identifiers: languages.map(\.minimalIdentifier)).disabled(isPreparing)
-                LabeledContent(L("语言状态")) { statusBadge }
+                LabeledContent(L("语言包")) { languagePackStatus }
+                if let statusMessage { Text(statusMessage).font(.caption).foregroundStyle(.red) }
                 DisclosureToggleRow(title: L("高级选项"), isExpanded: $showAdvanced)
                 if showAdvanced {
                     LabeledContent(L("每批字幕数")) {
@@ -47,7 +48,6 @@ struct AppleTranslationLanguageSettings: View {
                     }
                 }
             }
-            if let statusMessage, status != nil { Text(statusMessage).font(.caption).foregroundStyle(.red) }
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { refreshID = UUID() } }
         #if os(iOS)
@@ -96,46 +96,31 @@ struct AppleTranslationLanguageSettings: View {
     }
 
     @ViewBuilder
-    private var statusBadge: some View {
-        HStack(spacing: 8) {
-            if isPreparing {
-                ProgressView().controlSize(.mini)
-                Text(L("正在下载…")).font(.caption).foregroundStyle(.secondary)
-                #if os(iOS)
-                Button(L("取消")) { preparation?.cancel(); configuration = nil; preparationID = nil }.buttonStyle(.borderless).font(.caption)
-                #endif
-            } else if let status {
-                switch status {
-                case .installed:
-                    dotLabel(L("已就绪"), color: .green)
-                case .supported:
-                    Button {
-                        #if os(macOS)
-                        if !NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension")!) {
-                            statusMessage = L("无法打开系统语言设置。")
-                        }
-                        #else
-                        prepareLanguage()
-                        #endif
-                    } label: { dotLabel(L("需下载"), color: .orange) }
-                        .buttonStyle(.plain)
-                case .unsupported:
-                    dotLabel(L("系统不支持此语言对"), color: .red)
-                @unknown default: EmptyView()
+    private var languagePackStatus: some View {
+        if let status {
+            switch status {
+            case .installed: ResourceStatus.ready
+            case .supported:
+                #if os(macOS)
+                Button(L("打开系统设置…")) {
+                    if !NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Localization-Settings.extension")!) {
+                        statusMessage = L("无法打开系统语言设置。")
+                    }
+                }.buttonStyle(.borderless).foregroundStyle(.tint)
+                #else
+                if isPreparing {
+                    ResourceStatus.progress(L("下载中…")) { preparation?.cancel(); configuration = nil; preparationID = nil }
+                } else {
+                    ResourceStatus.download(retry: statusMessage != nil, action: prepareLanguage)
                 }
-            } else if let statusMessage {
-                Text(statusMessage).font(.caption).foregroundStyle(.secondary)
-            } else {
-                ProgressView().controlSize(.mini)
-                Text(L("检查中…")).font(.caption).foregroundStyle(.secondary)
+                #endif
+            case .unsupported: Text(L("系统不支持此语言对")).foregroundStyle(.secondary)
+            @unknown default: EmptyView()
             }
-        }
-    }
-
-    private func dotLabel(_ text: String, color: Color) -> some View {
-        HStack(spacing: 5) {
-            Circle().fill(color).frame(width: 7, height: 7)
-            Text(text).font(.caption).foregroundStyle(color)
+        } else if statusMessage != nil {
+            Button(L("重试")) { statusMessage = nil; refreshID = UUID() }.buttonStyle(.borderless).foregroundStyle(.tint)
+        } else {
+            ResourceStatus.progress(L("检查中…"))
         }
     }
 

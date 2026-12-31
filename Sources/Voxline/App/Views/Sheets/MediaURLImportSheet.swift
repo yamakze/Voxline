@@ -82,14 +82,7 @@ struct MediaURLImportSheet: View {
             cancelButton
             #else
             if isDownloading {
-                HStack(spacing: 8) {
-                    if let progress = downloadProgress {
-                        ProgressView(value: progress).frame(width: 110)
-                    } else {
-                        ProgressView().controlSize(.small)
-                    }
-                    Text(downloadStatusText ?? L("正在下载媒体…")).font(.caption).foregroundStyle(.secondary)
-                }
+                transferProgress
             } else if let resolved {
                 Text(L("匹配解析器：\(resolved.resolverName)")).font(.caption).foregroundStyle(.secondary)
             }
@@ -97,7 +90,7 @@ struct MediaURLImportSheet: View {
         } footerTrailing: {
             #if os(macOS)
             cancelButton
-            downloadButton.buttonStyle(.borderedProminent)
+            if !isDownloading { downloadButton.buttonStyle(.borderedProminent) }
             #else
             resolveButton
             #endif
@@ -158,6 +151,12 @@ struct MediaURLImportSheet: View {
         }
     }
 
+    private var transferProgress: some View {
+        TransferProgress(fraction: downloadProgress) {
+            Text(downloadStatusText ?? L("正在下载媒体…")).lineLimit(2)
+        }
+    }
+
     private var downloadButton: some View {
         Button(L("下载并导入")) { startDownload() }
             .disabled(isResolving || isDownloading || selectedItemIDs.isEmpty)
@@ -214,8 +213,7 @@ struct MediaURLImportSheet: View {
             if resolved != nil {
                 VStack(spacing: 8) {
                     if isDownloading {
-                        Text(downloadStatusText ?? L("正在下载媒体…")).font(.subheadline).lineLimit(2)
-                        ProgressView(value: downloadProgress)
+                        transferProgress
                     } else {
                         downloadButton.buttonStyle(.borderedProminent).controlSize(.large)
                     }
@@ -296,9 +294,7 @@ struct MediaURLImportSheet: View {
                         if let stream = activeStream {
                             HStack(spacing: 6) {
                                 Text(stream.kind == .video ? L("视频") : L("音频"))
-                                    .font(.caption2.bold())
-                                    .padding(.horizontal, 5).padding(.vertical, 1)
-                                    .background(Color.secondary.opacity(0.14), in: .capsule)
+                                    .attributeBadge()
                                 Text(stream.format.rawValue.uppercased()).font(.caption2.monospaced())
                                 if let bytes = stream.byteCount, bytes > 0 {
                                     Text("•").foregroundStyle(.tertiary)

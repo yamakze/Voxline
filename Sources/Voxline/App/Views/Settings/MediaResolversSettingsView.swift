@@ -29,7 +29,14 @@ public struct MediaResolversSettingsView: View {
                 InlineBanner(banner, tone: .info, icon: "checkmark.circle")
             }
             if let error = errorMessage ?? store.errorMessage {
-                InlineBanner(error, tone: .error, icon: "exclamationmark.triangle")
+                HStack {
+                    InlineBanner(error).textSelection(.enabled)
+                    if store.resolvers.isEmpty {
+                        Button(L("重试")) { errorMessage = nil; Task { await store.load() } }
+                    }
+                }
+            } else if store.resolvers.isEmpty {
+                ProgressView().frame(maxWidth: .infinity).padding(.vertical, 20)
             }
         } header: {
             #if os(macOS)
@@ -132,14 +139,18 @@ public struct MediaResolversSettingsView: View {
 
     private func resolverRow(_ resolver: InstalledMediaResolver) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 14) {
                 Image(systemName: resolver.origin == .direct ? "globe" : "puzzlepiece.extension")
                     .font(.system(size: 16)).frame(width: 20)
                     .foregroundStyle(resolver.isEnabled ? Color.voxlineAccent : .secondary)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(resolver.manifest.name).font(.headline)
                     HStack(spacing: 6) {
-                        badge(for: resolver)
+                        switch resolver.origin {
+                        case .override: Text(L("覆盖内置")).attributeBadge(.orange)
+                        case .custom: Text(L("自定义")).attributeBadge(.teal)
+                        default: Text(L("内置")).attributeBadge()
+                        }
                         Text("v\(resolver.manifest.version)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                     }
                 }
@@ -156,20 +167,43 @@ public struct MediaResolversSettingsView: View {
             if let summary = resolver.manifest.summary {
                 Text(summary).font(.subheadline).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     #if os(macOS)
-                    .padding(.leading, 30)
+                    .padding(.leading, 34)
                     #endif
             }
             #if os(iOS)
-            if !resolver.manifest.settings.isEmpty {
-                Button(L("配置")) { editingResolver = resolver }.buttonStyle(.bordered)
+            HStack(alignment: .firstTextBaseline, spacing: 16) {
+                VStack(alignment: .leading) {
+                    DisclosureGroup(L("解析器详情")) { resolverDetails(resolver) }
+                        .font(.subheadline)
+                }
+                if !resolver.manifest.settings.isEmpty {
+                    Button(L("配置")) { editingResolver = resolver }.buttonStyle(.bordered).fixedSize()
+                }
             }
-            DisclosureGroup(L("解析器详情")) {
-                resolverDetails(resolver)
-            }
-            .font(.subheadline)
             #else
-            resolverDetails(resolver).padding(.leading, 30)
+            HStack(alignment: .bottom) {
+                resolverDetails(resolver)
+                if !resolver.manifest.settings.isEmpty {
+                    Button(L("配置")) { editingResolver = resolver }.buttonStyle(.bordered).controlSize(.small)
+                }
+            }
+            .padding(.leading, 34)
             #endif
+        }
+        .contentShape(Rectangle())
+        .contextMenu {
+            if let script = resolver.script {
+                Button(L("复制脚本"), systemImage: "doc.on.doc") {
+                    copyToPasteboard(script)
+                    statusBanner = L("已复制“\(resolver.manifest.name)”脚本到剪贴板。")
+                }
+            }
+            if resolver.origin == .custom || resolver.origin == .override {
+                Button(resolver.origin == .override ? L("恢复内置") : L("删除"),
+                       systemImage: resolver.origin == .override ? "arrow.uturn.backward" : "trash", role: .destructive) {
+                    deletingResolver = resolver
+                }
+            }
         }
     }
 
@@ -179,48 +213,9 @@ public struct MediaResolversSettingsView: View {
             let domains = hosts == ["*"] ? L("所有域名") : hosts.joined(separator: ", ")
             Text(L("匹配域名：\(domains)"))
             Text(resolver.id).font(.caption.monospaced())
-            HStack(spacing: 12) {
-                #if os(macOS)
-                if !resolver.manifest.settings.isEmpty {
-                    Button(L("配置")) { editingResolver = resolver }
-                }
-                #endif
-                if let script = resolver.script {
-                    Button(L("复制脚本")) {
-                        copyToPasteboard(script)
-                        statusBanner = L("已复制“\(resolver.manifest.name)”脚本到剪贴板。")
-                    }
-                }
-                if resolver.origin == .custom || resolver.origin == .override {
-                    Button(resolver.origin == .override ? L("恢复内置") : L("删除"), role: .destructive) {
-                        deletingResolver = resolver
-                    }
-                }
-            }
-            .buttonStyle(.bordered).controlSize(.small)
         }
         .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func badge(for resolver: InstalledMediaResolver) -> some View {
-        let title: String
-        let tint: Color
-        if resolver.origin == .override {
-            title = L("覆盖内置")
-            tint = .orange
-        } else if resolver.origin != .custom {
-            title = L("内置")
-            tint = .secondary
-        } else {
-            title = L("自定义")
-            tint = .teal
-        }
-        return Text(title)
-            .font(.caption2.weight(.semibold))
-            .padding(.horizontal, 6).padding(.vertical, 2)
-            .background(tint.opacity(0.14), in: .capsule)
-            .foregroundStyle(tint)
     }
 
     private var importURLSheet: some View {

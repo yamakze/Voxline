@@ -288,8 +288,7 @@ public struct TaskConfigurationView: View {
                     if let inspection = cand.inspection {
                         HStack(spacing: 6) {
                             Text(cand.kind == .video ? L("视频") : L("音频"))
-                                .font(.system(size: 10, weight: .bold)).padding(.horizontal, 4).padding(.vertical, 1)
-                                .background(Color.secondary.opacity(0.12), in: .capsule)
+                                .attributeBadge()
                             Text(TimecodeFormatter.formatDuration(seconds: Double(inspection.durationMilliseconds) / 1000.0)).font(.caption2.monospacedDigit())
                             Text("•").foregroundStyle(.tertiary)
                             Text(String(format: "%.1f MB", Double(inspection.byteCount) / 1_048_576.0))
@@ -336,14 +335,15 @@ public struct TaskConfigurationView: View {
 
     // MARK: - Parameters Form
     private var parametersPane: some View {
-        Form {
+        let needsSpeech = session.requiresSpeechRecognition
+        let pack = needsSpeech && session.transcriptionProvider == .tinyASR ? TinyASRPack.pack(for: session.tinyLanguage) : nil
+        return Form {
             Section(L("基本信息")) {
                 TextField(L("任务名称"), text: $session.draftTitle, prompt: Text(L("输入任务名称")))
             }
-            Section(L("语音转写")) {
-                if !session.requiresSpeechRecognition {
-                    Label(L("原文字幕已就绪"), systemImage: "checkmark.circle.fill")
-                        .font(.subheadline).foregroundStyle(.green, .secondary).padding(.vertical, 4)
+            Section {
+                if !needsSpeech {
+                    Label(L("原文字幕已就绪"), systemImage: "checkmark").foregroundStyle(StatusSignalKind.ready.tintColor)
                 } else {
                     Picker(L("转写方式"), selection: $session.transcriptionProvider) {
                         Text(L("WhisperKit")).tag(TranscriptionSettings.Provider.whisperKit)
@@ -357,10 +357,15 @@ public struct TaskConfigurationView: View {
                     if session.transcriptionProvider == .tinyASR {
                         LanguagePicker(title: L("原文语言"), selection: $session.tinyLanguage,
                                        identifiers: TinyASRPack.allLanguages, prompt: L("请选择原文语言"))
-                        if let pack = TinyASRPack.pack(for: session.tinyLanguage) {
-                            TinyASRPackRow(pack: pack, manager: session.tinyASR)
+                        if let pack {
+                            let manager = session.tinyASR
+                            LabeledContent(L("语言包")) {
+                                manager.resourceStatus(for: pack)
+                            }
+                            if let failure = manager.packFailure, failure.id == pack.id {
+                                Text(failure.message).font(.caption).foregroundStyle(.red)
+                            }
                         }
-                        Button(L("管理模型")) { showModelManager = true }.buttonStyle(.borderless).font(.caption)
                     } else if session.transcriptionProvider == .appleSpeech {
                         if #available(iOS 26, *) {
                             AppleSpeechSettings(session: session)
@@ -390,8 +395,27 @@ public struct TaskConfigurationView: View {
                             .lineLimit(1...3)
                     }
                 }
+            } header: {
+                HStack {
+                    Text(L("语音转写"))
+                    Spacer()
+                    if needsSpeech {
+                        switch session.transcriptionProvider {
+                        case .tinyASR, .whisperKit:
+                            Button(L("管理模型")) { showModelManager = true }.foregroundStyle(.tint)
+                        case .openAICompatible where !cloudStore.services.isEmpty:
+                            Button(L("管理服务")) { showCloudTranscriptionSettings = true }.foregroundStyle(.tint)
+                        default: EmptyView()
+                        }
+                    }
+                }.buttonStyle(.borderless).textCase(nil)
+            } footer: {
+                if let pack, pack.languages.count > 1 {
+                    let languages = pack.languages.map(LanguagePicker.name).formatted(.list(type: .and))
+                    Text(L("\(languages)共用此语言包。"))
+                }
             }
-            Section(L("字幕翻译")) {
+            Section {
                 Toggle(L("启用字幕翻译"), isOn: $session.translates)
                 if session.translates {
                     Picker(L("翻译服务"), selection: $session.translationEngine) {
@@ -404,6 +428,14 @@ public struct TaskConfigurationView: View {
                         apiTranslationParameters
                     }
                 }
+            } header: {
+                HStack {
+                    Text(L("字幕翻译"))
+                    if session.translates && session.translationEngine == .api && !serviceStore.services.isEmpty {
+                        Spacer()
+                        Button(L("管理服务")) { showTranslationSettings = true }.buttonStyle(.borderless).foregroundStyle(.tint)
+                    }
+                }.textCase(nil)
             }
         }
         .formStyle(.grouped)
@@ -417,24 +449,13 @@ public struct TaskConfigurationView: View {
             }
             ForEach(ModelManager.availableModels) { Text($0.name).tag($0.id) }
         }
-        HStack {
-            HStack(spacing: 5) {
-                switch modelManager.status(for: session.modelID) {
-                case .ready: Circle().fill(.green).frame(width: 7, height: 7); Text(L("已就绪")).foregroundStyle(.green)
-                case .downloading, .checking: ProgressView().controlSize(.mini); Text(L("下载中…")).foregroundStyle(.blue)
-                case .notDownloaded, .cancelled:
-                    Text(L("未下载")).foregroundStyle(.secondary)
-                    Button(L("下载")) { modelManager.download(modelID: session.modelID) }.buttonStyle(.borderless)
-                case .failed, .corrupted: Text(L("异常")).foregroundStyle(.red)
-                case .cancelling: ProgressView().controlSize(.mini)
-                }
-            }
-            .font(.caption)
-            Spacer()
-            Button(L("管理模型")) { showModelManager = true }.buttonStyle(.borderless).font(.caption)
+        let id = session.modelID
+        let selected = ModelManager.availableModels.first { $0.id == id }
+        if let selected {
+            LabeledContent(L("模型文件")) { modelManager.resourceStatus(for: selected) }
         }
-        if let selected = ModelManager.availableModels.first(where: { $0.id == session.modelID }),
-           selected.exceedsRecommendedDeviceMemory {
+        if let reason = modelManager.status(for: id).failureReason { Text(reason).font(.caption).foregroundStyle(.red) }
+        if let selected, selected.exceedsRecommendedDeviceMemory {
             Label(L("当前设备内存较小，加载此模型可能闪退，建议使用 Small 或 Base。"), systemImage: "exclamationmark.triangle")
                 .font(.caption).foregroundStyle(.orange)
         }
@@ -442,12 +463,10 @@ public struct TaskConfigurationView: View {
 
     @ViewBuilder
     private func servicePicker<Service: ServiceDisplay>(_ title: String, services: [Service], selection: Binding<UUID?>,
-                                                        empty: String, settings: Binding<Bool>) -> some View {
+                                                        settings: Binding<Bool>) -> some View {
         if services.isEmpty {
-            HStack {
-                Text(empty).font(.caption).foregroundStyle(.orange)
-                Spacer()
-                Button(L("设置服务…")) { settings.wrappedValue = true }.buttonStyle(.bordered).controlSize(.small)
+            LabeledContent(title) {
+                Button(L("添加服务…")) { settings.wrappedValue = true }.buttonStyle(.borderless).foregroundStyle(.tint)
             }
         } else {
             Picker(title, selection: selection) {
@@ -460,7 +479,7 @@ public struct TaskConfigurationView: View {
     @ViewBuilder
     private var cloudTranscriptionParameters: some View {
         servicePicker(L("转写服务"), services: cloudStore.services, selection: $session.selectedCloudServiceID,
-                      empty: L("尚未配置云端转写服务"), settings: $showCloudTranscriptionSettings)
+                      settings: $showCloudTranscriptionSettings)
         let service = session.cloudService
         let original = session.originalTask.parameters.transcription
         let frozen = session.frozenCloud
@@ -477,7 +496,7 @@ public struct TaskConfigurationView: View {
     @ViewBuilder
     private var apiTranslationParameters: some View {
         servicePicker(L("服务提供商"), services: serviceStore.services, selection: $session.selectedServiceID,
-                      empty: L("尚未配置翻译服务"), settings: $showTranslationSettings)
+                      settings: $showTranslationSettings)
         TextField(L("模型"), text: $session.translationModel, prompt: Text(L("例如 gpt-4o-mini")))
         LanguagePicker(title: L("目标语言"), selection: $session.targetLanguage)
         LabeledContent(L("常用术语")) {

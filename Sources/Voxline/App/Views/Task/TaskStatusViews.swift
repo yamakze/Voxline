@@ -44,22 +44,11 @@ public struct SyncFileStatusBadge: View {
 
     public var body: some View {
         let (icon, label, color) = presentation
-        // Keep healthy synced rows icon-only instead of repeating status text; help and accessibility preserve the label.
-        if state == .synced {
+        switch state {
+        case .failed, .conflict:
+            Label(label, systemImage: icon).font(.caption).foregroundStyle(color)
+        default:
             Image(systemName: icon).foregroundStyle(color).accessibilityLabel(label).help(label)
-        } else {
-            HStack(spacing: 4) {
-                Image(systemName: icon)
-                Text(label)
-            }
-            .font(.caption2.weight(.medium))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2.5)
-            .background(color.opacity(0.12), in: .capsule)
-            #if os(macOS)
-            .overlay(Capsule().strokeBorder(color.opacity(0.25), lineWidth: 0.8))
-            #endif
-            .foregroundStyle(color)
         }
     }
 
@@ -73,6 +62,45 @@ public struct SyncFileStatusBadge: View {
         case .synced: ("checkmark.icloud.fill", L("已同步"), .green)
         case .conflict: ("exclamationmark.triangle.fill", L("版本冲突"), .orange)
         case .failed(let reason): ("xmark.octagon.fill", L("同步失败：\(reason)"), .red)
+        }
+    }
+}
+
+extension TaskSyncCoordinator.FileState {
+    var isFailure: Bool {
+        if case .failed = self { return true }
+        return false
+    }
+}
+
+struct TaskEntryNotice: View {
+    let entry: TaskLibrary.Entry
+    let state: TaskSyncCoordinator.FileState?
+
+    var body: some View {
+        if let state, state.isFailure {
+            SyncFileStatusBadge(state: state)
+        } else if entry.failure == .downloadRequired || state == .notDownloaded {
+            Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary)
+        } else if let problem = entry.error {
+            Text(problem).font(.caption2).foregroundStyle(.red).textSelection(.enabled)
+            #if os(iOS)
+            if let url = entry.url { ShareLink(item: url) }
+            #endif
+        }
+    }
+}
+
+struct CloudTaskAction: View {
+    let entry: TaskLibrary.Entry
+    let state: TaskSyncCoordinator.FileState?
+    let download: (URL) -> Void
+
+    var body: some View {
+        if state == .downloading {
+            ProgressView().controlSize(.small).accessibilityLabel(L("下载中…"))
+        } else if entry.failure == .downloadRequired || state == .notDownloaded, let url = entry.url {
+            DownloadButton(title: entry.title, cloud: true, retry: state?.isFailure == true) { download(url) }
         }
     }
 }

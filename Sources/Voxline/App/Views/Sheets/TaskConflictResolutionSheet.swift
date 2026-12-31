@@ -105,8 +105,7 @@ public struct TaskConflictResolutionSheet: View {
                 HStack(spacing: 8) {
                     Text(titleText).font(.headline)
                     Text(badgeText)
-                        .font(.caption2.bold()).padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(badgeColor.opacity(0.12), in: .capsule).foregroundStyle(badgeColor)
+                        .attributeBadge(badgeColor)
                     Spacer()
                     if let modified = version.modifiedAt {
                         Text(modified.formatted(date: .abbreviated, time: .standard)).font(.caption).foregroundStyle(.secondary)

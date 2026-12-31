@@ -59,7 +59,7 @@ public struct AppearanceSettingsView: View {
                     Divider()
                     WindowBackgroundControls(manager: manager, previewColorScheme: previewColorScheme)
                 }
-                .padding(16).settingsGroup()
+                .settingsCard()
 
                 sectionHeader(L("校对字幕")) {
                     Button(L("恢复默认")) { manager.resetProofreading() }
@@ -68,7 +68,7 @@ public struct AppearanceSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     proofreadingControls
                 }
-                .padding(16).settingsGroup()
+                .settingsCard()
 
                 sectionHeader(L("播放器字幕")) {
                     Button(L("恢复默认")) {
@@ -79,7 +79,7 @@ public struct AppearanceSettingsView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     playerControls
                 }
-                .padding(16).settingsGroup()
+                .settingsCard()
 
                 HStack {
                     Text(L("仅重置本设备外观偏好，不影响任务、模型与导出设置。"))

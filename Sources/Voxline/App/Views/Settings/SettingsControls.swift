@@ -23,6 +23,14 @@ struct IconBadge: View {
 }
 
 extension View {
+    func settingsCard() -> some View { padding(16).settingsGroup() }
+
+    func attributeBadge(_ tint: Color = .secondary) -> some View {
+        font(.caption2.weight(.semibold)).foregroundStyle(tint)
+            .padding(.horizontal, 6).padding(.vertical, 2)
+            .background(tint.opacity(0.12), in: .capsule)
+    }
+
     func settingsGroup(iOSCornerRadius: CGFloat = 12) -> some View {
         #if os(macOS)
         background(Color.voxlineControlBackground, in: .rect(cornerRadius: 12))
@@ -121,30 +129,25 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
         ServiceList(items: store.services, row: serviceRow) {
             if let referencedService, !store.services.contains(where: { $0.id == referencedService.id }) {
                 HStack(spacing: 10) {
-                    Image(systemName: "info.circle").foregroundStyle(.blue)
-                    Text(referencedBannerText).font(.subheadline)
-                    Spacer()
+                    InlineBanner(referencedBannerText, tone: .accent)
                     Button(L("配置此服务")) { editing = referencedService }.buttonStyle(.bordered).controlSize(.small)
                 }
-                .padding(12).background(Color.blue.opacity(0.08), in: .rect(cornerRadius: 8))
             }
             if store.isLoading {
                 ProgressView(L("正在读取服务…")).frame(maxWidth: .infinity).padding(.vertical, 20)
             }
             if let error = store.errorMessage {
                 HStack {
-                    Text(error).font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                    Spacer()
+                    InlineBanner(error).textSelection(.enabled)
                     Button(L("重试")) { Task { await store.load() } }.disabled(busy)
                 }
             }
             if store.services.isEmpty && !store.isLoading && store.errorMessage == nil {
-                VStack(spacing: 12) {
-                    ContentUnavailableView {
-                        Label(emptyTitle, systemImage: emptyIcon)
-                    } description: {
-                        Text(emptyDescription)
-                    }
+                ContentUnavailableView {
+                    Label(emptyTitle, systemImage: emptyIcon)
+                } description: {
+                    Text(emptyDescription)
+                } actions: {
                     Button { adding = true } label: {
                         Label(addButtonTitle, systemImage: "plus").labelStyle(.titleAndIcon)
                     }
@@ -202,26 +205,16 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
             HStack(spacing: 14) {
                 Image(systemName: icon).font(.system(size: 16)).foregroundStyle(tint).frame(width: 20)
                 VStack(alignment: .leading, spacing: 4) {
-                    #if os(iOS)
                     Text(service.name).font(.headline)
-                    #endif
                     HStack(spacing: 8) {
-                        #if os(macOS)
-                        Text(service.name).font(.headline)
-                        #endif
                         if let protocolLabel {
-                            Text(protocolLabel(service)).font(.caption2)
-                                .padding(.horizontal, 6).padding(.vertical, 2).background(Color.blue.opacity(0.12), in: .capsule)
+                            Text(protocolLabel(service)).attributeBadge(.blue)
                         }
-                        Text(service.modelID).font(.caption2.monospaced())
-                            .padding(.horizontal, 6).padding(.vertical, 2).background(Color.secondary.opacity(0.12), in: .capsule)
+                        Text(service.modelID).monospaced().attributeBadge()
                     }
                     Text(service.baseURL.absoluteString).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                    HStack(spacing: 6) {
-                        Image(systemName: hasCredential ? "key.fill" : "key.slash")
-                            .font(.caption2).foregroundStyle(hasCredential ? .green : .secondary)
-                        Text(hasCredential ? L("已存入钥匙串") : L("无密钥")).font(.caption2).foregroundStyle(.secondary)
-                    }
+                    Label(hasCredential ? L("已存入钥匙串") : L("无密钥"), systemImage: hasCredential ? "key.fill" : "key.slash")
+                        .font(.caption2).foregroundStyle(.secondary)
                 }
             }
             #if os(macOS)
@@ -233,17 +226,75 @@ struct ServiceListScaffold<Service: ServiceDisplay, Editor: View>: View {
                     Button(bound ? L("已绑定") : L("使用")) {
                         do { try onBindService(service) } catch { errorMessage = error.localizedDescription }
                     }
-                    .buttonStyle(.bordered).controlSize(.small).disabled(bound || store.isLoading || store.isSaving)
+                    .disabled(bound || store.isLoading || store.isSaving)
                 }
-                Button(L("编辑")) { editing = service }.buttonStyle(.bordered).controlSize(.small)
-                Button(L("删除"), role: .destructive) { deleting = service }
-                    .buttonStyle(.borderless).foregroundStyle(.red).controlSize(.small)
+                Button(L("编辑")) { editing = service }
             }
+            .buttonStyle(.bordered).controlSize(.small)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+        .contextMenu {
+            Button(L("删除"), systemImage: "trash", role: .destructive) { deleting = service }
+                .disabled(store.isLoading || store.isSaving)
         }
     }
 }
 
 // MARK: - Storage usage
+struct StorageGroup<Content: View>: View {
+    let title: String
+    let count: Int
+    let size: String?
+    @ViewBuilder let content: () -> Content
+    @State private var expanded = false
+
+    var body: some View {
+        #if os(macOS)
+        VStack(spacing: 0) {
+            Button { expanded.toggle() } label: {
+                HStack {
+                    Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                        .font(.caption.bold()).foregroundStyle(.secondary).frame(width: 10)
+                    header
+                }
+                .padding(12)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityRepresentation {
+                DisclosureGroup(isExpanded: $expanded) { EmptyView() } label: { header }
+            }
+            if expanded { content().padding([.horizontal, .bottom], 12) }
+        }
+        .settingsGroup()
+        #else
+        DisclosureGroup(isExpanded: $expanded) {
+            if expanded { content().padding(.top, 8) }
+        } label: { header }
+        .padding(12)
+        .settingsGroup()
+        #endif
+    }
+
+    private var header: some View {
+        HStack {
+            Text(title).font(.headline).foregroundStyle(Color.primary)
+            if size != nil {
+                Text("\(count)").font(.caption.monospacedDigit()).foregroundStyle(Color.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 2)
+                    .background(Color.secondary.opacity(0.12), in: .capsule).fixedSize()
+            }
+            Spacer(minLength: 4)
+            if let size {
+                Text(size).monospacedDigit().foregroundStyle(Color.secondary).fixedSize()
+            } else {
+                Image(systemName: "exclamationmark.triangle").foregroundStyle(.orange)
+            }
+        }
+        .font(.subheadline)
+    }
+}
+
 public struct StorageSegment: Identifiable {
     public var id: String { title }
     public let title: String
@@ -251,16 +302,10 @@ public struct StorageSegment: Identifiable {
     public let color: Color
 }
 
-public struct StorageBreakdownBar<Trailing: View>: View {
-    public let segments: [StorageSegment]
-    private let trailing: Trailing
+struct StorageBreakdownBar: View {
+    let segments: [StorageSegment]
 
-    public init(segments: [StorageSegment], @ViewBuilder trailing: () -> Trailing) {
-        self.segments = segments
-        self.trailing = trailing()
-    }
-
-    public var body: some View {
+    var body: some View {
         let used = segments.filter { $0.byteCount > 0 }
         VStack(alignment: .leading, spacing: 10) {
             GeometryReader { geometry in
@@ -282,11 +327,9 @@ public struct StorageBreakdownBar<Trailing: View>: View {
                 HStack(spacing: 16) {
                     ForEach(used) { segment in legend(segment, compact: true) }
                     Spacer(minLength: 0)
-                    trailing
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(used) { segment in legend(segment, compact: false) }
-                    trailing
                 }
             }
         }

@@ -204,11 +204,16 @@ struct CloudOriginalDownload: View {
             let size = ByteCountFormatter.string(fromByteCount: identity.byteCount, countStyle: .file)
             switch state {
             case .downloading:
-                ProgressView(L("正在下载 \(size)"), value: sync.downloadFraction(for: identity)).frame(maxWidth: 180)
+                TransferProgress(fraction: sync.downloadFraction(for: identity)) {
+                    Text(L("正在下载 \(size)"))
+                }.frame(maxWidth: 180)
             case .notDownloaded, .failed:
-                Button(L("下载") + " · " + size, systemImage: "icloud.and.arrow.down") {
-                    do { try sync.requestDownload(sync.originalMediaURL(for: identity)) }
-                    catch { self.error = error.localizedDescription }
+                HStack(spacing: 4) {
+                    Text(size).font(.caption.monospacedDigit())
+                    DownloadButton(title: item.title, cloud: true, retry: state.isFailure) {
+                        do { try sync.requestDownload(sync.originalMediaURL(for: identity)) }
+                        catch { self.error = error.localizedDescription }
+                    }
                 }
             default: EmptyView()
             }

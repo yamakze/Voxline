@@ -1,14 +1,13 @@
 import SwiftUI
 import VoxlineCore
-import VoxlineWhisperKit
 
 public enum StatusSignalKind: Equatable, Sendable {
-    case ready, waiting, notDownloaded, running, paused, needsTranslation, cancelled, failed
+    case ready, waiting, running, paused, needsTranslation, cancelled, failed
 
     public var tintColor: Color {
         switch self {
         case .ready: .green
-        case .waiting, .notDownloaded, .cancelled: .secondary
+        case .waiting, .cancelled: .secondary
         case .running: .blue
         case .paused, .needsTranslation: .orange
         case .failed: .red
@@ -19,7 +18,6 @@ public enum StatusSignalKind: Equatable, Sendable {
         switch self {
         case .ready: L("已就绪")
         case .waiting: L("等待中")
-        case .notDownloaded: L("未下载")
         case .running: L("处理中")
         case .paused: L("已暂停")
         case .needsTranslation: L("待翻译")
@@ -49,16 +47,6 @@ public enum StatusSignalKind: Equatable, Sendable {
         case .interrupted, .translationPaused: self = .paused
         case .cancelled: self = .cancelled
         case .failed: self = .failed
-        }
-    }
-
-    public init(modelStatus: ModelStatus) {
-        switch modelStatus {
-        case .ready: self = .ready
-        case .notDownloaded: self = .notDownloaded
-        case .downloading, .checking, .cancelling: self = .running
-        case .cancelled: self = .cancelled
-        case .failed, .corrupted: self = .failed
         }
     }
 
@@ -95,7 +83,6 @@ public struct StatusSignal: View {
         self.init(kind: .init(mediaStatus: mediaStatus), accessibilityLabel: mediaStatus.label)
         self.plain = true
     }
-    public init(modelStatus: ModelStatus) { self.init(kind: .init(modelStatus: modelStatus), accessibilityLabel: modelStatus.label) }
 
     public var body: some View {
         ZStack {
@@ -117,7 +104,6 @@ public struct StatusSignal: View {
         switch kind {
         case .ready: Image(systemName: "checkmark").font(.system(size: size, weight: .bold))
         case .waiting: Image(systemName: "clock").font(.system(size: size, weight: .semibold))
-        case .notDownloaded: Image(systemName: "arrow.down").font(.system(size: size, weight: .semibold))
         case .running: ProgressView().controlSize(.mini)
         case .paused: Image(systemName: "pause.fill").font(.system(size: size - 1, weight: .bold))
         case .needsTranslation: Image(systemName: "character.bubble").font(.system(size: size, weight: .semibold))

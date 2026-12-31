@@ -80,6 +80,10 @@ final class VoxlineIOSUITests: XCTestCase {
         sheet.buttons["取消"].tap()
         XCTAssertTrue(toggle.waitForExistence(timeout: 3))
         XCTAssertEqual(toggle.value as? String, original)
+        XCTAssertFalse(app.buttons["复制脚本"].exists)
+        app.staticTexts["Bilibili"].firstMatch.press(forDuration: 1)
+        XCTAssertTrue(app.buttons["复制脚本"].waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["删除"].exists)
     }
 
     @MainActor
@@ -102,6 +106,59 @@ final class VoxlineIOSUITests: XCTestCase {
         XCTAssertTrue(error.waitForExistence(timeout: 5))
         XCTAssertTrue(error.isHittable)
         XCTAssertTrue(field.exists)
+    }
+
+    @MainActor
+    func testResourceActionsFollowTranscriptionProvider() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryXXXL"]
+        app.launch()
+        let create = app.buttons["新建任务"]
+        XCTAssertTrue(create.waitForExistence(timeout: 10))
+        create.tap()
+        app.segmentedControls.buttons["处理选项"].tap()
+        let manage = app.buttons["管理模型"]
+        XCTAssertTrue(manage.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["模型文件"].exists)
+        let provider = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '转写方式'")).firstMatch
+        let whisper = XCTAttachment(screenshot: app.screenshot())
+        whisper.name = "WhisperKit resources"
+        whisper.lifetime = .keepAlways
+        add(whisper)
+        provider.tap()
+        app.buttons["TinyASR"].tap()
+        let language = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '原文语言'")).firstMatch
+        XCTAssertTrue(app.staticTexts["模型文件"].waitForNonExistence(timeout: 3))
+        XCTAssertFalse(app.staticTexts["语言包"].exists)
+        language.tap()
+        app.buttons["阿尔巴尼亚语"].tap()
+        XCTAssertTrue(app.staticTexts["语言包"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label BEGINSWITH '语言包' AND label ENDSWITH '下载'")).firstMatch.isHittable)
+        let tiny = XCTAttachment(screenshot: app.screenshot())
+        tiny.name = "TinyASR resources"
+        tiny.lifetime = .keepAlways
+        add(tiny)
+        manage.tap()
+        let models = app.navigationBars["模型管理"]
+        XCTAssertTrue(models.waitForExistence(timeout: 5))
+        for engine in ["TinyASR", "WhisperKit"] {
+            let header = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", engine)).firstMatch
+            XCTAssertTrue(header.waitForExistence(timeout: 3))
+            header.tap()
+            XCTAssertTrue(app.buttons["下载"].firstMatch.waitForExistence(timeout: 3))
+            let expanded = XCTAttachment(screenshot: app.screenshot())
+            expanded.name = "\(engine) models"
+            expanded.lifetime = .keepAlways
+            add(expanded)
+            header.tap()
+            XCTAssertTrue(app.buttons["下载"].firstMatch.waitForNonExistence(timeout: 3))
+        }
+        models.buttons["完成"].tap()
+        XCTAssertTrue(provider.waitForExistence(timeout: 5))
+        provider.tap()
+        app.buttons["OpenAI"].tap()
+        XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label ENDSWITH '添加服务…'")).firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(manage.exists)
     }
 
     @MainActor

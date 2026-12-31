@@ -9,19 +9,6 @@ public enum ModelStatus: Equatable, Sendable {
     case ready(path: String, byteCount: Int64)
     case failed(reason: String)
     case corrupted(reason: String)
-
-    public var label: String {
-        switch self {
-        case .notDownloaded: String(localized: "未下载", bundle: voxlineLocalizationBundle)
-        case .downloading(let component, let progress): String(format: String(localized: "%@文件下载 %.0f%%", bundle: voxlineLocalizationBundle), locale: .current, component, progress * 100)
-        case .checking: String(localized: "检查文件", bundle: voxlineLocalizationBundle)
-        case .cancelling: String(localized: "取消中", bundle: voxlineLocalizationBundle)
-        case .cancelled: String(localized: "已取消，可重新下载", bundle: voxlineLocalizationBundle)
-        case .ready(_, let bytes): String(format: String(localized: "已安装 %.1f MB", bundle: voxlineLocalizationBundle), locale: .current, Double(bytes) / 1_000_000)
-        case .failed(let reason): String(localized: "操作失败：\(reason)", bundle: voxlineLocalizationBundle)
-        case .corrupted(let reason): String(localized: "安装不完整：\(reason)", bundle: voxlineLocalizationBundle)
-        }
-    }
 }
 
 public struct WhisperModelDescriptor: Identifiable, Sendable {

@@ -102,7 +102,7 @@ private struct MacAppUpdatesSettingsView: View {
                     Button { updater.checkForUpdates() } label: { Label(L("检查更新…"), systemImage: "arrow.clockwise") }
                         .buttonStyle(.bordered).disabled(!updater.canCheckForUpdates).accessibilityLabel(L("检查更新"))
                 }
-                .padding(16).settingsGroup()
+                .settingsCard()
 
                 VStack(alignment: .leading, spacing: 14) {
                     Text(L("更新选项")).font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
@@ -115,7 +115,7 @@ private struct MacAppUpdatesSettingsView: View {
                         Label(L("此版本未配置自动更新通道"), systemImage: "info.circle").font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                .padding(16).settingsGroup()
+                .settingsCard()
 
                 if let error = updater.errorMessage {
                     InlineBanner("\(L("更新检查失败"))：\(error)", tone: .warning)
@@ -142,7 +142,7 @@ private struct IOSAppUpdatesSettingsView: View {
                     Spacer()
                     Text(String(format: L("版本 %@"), session.currentVersion ?? "—")).font(.subheadline).foregroundStyle(.secondary)
                 }
-                .padding(16).nativeControlSurface(cornerRadius: 14)
+                .settingsCard()
 
                 statusCard
                 sourceCard
@@ -178,7 +178,7 @@ private struct IOSAppUpdatesSettingsView: View {
                 .buttonStyle(.bordered).controlSize(.small)
             }
         }
-        .padding(16).nativeControlSurface(cornerRadius: 14)
+        .settingsCard()
     }
 
     @ViewBuilder
@@ -187,10 +187,10 @@ private struct IOSAppUpdatesSettingsView: View {
         case .idle: EmptyView()
         case .checking:
             HStack(spacing: 12) { ProgressView().controlSize(.small); Text(L("正在检查更新…")).font(.subheadline).foregroundStyle(.secondary); Spacer() }
-                .padding(16).nativeControlSurface(cornerRadius: 14)
+                .settingsCard()
         case .upToDate:
             HStack(spacing: 12) { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).font(.title3); Text(L("当前已是最新版本")).font(.subheadline.weight(.medium)); Spacer() }
-                .padding(16).nativeControlSurface(cornerRadius: 14)
+                .settingsCard()
         case .noRelease:
             VStack(alignment: .leading, spacing: 12) {
                 Label(L("暂无可用更新"), systemImage: "info.circle.fill").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
@@ -200,7 +200,7 @@ private struct IOSAppUpdatesSettingsView: View {
                         .buttonStyle(.bordered).controlSize(.small)
                 }
             }
-            .padding(16).nativeControlSurface(cornerRadius: 14)
+            .settingsCard()
         case .failed(let error):
             VStack(alignment: .leading, spacing: 10) {
                 InlineBanner("\(L("更新检查失败"))：\(error)", tone: .warning)
@@ -231,7 +231,7 @@ private struct IOSAppUpdatesSettingsView: View {
                         .buttonStyle(.bordered).controlSize(.small)
                 }
             }
-            .padding(16).nativeControlSurface(cornerRadius: 14)
+            .settingsCard()
         }
     }
 }

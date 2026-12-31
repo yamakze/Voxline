@@ -10,7 +10,7 @@ struct AppSettingsView: View {
             switch selectedTab {
             case .appearance: AppearanceSettingsView()
             case .models: ModelManagementView()
-            case .storage: StorageManagementView(onOpenModels: { selectedTab = .models })
+            case .storage: StorageManagementView()
             case .sync: TaskSyncSettingsView()
             case .updates: AppUpdatesSettingsView()
             }

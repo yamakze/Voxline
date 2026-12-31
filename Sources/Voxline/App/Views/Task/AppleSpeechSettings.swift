@@ -13,29 +13,32 @@ struct AppleSpeechSettings: View {
         LanguagePicker(title: L("原文语言"), selection: $session.speechLanguage,
                        identifiers: session.speechLanguages, prompt: L("请选择原文语言"))
             .disabled(download)
+            .task(id: session.speechLanguage) { await checkAssets(install: false) }
+            .task(id: download) {
+                if download {
+                    await checkAssets(install: true)
+                    download = false
+                }
+            }
+        if !session.speechLanguage.isEmpty { languagePack }
+    }
+
+    @ViewBuilder
+    private var languagePack: some View {
         LabeledContent(L("语言包")) {
             if session.speechLanguageUnavailable || status == .unsupported {
-                Text(AppleSpeechError.unavailable.localizedDescription)
-            } else if session.speechLanguage.isEmpty {
-                Text(L("请选择原文语言"))
+                Text(AppleSpeechError.unavailable.localizedDescription).foregroundStyle(.secondary)
             } else if session.speechAssetsReady {
-                Text(L("已就绪")).foregroundStyle(.green)
+                ResourceStatus.ready
             } else if download || status == .downloading {
-                ProgressView(L("下载中…"))
+                ResourceStatus.progress(L("下载中…"))
             } else if status == .supported || failure != nil {
-                Button(L("下载")) { download = true }.buttonStyle(.borderless)
+                ResourceStatus.download(retry: failure != nil) { download = true }
             } else {
-                Text(L("检查中…"))
+                ResourceStatus.progress(L("检查中…"))
             }
         }
-        .task(id: session.speechLanguage) { await checkAssets(install: false) }
-        .task(id: download) {
-            if download {
-                await checkAssets(install: true)
-                download = false
-            }
-        }
-        if let failure { Text(failure).foregroundStyle(.red) }
+        if let failure { Text(failure).font(.caption).foregroundStyle(.red) }
     }
 
     private func checkAssets(install: Bool) async {

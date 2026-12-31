@@ -83,7 +83,7 @@ public struct TaskLibraryView: View {
                                 entry: entry, isEditing: isEditing,
                                 isFirst: library.entries.first?.id == entry.id,
                                 isLast: library.entries.last?.id == entry.id,
-                                hasConflict: entry.url.map { fileStates[$0.standardizedFileURL] == .conflict } ?? false,
+                                fileState: entry.url.flatMap { fileStates[$0.standardizedFileURL] },
                                 onOpen: { open(entry) },
                                 onDelete: { deletingEntry = entry },
                                 onMove: { move(entry: entry, offset: $0) },
@@ -116,8 +116,11 @@ public struct TaskLibraryView: View {
     }
 
     private func open(_ entry: TaskLibrary.Entry) {
-        if let task = entry.task { onSelectTask?(task) }
-        else if entry.failure == .downloadRequired, let url = entry.url { requestDownload(url) }
+        let state = entry.url.flatMap { syncSettings.fileStates[$0.standardizedFileURL] }
+        if let task = entry.task, state != .notDownloaded { onSelectTask?(task) }
+        else if state == .conflict { conflictResolutionTaskID = entry.taskID }
+        else if state == .downloading { return }
+        else if entry.failure == .downloadRequired || state == .notDownloaded, let url = entry.url { requestDownload(url) }
         else { errorMessage = entry.error }
     }
 
@@ -171,14 +174,14 @@ private struct TaskLibraryRow: View {
     let isEditing: Bool
     let isFirst: Bool
     let isLast: Bool
-    let hasConflict: Bool
+    let fileState: TaskSyncCoordinator.FileState?
     let onOpen: () -> Void
     let onDelete: () -> Void
     let onMove: (Int) -> Void
     let onDownload: (URL) -> Void
     let onResolveConflict: () -> Void
 
-    private var isPlaceholder: Bool { entry.task == nil }
+    private var hasConflict: Bool { fileState == .conflict }
     private var isRunningThis: Bool { TaskProcessingQueue.shared.taskID == entry.taskID }
 
     private func activateRow() {
@@ -194,18 +197,13 @@ private struct TaskLibraryRow: View {
                     .buttonStyle(.plain).help(L("删除任务")).disabled(isRunningThis)
                     .transition(.scale.combined(with: .opacity))
             }
-            if isPlaceholder {
-                Image(systemName: "icloud.and.arrow.down").font(.system(size: 18)).foregroundStyle(.secondary).frame(width: 24)
-            }
             VStack(alignment: .leading, spacing: 4) {
                 Text(entry.title).font(.system(size: 14, weight: .medium)).foregroundStyle(.primary).lineLimit(1)
                 if let task = entry.task, let status {
                     TaskSummary(task: task, status: status)
                         .font(.system(size: 12)).foregroundStyle(Color.primary.opacity(0.74)).lineLimit(1)
-                } else if entry.failure == .downloadRequired {
-                    Text(L("云端任务尚未下载完整内容与字幕。")).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                 }
-                if entry.failure != .downloadRequired, let problem = entry.error { Text(problem).font(.caption2).foregroundStyle(.red).textSelection(.enabled) }
+                TaskEntryNotice(entry: entry, state: fileState)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -215,9 +213,8 @@ private struct TaskLibraryRow: View {
                 if hasConflict {
                     Button(action: onResolveConflict) { Label(L("解决冲突"), systemImage: "exclamationmark.triangle") }
                         .buttonStyle(.bordered).controlSize(.small).disabled(isRunningThis)
-                } else if entry.failure == .downloadRequired, let url = entry.url {
-                    Button { onDownload(url) } label: { Label(L("下载"), systemImage: "arrow.down.circle") }
-                        .buttonStyle(.bordered).controlSize(.small)
+                } else {
+                    CloudTaskAction(entry: entry, state: fileState, download: onDownload)
                 }
                 if let status { StatusSignal(taskStatus: status) }
                 if isEditing {
@@ -241,9 +238,6 @@ private struct TaskLibraryRow: View {
         .contextMenu {
             if hasConflict {
                 Button(L("解决版本冲突…"), systemImage: "arrow.triangle.merge", action: onResolveConflict).disabled(isRunningThis)
-            }
-            if entry.failure == .downloadRequired, let url = entry.url {
-                Button(L("请求下载云端任务"), systemImage: "icloud.and.arrow.down") { onDownload(url) }
             }
             if let url = entry.url {
                 Button(L("在访达中显示"), systemImage: "folder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }

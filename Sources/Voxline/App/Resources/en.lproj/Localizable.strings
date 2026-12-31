@@ -43,7 +43,6 @@
 "任务正在处理中，不可更换转写服务。请先等待当前操作结束或取消处理。" = "Wait for processing to finish or cancel it before changing the transcription service.";
 "任务正在处理中，暂时无法替换版本。" = "The task is being processed, and the version cannot be replaced for the time being.";
 "任务正在执行，无法替换版本。" = "The task is being executed, and the version cannot be replaced.";
-"传输中" = "Transferring";
 "使用" = "Use";
 "例如 Google Gemini" = "e.g. Google Gemini";
 "例如 OpenAI / DeepSeek / Ollama" = "e.g. OpenAI / DeepSeek / Ollama";
@@ -82,6 +81,8 @@
 "删除任务？" = "Delete this task?";
 "删除服务" = "Delete Service";
 "删除模型文件" = "Delete Model Files";
+"已安装，右键可删除" = "Installed. Right-click to delete.";
+"已安装，长按可删除" = "Installed. Touch and hold to delete.";
 "删除翻译服务？" = "Delete this translation service?";
 "删除转写服务？" = "Delete this transcription service?";
 "原媒体同步选项" = "Source Media Options";
@@ -89,7 +90,7 @@
 "原文" = "Source";
 "原文内容" = "Source Text";
 "原文语言" = "Source Language";
-"设置服务…" = "Set Up Services…";
+"添加服务…" = "Add Service…";
 "双语" = "Bilingual";
 "取消" = "Cancel";
 "取消中" = "Canceling";
@@ -100,7 +101,6 @@
 "取消测试" = "Cancel Test";
 "另存副本失败：%@" = "Failed to save another copy: %1$@";
 "可用" = "Available";
-"可用模型" = "Available Models";
 "可解码" = "Decodable";
 "同时复制并同步原音视频文件" = "Copy and synchronize the original audio and video files at the same time";
 "同时将源音视频上传至云端供其他设备直接下载（需要较多存储与网络带宽）。" = "Sync source audio and video to iCloud for access on other devices (requires more storage and bandwidth).";
@@ -153,8 +153,6 @@
 "已将草稿另存为独立副本：“%@”" = "The draft has been saved as an independent copy: \"%1$@\"";
 "已就绪" = "Ready";
 "已暂停" = "Paused";
-"已用 %.0f MB" = "%.0f MB used";
-"已用 %.2f GB" = "%.2f GB used";
 "已绑定" = "In Use";
 "已记录媒体：%@" = "Recorded media: %1$@";
 "已选 %lld 句" = "Selected subtitles: %1$lld";
@@ -164,7 +162,7 @@
 "开启翻译时需选择已配置的翻译服务。" = "To turn on translation, select a configured translation service.";
 "开始处理" = "Start Processing";
 "开始处理任务" = "Start Task Processing";
-"异常" = "Error";
+"管理服务" = "Manage Services";
 "当前任务引用的服务尚未在此设备配置" = "The service referenced by this task is not configured on this device.";
 "当前任务引用的转写服务尚未在此设备配置" = "This task’s transcription service is not configured on this device.";
 "当前服务" = "Current service";
@@ -211,7 +209,6 @@
 "无法删除转写服务" = "Couldn’t Delete Transcription Service";
 "服务模型" = "Service model";
 "无法更新翻译服务" = "Couldn’t Update Translation Service";
-"未下载" = "Not downloaded";
 "未关联" = "Not Linked";
 "未关联媒体" = "Media Not Linked";
 "未关联文件" = "File Not Linked";
@@ -233,10 +230,9 @@
 "检查中…" = "Checking…";
 "检查媒体…" = "Inspecting media…";
 "模型" = "Model";
-"模型储存空间" = "Model Storage";
 "模型管理" = "Models";
 "模式" = "Mode";
-"正在下载…" = "Downloading…";
+"校验中…" = "Verifying…";
 "正在加载媒体…" = "Loading media…";
 "正在取消…" = "Canceling…";
 "正在取消，等待当前操作结束" = "Canceling, waiting for current operation to finish";
@@ -300,12 +296,11 @@
 "语言下载尚未完成" = "Language download has not finished";
 "语言代码" = "Language code";
 "语言准备" = "Language Preparation";
-"语言状态" = "Language Status";
+"%@共用此语言包。" = "%@ share this language pack.";
 "语言识别" = "Language Detection";
 "语音转写" = "Speech Transcription";
 "请先添加音视频。" = "Please add audio or video first.";
 "请在语言设置中完成下载后继续翻译。" = "Download the required languages in Language Settings, then continue translation.";
-"请求下载云端任务" = "Download Cloud Task";
 "请求下载失败：%@" = "Download request failed: %1$@";
 "本地媒体文件已移动或无法访问。" = "The local media file has moved or is unavailable.";
 "请选择服务" = "Select a Service";
@@ -342,12 +337,11 @@
 "重译全部字幕…" = "Retranslate All Subtitles…";
 "重试同步" = "Retry Sync";
 "重试" = "Retry";
-"重试删除" = "Retry Deletion";
 "重试原媒体上传" = "Retry Media Upload";
 "重试播放" = "Retry Playback";
 "重试检查" = "Retry Inspection";
 "隐藏密钥" = "Hide API Key";
-"需下载" = "Download Required";
+"打开系统设置…" = "Open System Settings…";
 "音轨 %d · %@ · %@%@" = "Audio track %1$d · %2$@ · %3$@ %4$@";
 "音轨 %d · %@" = "Audio track %1$d · %2$@";
 "音轨 %d" = "Audio track %1$d";
@@ -417,16 +411,8 @@
 "拖入音视频文件" = "Drop audio or video files here";
 "支持 MP4, MOV, M4V, M4A, MP3, WAV 等格式" = "Supports MP4, MOV, M4V, M4A, MP3, WAV, and more";
 "选择文件…" = "Choose Files…";
-"下载模型" = "Download Model";
-"取消下载" = "Cancel Download";
 "正在删除…" = "Deleting…";
-"正在下载 %@…" = "Downloading %@…";
-"正在校验模型文件完整性…" = "Verifying model file integrity…";
 "删除“%@”可释放约 %.0f MB 空间。再次使用此模型时需要重新下载。" = "Deleting “%1$@” frees up about %2$.0f MB. You’ll need to download the model again to use it.";
-"右键查看操作选项（在访达中显示、删除模型）" = "Right-click for options (Show in Finder, delete model)";
-"右键点击可下载模型" = "Right-click to download model";
-"右键点击可取消下载" = "Right-click to cancel download";
-"右键点击可重新下载或删除" = "Right-click to redownload or delete";
 "偏移量：" = "Offset:";
 "首条字幕将从 %@ 调整为 %@" = "First subtitle adjusted from %1$@ to %2$@";
 "原时间：%@ – %@" = "Original: %1$@ – %2$@";
@@ -685,7 +671,7 @@
 "校对字幕" = "Proofreading Subtitles";
 "校对预设" = "Proofreading Preset";
 "检测到尚未下载到本机的 iCloud 任务。为避免误删被引用的文件，已暂停未使用文件与受管副本的清理，请先下载任务后再重新扫描。" = "Undownloaded iCloud tasks were detected. Cleanup of managed copies and unused files is paused until those tasks are downloaded and rescanned.";
-"模型文件" = "Models";
+"模型文件" = "Model Files";
 "正在使用中（播放、导出、下载或导入草稿）" = "In use (playback, export, download, or import draft)";
 "正在同步上传至 iCloud" = "Uploading to iCloud";
 "正在扫描本机存储…" = "Scanning local storage…";
