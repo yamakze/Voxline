@@ -25,6 +25,15 @@
       },
       "versions": [
         {
+          "version": "1.9.3",
+          "buildVersion": "2556.7.17",
+          "date": "2026-12-31",
+          "localizedDescription": "### TinyASR on-device transcription\n\n- Add TinyASR as a fourth transcription engine on Mac, iPhone and iPad, with fast offline recognition and compact language packs (~30–40 MB each).\n- Download, verify and remove TinyASR language packs on demand in Model Management or Task Configuration.\n- Select an explicit source language when using TinyASR; existing interruption checkpoints and subtitle segmentation apply automatically.\n\n### Settings and model management\n\n- Unify language pack, model, resolver and iCloud sync status controls across Task Configuration and Settings.\n\n---\n\n### TinyASR 本地转写\n\n- 在 Mac、iPhone 和 iPad 上新增 TinyASR 本地转写引擎，体积轻巧（单语言包约 30–40 MB）、识别速度快。\n- 在「模型管理」或任务配置中按需下载、校验和删除 TinyASR 语言包。\n- 使用 TinyASR 时需明确指定原文语言，并沿用现有的断点恢复与字幕切分流程。\n\n### 设置与模型管理\n\n- 统一任务配置与设置页中的语言包、模型、解析器与 iCloud 同步状态和操作。",
+          "downloadURL": "https://github.com/yamakze/Voxline/releases/download/v1.9.3/Voxline-iOS-1.9.3.ipa",
+          "size": 9793824,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.9.2",
           "buildVersion": "2556.1.39",
           "date": "2026-12-31",
