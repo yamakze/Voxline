@@ -7,6 +7,8 @@ import VoxlineMedia
 struct MediaExportSheet: View {
     @State var session: MediaExportSession
     var source: AVAsset?
+    var selectionOnly = false
+    private var showsVideo: Bool { !selectionOnly && item.kind == .video }
     @State private var subtitleError: String?
     @State private var subtitleURL: URL?
     @State private var exportTask: Task<Void, Never>?
@@ -18,9 +20,9 @@ struct MediaExportSheet: View {
     private var busy: Bool { session.busy || exportTask != nil }
 
     var body: some View {
-        ModalSheetScaffold(title: L("导出"), icon: "square.and.arrow.up", width: item.kind == .video ? 820 : 520) {
+        ModalSheetScaffold(title: selectionOnly ? L("导出所选字幕") : L("导出"), icon: "square.and.arrow.up", width: showsVideo ? 820 : 520) {
             VStack(spacing: 0) {
-                if item.kind == .video {
+                if showsVideo {
                     VideoExportPanel(session: session, source: source)
                     #if os(iOS)
                     if !item.cues.isEmpty { subtitleButton.padding(.vertical, 8) }
@@ -51,14 +53,14 @@ struct MediaExportSheet: View {
             #if os(macOS)
             VideoExportDismissButton(export: session).disabled(session.isChoosingDestination)
             if !item.cues.isEmpty { subtitleButton }
-            if item.kind == .video { videoButton.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent) }
+            if showsVideo { videoButton.keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent) }
             #else
             if session.isPreparing {
                 Button(L("停止")) { session.cancel() }
             } else if let file = session.temporaryExport {
                 Button { sharingFile = file } label: { Label(L("分享视频"), systemImage: "square.and.arrow.up") }
             } else if !session.isExporting {
-                if item.kind == .video { videoButton } else { subtitleButton }
+                if showsVideo { videoButton } else { subtitleButton }
             }
             #endif
         }
@@ -125,8 +127,7 @@ private extension SubtitleFormat {
 
 struct BatchSubtitleSheet: View {
     @Environment(\.dismiss) private var dismiss
-    let items: [TaskMediaItem]
-    let isSelection: Bool
+    @State private var items: [TaskMediaItem]
     @State private var selected: Set<UUID>
     @State private var kind = SRTOutputKind.source
     @State private var format = SubtitleFormat.srt
@@ -135,37 +136,28 @@ struct BatchSubtitleSheet: View {
     @State private var completed = 0
     @State private var error: String?
 
-    init(items: [TaskMediaItem], selection: Set<UUID>? = nil) {
-        isSelection = selection != nil
-        self.items = items.filter { !$0.cues.isEmpty }.map { item in
-            guard let selection else { return item }
-            var copy = item
-            copy.cues = item.cues.filter { selection.contains($0.id) }
-            return copy
-        }
-        _selected = State(initialValue: Set(self.items.map(\.id)))
+    init(items: [TaskMediaItem]) {
+        let available = items.filter { !$0.cues.isEmpty }
+        _items = State(initialValue: available)
+        _selected = State(initialValue: Set(available.map(\.id)))
     }
 
     var body: some View {
-        ModalSheetScaffold(title: isSelection ? L("导出所选字幕") : L("批量导出字幕"),
+        ModalSheetScaffold(title: L("批量导出字幕"),
                            icon: "square.and.arrow.up", width: 480) {
             VStack(alignment: .leading, spacing: 12) {
                 SubtitleKindPicker(title: L("字幕类型"), selection: $kind).pickerStyle(.segmented)
                 Picker(L("字幕格式"), selection: $format) {
                     ForEach(SubtitleFormat.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
-                if !isSelection {
-                    Button(selected.count == items.count ? L("取消全选") : L("全选")) {
-                        selected = selected.count == items.count ? [] : Set(items.map(\.id))
-                    }
-                    List(items) { item in
-                        Toggle(item.title, isOn: Binding(get: { selected.contains(item.id) }, set: { enabled in
-                            if enabled { selected.insert(item.id) } else { selected.remove(item.id) }
-                        }))
-                    }.frame(minHeight: 160, maxHeight: 320)
-                } else if let item = items.first {
-                    Text(L("\(item.cues.count) 条字幕 · UTF-8 编码"))
+                Button(selected.count == items.count ? L("取消全选") : L("全选")) {
+                    selected = selected.count == items.count ? [] : Set(items.map(\.id))
                 }
+                List(items) { item in
+                    Toggle(item.title, isOn: Binding(get: { selected.contains(item.id) }, set: { enabled in
+                        if enabled { selected.insert(item.id) } else { selected.remove(item.id) }
+                    }))
+                }.frame(minHeight: 160, maxHeight: 320)
                 if completed > 0 { Text(L("已导出 \(completed) 个文件")) }
                 if let error { Text(error).foregroundStyle(.red) }
             }.padding().disabled(operation != nil)
@@ -185,19 +177,8 @@ struct BatchSubtitleSheet: View {
                     let folder = try result.get()
                     let access = folder.startAccessingSecurityScopedResource()
                     defer { if access { folder.stopAccessingSecurityScopedResource() } }
-                    for item in items where selected.contains(item.id) {
-                        try Task.checkCancellation()
-                        let name = SubtitleExporter.suggestedFileName(mediaTitle: item.media?.fileName ?? item.title,
-                                                                      kind: kind, format: format)
-                        var url = folder.appendingPathComponent(name)
-                        var index = 1
-                        while FileManager.default.fileExists(atPath: url.path) {
-                            index += 1
-                            url = folder.appendingPathComponent("\((name as NSString).deletingPathExtension) (\(index)).\(format.rawValue)")
-                        }
-                        try await SubtitleExporter.export(cues: item.cues, kind: kind, to: url, media: item.media, format: format)
-                        completed += 1
-                    }
+                    try await SubtitleExporter.export(items: items.filter { selected.contains($0.id) },
+                                                      kind: kind, format: format, into: folder) { completed = $0 }
                 } catch is CancellationError { return }
                 catch { self.error = error.localizedDescription }
             }

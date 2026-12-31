@@ -156,6 +156,12 @@ final class ProofreadingSession {
 
     var selectedCues: [SubtitleCue] { visibleCues.filter { selectedCueIDs.contains($0.id) } }
 
+    func selectedItem(from item: TaskMediaItem) -> TaskMediaItem {
+        var copy = item
+        copy.cues = selectedCues
+        return copy
+    }
+
     var selectionIsContinuous: Bool {
         let indices = selectedCueIDs.compactMap { positions[$0] }
         guard let first = indices.min(), let last = indices.max() else { return false }

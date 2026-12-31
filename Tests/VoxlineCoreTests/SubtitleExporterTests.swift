@@ -17,6 +17,26 @@ struct SubtitleExporterTests {
         }
     }
 
+    @Test func batchPreservesExistingFilesAndStopsAfterCommittedOutput() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let existing = folder.appending(path: "Clip.source.md")
+        try Data("original".utf8).write(to: existing)
+        let cue = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 500, sourceText: "# title\n![link](url)")
+        let item = TaskMediaItem(title: "Clip.mp4", kind: .video, source: .unassociated, cues: [cue])
+        let operation = Task {
+            try await SubtitleExporter.export(items: [item, item, item], kind: .source, format: .md, into: folder) { count in
+                if count == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+            }
+        }
+        await #expect(throws: CancellationError.self) { try await operation.value }
+        #expect(try String(contentsOf: existing, encoding: .utf8) == "original")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path).count == 3)
+        let text = try String(contentsOf: folder.appending(path: "Clip.source (3).md"), encoding: .utf8)
+        #expect(text.contains("\n    # title\n    ![link](url)"))
+    }
+
     @Test func lastCueCodecRoundingClampsAtExportWithoutMutatingTheEditedCue() throws {
         let media = try MediaIdentity(fileName: "clip.mp4", byteCount: 10, fingerprint: String(repeating: "a", count: 64),
                                       durationMilliseconds: 1000, audioTrackID: 1)

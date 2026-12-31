@@ -118,7 +118,7 @@ struct ProofreadingSheets: ViewModifier {
                         try session.saveChanges(updated, comparedTo: before, onCommit: onCommit)
                     }
                 case .selectedExport:
-                    BatchSubtitleSheet(items: [item], selection: session.selectedCueIDs)
+                    MediaExportSheet(session: MediaExportSession(item: session.selectedItem(from: item)), selectionOnly: true)
                 case .export:
                     MediaExportSheet(session: MediaExportSession(item: item, parameters: library.task(for: taskID)?.parameters),
                                      source: playback.player?.currentItem?.asset)

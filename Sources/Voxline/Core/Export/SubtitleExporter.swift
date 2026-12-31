@@ -26,24 +26,8 @@ public enum SubtitleExporter {
     public static func formatSRTTimestamp(milliseconds: Int64) -> String {
         var bytes: [UInt8] = []
         bytes.reserveCapacity(12)
-        appendSRTTimestamp(milliseconds, to: &bytes)
+        appendTimestamp(milliseconds, to: &bytes, format: .srt)
         return String(decoding: bytes, as: UTF8.self)
-    }
-
-    @inline(__always)
-    private static func appendUnsigned(_ value: Int64, to bytes: inout [UInt8]) {
-        if value < 10 {
-            bytes.append(0x30 &+ UInt8(value))
-            return
-        }
-        var digits: [UInt8] = []
-        digits.reserveCapacity(20)
-        var v = value
-        while v > 0 {
-            digits.append(0x30 &+ UInt8(v % 10))
-            v /= 10
-        }
-        for b in digits.reversed() { bytes.append(b) }
     }
 
     @inline(__always)
@@ -53,7 +37,7 @@ public enum SubtitleExporter {
     }
 
     @inline(__always)
-    private static func appendSRTTimestamp(_ milliseconds: Int64, to bytes: inout [UInt8]) {
+    private static func appendTimestamp(_ milliseconds: Int64, to bytes: inout [UInt8], format: SubtitleFormat) {
         let totalSeconds = milliseconds / 1000
         let hours = totalSeconds / 3600
         let minutes = (totalSeconds % 3600) / 60
@@ -62,63 +46,59 @@ public enum SubtitleExporter {
         if hours < 100 {
             appendTwoDigits(hours, to: &bytes)
         } else {
-            appendUnsigned(hours, to: &bytes)
+            bytes.append(contentsOf: String(hours).utf8)
         }
         bytes.append(0x3A) // :
         appendTwoDigits(minutes, to: &bytes)
         bytes.append(0x3A) // :
         appendTwoDigits(seconds, to: &bytes)
-        bytes.append(0x2C) // ,
+        bytes.append(format == .srt ? UInt8(ascii: ",") : UInt8(ascii: "."))
         bytes.append(0x30 &+ UInt8(millis / 100))
         bytes.append(0x30 &+ UInt8((millis / 10) % 10))
         bytes.append(0x30 &+ UInt8(millis % 10))
     }
-
-    private static let arrowBytes: [UInt8] = [0x20, 0x2D, 0x2D, 0x3E, 0x20] // " --> "
 
     public static func generate(cues: [SubtitleCue], kind: SRTOutputKind, media: MediaIdentity? = nil, format: SubtitleFormat = .srt) throws -> String {
         try Task.checkCancellation()
         guard !cues.isEmpty else { throw SubtitleExportError.emptyCues }
         let cues = try SubtitleCue.clampedToMedia(cues, media: media)
         if kind != .source {
-            var missingCount = 0
-            for cue in cues where !cue.hasTranslation { missingCount += 1 }
+            let missingCount = cues.count { !$0.hasTranslation }
             guard missingCount == 0 else { throw SubtitleExportError.incompleteTranslations(missingCount) }
         }
 
-        if format != .srt {
-            var result = format == .vtt ? "WEBVTT\n\n" : ""
-            for cue in cues {
-                try Task.checkCancellation()
-                let body = try subtitleText(for: cue, kind: kind)
-                if format == .txt { result += body + "\n"; continue }
-                let start = formatSRTTimestamp(milliseconds: cue.startMilliseconds).replacingOccurrences(of: ",", with: ".")
-                let escaped = body.replacingOccurrences(of: "&", with: "&amp;")
-                    .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
-                if format == .vtt {
-                    let end = formatSRTTimestamp(milliseconds: cue.endMilliseconds).replacingOccurrences(of: ",", with: ".")
-                    result += "\(start) --> \(end)\n\(escaped)\n\n"
-                } else {
-                    let lines = escaped.replacingOccurrences(of: "\n", with: "  \n")
-                    result += "**\(start)**  \n\(lines)\n\n"
-                }
-            }
-            return result
-        }
-
-        var bytes: [UInt8] = []
+        var bytes = Array((format == .vtt ? "WEBVTT\n\n" : "").utf8)
         bytes.reserveCapacity(cues.count * 96)
         for (index, cue) in cues.enumerated() {
             if index & 63 == 0 { try Task.checkCancellation() }
-            if index > 0 { bytes.append(0x0A) }
-            appendUnsigned(Int64(index + 1), to: &bytes)
-            bytes.append(0x0A)
-            appendSRTTimestamp(cue.startMilliseconds, to: &bytes)
-            bytes.append(contentsOf: arrowBytes)
-            appendSRTTimestamp(cue.endMilliseconds, to: &bytes)
-            bytes.append(0x0A)
-            try appendSubtitleText(for: cue, kind: kind, to: &bytes)
-            bytes.append(0x0A)
+            if format == .srt {
+                if index > 0 { bytes.append(10) }
+                bytes.append(contentsOf: String(index + 1).utf8)
+                bytes.append(10)
+            }
+            if format == .srt || format == .vtt {
+                appendTimestamp(cue.startMilliseconds, to: &bytes, format: format)
+                bytes.append(contentsOf: " --> ".utf8)
+                appendTimestamp(cue.endMilliseconds, to: &bytes, format: format)
+                bytes.append(10)
+            }
+            switch format {
+            case .srt, .txt:
+                try appendSubtitleText(for: cue, kind: kind, to: &bytes)
+            case .vtt:
+                let body = try subtitleText(for: cue, kind: kind).replacingOccurrences(of: "&", with: "&amp;")
+                    .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+                bytes.append(contentsOf: body.utf8)
+                bytes.append(10)
+            case .md:
+                // Indented code preserves literal Markdown, including image links and inline HTML.
+                bytes.append(contentsOf: "**".utf8)
+                appendTimestamp(cue.startMilliseconds, to: &bytes, format: .md)
+                bytes.append(contentsOf: "**\n\n    ".utf8)
+                bytes.append(contentsOf: try subtitleText(for: cue, kind: kind).replacingOccurrences(of: "\n", with: "\n    ").utf8)
+                bytes.append(10)
+            }
+            bytes.append(10)
         }
         return String(decoding: bytes, as: UTF8.self)
     }
@@ -186,12 +166,30 @@ public enum SubtitleExporter {
         try Task.checkCancellation()
         try validateFileName(fileURL.lastPathComponent, format: format)
         let content = try generate(cues: cues, kind: kind, media: media, format: format)
-        if FileManager.default.fileExists(atPath: fileURL.path), !allowOverwrite {
-            throw SubtitleExportError.fileAlreadyExists
-        }
         let data = Data(content.utf8)
         try Task.checkCancellation()
         do { try data.write(to: fileURL, options: allowOverwrite ? .atomic : .withoutOverwriting) }
+        catch CocoaError.fileWriteFileExists { throw SubtitleExportError.fileAlreadyExists }
         catch { throw SubtitleExportError.writeFailed(error.localizedDescription) }
+    }
+
+    @concurrent
+    public static func export(items: [TaskMediaItem], kind: SRTOutputKind, format: SubtitleFormat, into folder: URL,
+                              progress: @MainActor @Sendable (Int) -> Void) async throws {
+        var suffixes: [String: Int] = [:]
+        for (index, item) in items.enumerated() {
+            let name = suggestedFileName(mediaTitle: item.media?.fileName ?? item.title, kind: kind, format: format)
+            let base = (name as NSString).deletingPathExtension
+            var number = suffixes[name, default: 0]
+            var url: URL
+            repeat {
+                try Task.checkCancellation()
+                number += 1
+                url = folder.appendingPathComponent(number == 1 ? name : "\(base) (\(number)).\(format.rawValue)")
+            } while FileManager.default.fileExists(atPath: url.path)
+            suffixes[name] = number
+            try await export(cues: item.cues, kind: kind, to: url, media: item.media, format: format)
+            await progress(index + 1)
+        }
     }
 }
