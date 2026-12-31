@@ -118,6 +118,12 @@ public struct TimeOffsetSheet: View {
             let newStr = TimecodeFormatter.formatTimestamp(milliseconds: shifted.startMilliseconds)
             Text(String(format: L("首条字幕将从 %@ 调整为 %@"), locale: .current, origStr, newStr))
                 .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            if calibration, let last = cues.last, let end = shiftedCues.last {
+                Text(String(format: L("末条字幕结束时间将从 %@ 调整为 %@"),
+                            TimecodeFormatter.formatTimestamp(milliseconds: last.endMilliseconds),
+                            TimecodeFormatter.formatTimestamp(milliseconds: end.endMilliseconds)))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
         }
     }
 

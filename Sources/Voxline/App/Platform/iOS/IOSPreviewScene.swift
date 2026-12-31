@@ -63,8 +63,8 @@ enum IOSPreviewScene: String {
         let translations = SubtitleTranslationImport.assignments(entries: entries(\.1), cues: original.cues)
         try task.items[0].importTranslations(translations, comparedTo: original.cues)
         if fixture != nil {
-            // Keep the UI test fixture out of the task list on subsequent launches.
-            library.storage.register(task, at: nil)
+            // Editing requires a real base snapshot. Keep it outside the persistent task directory.
+            try library.storage.save(task, at: FileManager.default.temporaryDirectory.appending(path: "\(task.id).voxline"))
             return
         }
         try library.save(ProcessingTask(title: "Interview · A long title for testing line breaks and truncation on smaller screens",

@@ -6,7 +6,7 @@ import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
     case original, translation, unmatched, offset, brief
-    case export, selectedExport, replace, range
+    case export, selectedExport, replace, range, history
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -15,6 +15,7 @@ enum ProofreadingSheet: Identifiable {
         case .translation: 1
         case .unmatched: 2
         case .offset: 3
+        case .history: 13
         case .range: 12
         case .replace: 11
         case .selectedExport: 5
@@ -36,6 +37,7 @@ struct ProofreadingSheets: ViewModifier {
     let queue: TaskProcessingQueue
     let playback: MediaPlaybackController
     let localAssociationRevision: Int
+    @Environment(\.scenePhase) private var scenePhase
     @State private var loadedRequest: MediaPlaybackController.LoadRequest?
 
     func body(content: Content) -> some View {
@@ -56,6 +58,11 @@ struct ProofreadingSheets: ViewModifier {
             .onChange(of: item.checkpoint?.parameters.translation?.targetLanguage) { _, _ in session.updateMedia(item) }
             .onChange(of: item.effectiveBrief) { _, _ in session.updateMedia(item) }
             .onAppear { session.updateMedia(item) }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    session.rememberPosition(mediaID: item.id, seconds: playback.isReady ? playback.currentTimeSeconds : nil)
+                }
+            }
             .onChange(of: playback.isReady) { _, ready in
                 guard ready else { return }
                 let seconds = UserDefaults.standard.double(forKey: "proofreading.\(item.id).seconds")
@@ -77,6 +84,28 @@ struct ProofreadingSheets: ViewModifier {
                 case .offset:
                     TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, original in
                         try edit { try $0.replaceSubtitles(shifted, comparedTo: original) }
+                    }
+                case .history:
+                    ModalSheetScaffold(title: L("修改历史"), icon: "clock.arrow.circlepath", width: 480) {
+                        List(session.history.indices.reversed(), id: \.self) { index in
+                            let revision = session.history[index]
+                            Button {
+                                do {
+                                    try session.restore(index, in: item, onCommit: onCommit)
+                                    session.sheet = nil
+                                } catch { session.sheet = nil; session.errorMessage = error.localizedDescription }
+                            } label: {
+                                HStack {
+                                    Text(L("版本 \(index) · \(revision.cues.count) 句"))
+                                    Spacer()
+                                    if index == session.cursor { Image(systemName: "checkmark") }
+                                }.contentShape(Rectangle())
+                            }.buttonStyle(.plain).disabled(index == session.cursor)
+                        }.frame(minHeight: 180, maxHeight: 400)
+                    } footerLeading: {
+                        Button(L("关闭")) { session.sheet = nil }
+                    } footerTrailing: {
+                        Text(L("选择版本恢复")).font(.caption)
                     }
                 case .range:
                     if let settings = library.task(for: taskID)?.parameters.transcription {

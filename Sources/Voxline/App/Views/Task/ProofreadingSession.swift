@@ -42,21 +42,21 @@ final class ProofreadingSession {
     var retranslatingCues: [SubtitleCue]?
     var polishingCues: [SubtitleCue]?
     @ObservationIgnored private var revisionInProgress = false
-    private var history: [TaskMediaItem] = []
-    private var cursor = 0
-    var undoCount: Int { cursor }
-    var redoCount: Int { max(0, history.count - cursor - 1) }
+    private(set) var history: [TaskMediaItem] = []
+    private(set) var cursor = 0
     @ObservationIgnored private var visibleIDs = Set<UUID>()
+    @ObservationIgnored private var lastVisibleID: UUID?
 
     func setVisible(_ id: UUID, _ visible: Bool) {
-        if visible { visibleIDs.insert(id) } else { visibleIDs.remove(id) }
+        if visible { visibleIDs.insert(id) }
+        else if visibleIDs.remove(id) != nil && visibleIDs.isEmpty { lastVisibleID = id }
     }
 
     func rememberPosition(mediaID: UUID, seconds: Double?, defaults: UserDefaults = .standard) {
         let key = "proofreading.\(mediaID)"
         if let seconds, seconds.isFinite { defaults.set(seconds, forKey: key + ".seconds") }
         let rows = visibleIDs.compactMap { positions[$0] }.sorted()
-        if let id = editingSnapshot?.id ?? (rows.isEmpty ? nil : allCues[rows[rows.count / 2]].id) {
+        if let id = editingSnapshot?.id ?? (rows.isEmpty ? lastVisibleID : allCues[rows[rows.count / 2]].id) {
             defaults.set(id.uuidString, forKey: key + ".cue")
         }
     }
@@ -247,7 +247,7 @@ final class ProofreadingSession {
             if history.count > 21 { history.removeFirst() }
             cursor = history.count - 1
         }
-        updateSubtitles(updated.cues, brief: updated.effectiveBrief)
+        updateMedia(updated)
         if !selectedCueIDs.isEmpty { selectedCueIDs.formIntersection(updated.cues.map(\.id)) }
         errorMessage = nil
     }
@@ -261,14 +261,14 @@ final class ProofreadingSession {
     }
 
     func canRedo(in item: TaskMediaItem) -> Bool {
-        editingSnapshot == nil && redoCount > 0 && history[cursor] == item
+        editingSnapshot == nil && cursor + 1 < history.count && history[cursor] == item
     }
 
     func redo(in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
         try restore(cursor + 1, in: item, onCommit: onCommit)
     }
 
-    private func restore(_ index: Int, in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
+    func restore(_ index: Int, in item: TaskMediaItem, onCommit: (TaskMediaItem, TaskMediaItem) throws -> Void) throws {
         guard editingSnapshot == nil, history.indices.contains(index), history[cursor] == item else { throw CheckpointError.editedCue }
         let target = history[index]
         try onCommit(target, item)

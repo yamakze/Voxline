@@ -16,6 +16,30 @@ final class PlaybackUITests: XCTestCase {
     }
 
     @MainActor
+    func testReplacePreviewUndoAndRedo() {
+        let app = launchProofreading()
+        app.buttons["Media Actions"].tap()
+        app.buttons["Find and Replace"].tap()
+        let find = app.textFields["Find"]
+        XCTAssertTrue(find.waitForExistence(timeout: 4))
+        find.tap()
+        find.typeText("harbour")
+        let replacement = app.textFields["Replace with"]
+        replacement.tap()
+        replacement.typeText("port")
+        let changed = app.staticTexts["The port at dawn."].firstMatch
+        XCTAssertTrue(changed.waitForExistence(timeout: 3))
+        app.buttons["Replace All"].tap()
+        app.buttons["Close"].tap()
+        XCTAssertTrue(changed.waitForExistence(timeout: 3))
+        app.buttons["Undo"].tap()
+        XCTAssertTrue(app.staticTexts["The harbour at dawn."].firstMatch.waitForExistence(timeout: 3))
+        app.buttons["Media Actions"].tap()
+        app.buttons["Redo"].tap()
+        XCTAssertTrue(changed.waitForExistence(timeout: 3))
+    }
+
+    @MainActor
     func testSharedExportControlsAndRetranscriptionCancellation() {
         let app = launchProofreading()
         app.buttons["Media Actions"].tap()

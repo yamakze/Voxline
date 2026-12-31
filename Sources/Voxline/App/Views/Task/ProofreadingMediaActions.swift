@@ -34,6 +34,8 @@ struct ProofreadingMediaActions: View {
                 .disabled(runningTaskID != nil || editing || !playbackReady)
         }
         Divider()
+        Button(L("修改历史"), systemImage: "clock.arrow.circlepath") { session.sheet = .history }
+            .disabled(processing || (!session.canUndo(in: item) && !session.canRedo(in: item)))
         Button(L("查找与替换"), systemImage: "magnifyingglass") { session.sheet = .replace }
             .disabled(processing || editing || item.cues.isEmpty)
             #if os(macOS)
