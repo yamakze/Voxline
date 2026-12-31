@@ -152,6 +152,12 @@ final class ProofreadingSession {
 
     var selectedCues: [SubtitleCue] { visibleCues.filter { selectedCueIDs.contains($0.id) } }
 
+    var selectionIsContinuous: Bool {
+        let indices = selectedCueIDs.compactMap { positions[$0] }
+        guard let first = indices.min(), let last = indices.max() else { return false }
+        return last - first + 1 == selectedCueIDs.count
+    }
+
     func toggleVisibleSelection() {
         selectedCueIDs = selectedCueIDs.count == visibleCues.count ? [] : Set(visibleCues.map(\.id))
     }

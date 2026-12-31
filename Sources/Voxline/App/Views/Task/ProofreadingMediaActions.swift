@@ -27,6 +27,8 @@ struct ProofreadingMediaActions: View {
             }
         }
         .disabled(processing || editing)
+        Button(L("局部重新转写"), systemImage: "waveform.badge.magnifyingglass") { session.sheet = .range }
+            .disabled(runningTaskID != nil || editing || !playbackReady)
         if item.checkpoint != nil || !item.cues.isEmpty {
             Button(L("重新转写"), systemImage: "waveform") { session.retranscribingItem = item }
                 .disabled(runningTaskID != nil || editing || !playbackReady)

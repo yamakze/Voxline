@@ -246,11 +246,7 @@ public struct MediaDetailProofreadingView: View {
                 Button(session.selectedCueIDs.count == session.visibleCues.count ? L("取消全选") : L("全选")) {
                     session.toggleVisibleSelection()
                 }
-                Menu {
-                    Button(L("导出所选字幕")) { session.sheet = .selectedExport }
-                    Button(L("查找与替换")) { session.sheet = .replace }
-                } label: { Label(L("所选字幕"), systemImage: "ellipsis.circle") }
-                    .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
+                SelectedCueActions(session: session, item: item, busy: queue.taskID != nil)
                 if item.canRetranslate { SelectedTranslationActions(session: session, item: item).disabled(queue.taskID != nil) }
                 Button(L("完成")) { session.endSelection() }
             } else {
@@ -370,7 +366,13 @@ public struct MediaDetailProofreadingView: View {
                             }
                             .padding(.vertical, 18).padding(.horizontal, 10)
                         }
-                        .onAppear { if let id = session.savedCue(mediaID: item.id) { proxy.scrollTo(id, anchor: .center) } }
+                        .onAppear {
+                            if let id = session.savedCue(mediaID: item.id) {
+                                followsPlayback = false
+                                proxy.scrollTo(id, anchor: .center)
+                            }
+                        }
+                        .onChange(of: playbackController.isPlaying) { _, playing in if playing { followsPlayback = true } }
                         .onScrollPhaseChange { _, phase in if phase == .tracking || phase == .interacting || phase == .decelerating { followsPlayback = false } }
                         .overlay {
                             if session.visibleCues.isEmpty { ContentUnavailableView.search }

@@ -85,6 +85,12 @@ struct EndToEndSmokeTests {
         #expect(completed.status == .completed)
         #expect(!completed.cues.isEmpty)
         #expect(completed.checkpoint?.transcriptionSettled == true)
+        let window = Int64(500)..<min(7000, identity.durationMilliseconds)
+        let preview = try await pipeline.preview(item: completed, range: window, settings: settings)
+        #expect(!preview.isEmpty && preview.allSatisfy {
+            $0.startMilliseconds >= window.lowerBound && $0.endMilliseconds <= window.upperBound
+        })
+        #expect(reopened.task(for: task.id)?.items.first == completed)
         let chinese = try #require(TinyASRPack.pack(for: "zh-Hans"))
         try await store.install(chinese, archive: fixtures.appending(path: "archives/zh.tzf.gz"))
         try await store.install(chinese, archive: fixtures.appending(path: "archives/zh.tzf.gz"))
@@ -161,7 +167,16 @@ struct EndToEndSmokeTests {
             try library.updateItem(updated, taskID: task.id, comparedTo: original)
         }
         #expect(library.task(for: task.id)?.items.first == editedItem)
-        #expect(!proofreading.canUndo(in: editedItem))
+        #expect(proofreading.canUndo(in: editedItem) && proofreading.canRedo(in: editedItem))
+        try proofreading.undo(in: editedItem) { updated, original in
+            try library.updateItem(updated, taskID: task.id, comparedTo: original)
+        }
+        #expect(library.task(for: task.id)?.items.first == completedItem)
+        #expect(!proofreading.canUndo(in: completedItem))
+        try proofreading.redo(in: completedItem) { updated, original in
+            try library.updateItem(updated, taskID: task.id, comparedTo: original)
+        }
+        #expect(library.task(for: task.id)?.items.first == editedItem)
 
         let srtURL = root.appendingPathComponent("smoke.srt")
         try await SubtitleExporter.export(cues: editedItem.cues, kind: .bilingual, to: srtURL)

@@ -263,13 +263,9 @@ struct IOSMediaDetailView: View {
             .font(.subheadline)
             Text(L("已选 \(session.selectedCueIDs.count) 句")).font(.caption.bold()).foregroundStyle(.secondary)
             Spacer()
-            Menu {
-                    Button(L("导出所选字幕")) { session.sheet = .selectedExport }
-                    Button(L("查找与替换")) { session.sheet = .replace }
-                } label: { Label(L("所选字幕"), systemImage: "ellipsis.circle") }
-                .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
-            if let adjacent = selectedAdjacentCues(in: item) {
-                Button { session.sheet = .merging(adjacent) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
+            SelectedCueActions(session: session, item: item, busy: library.queue.taskID != nil)
+            if session.selectedCueIDs.count >= 2 && session.selectionIsContinuous {
+                Button { session.sheet = .merging(session.selectedCues) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
                     .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID == taskID)
             }
             if item.canRetranslate {
@@ -324,13 +320,7 @@ struct IOSMediaDetailView: View {
             .menuIndicator(.hidden).accessibilityLabel(L("媒体操作"))
     }
 
-    private func selectedAdjacentCues(in item: TaskMediaItem) -> [SubtitleCue]? {
-        guard session.selectedCueIDs.count >= 2 else { return nil }
-        let indexed = item.cues.enumerated().filter { session.selectedCueIDs.contains($0.element.id) }
-        guard indexed.count == session.selectedCueIDs.count, let first = indexed.first?.offset, let last = indexed.last?.offset,
-              last - first + 1 == indexed.count else { return nil }
-        return indexed.map(\.element)
-    }
+
 }
 
 private struct IOSSubtitleEditor: View {

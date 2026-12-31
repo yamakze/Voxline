@@ -23,6 +23,19 @@ struct TaskProcessingQueueTests {
         return (directory, library, task)
     }
 
+    @Test func previewTranscribesOnlyIntersectingAudioWithoutChangingTheTask() async throws {
+        let (directory, library, task) = try fixture(count: 1)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let item = task.items[0]
+        let pipeline = ControlledPipeline(streamBlocks: true)
+        let cues = try await pipeline.preview(item: item, range: 2000..<4000, settings: task.parameters.transcription)
+        #expect(cues.map(\.startMilliseconds) == [2000])
+        #expect(await pipeline.settingsUsed == [task.parameters.transcription])
+        let both = try await pipeline.preview(item: item, range: 0..<4000, settings: task.parameters.transcription)
+        #expect(both.map(\.startMilliseconds) == [0, 2000])
+        #expect(library.task(for: task.id)?.items == task.items)
+    }
+
     @Test func retranscriptionReplacesOnlyConfirmedMediaAndRejectsStaleEdits() async throws {
         let (directory, library, task) = try fixture()
         defer { try? FileManager.default.removeItem(at: directory) }

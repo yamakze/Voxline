@@ -887,3 +887,14 @@
 "全部替换" = "Replace All";
 "所选字幕" = "Selected Subtitles";
 "%lld 处 · %lld 句" = "%1$lld matches · %2$lld subtitles";
+"局部重新转写" = "Retranscribe Range";
+"开始（秒）" = "Start (s)";
+"结束（秒）" = "End (s)";
+"请输入媒体内的有效时间范围。" = "Enter a valid range within the media.";
+"扩展到完整字幕边界" = "Expand to Include Entire Subtitles";
+"沿用任务的转写设置。确认替换后，范围内的旧字幕及译文会被新原文取代。" = "Uses task transcription settings. Confirming replaces the original subtitles and translations in this range with the new transcript.";
+"所选音频将发送至任务配置的云端转写服务。" = "Selected audio will be sent to the cloud transcription service configured for this task.";
+"原字幕" = "Original Subtitles";
+"新字幕" = "New Subtitles";
+"预览转写" = "Preview Transcript";
+"确认替换" = "Confirm Replacement";

@@ -6,7 +6,7 @@ import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
     case original, translation, unmatched, offset, brief
-    case export, selectedExport, replace
+    case export, selectedExport, replace, range
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -15,6 +15,7 @@ enum ProofreadingSheet: Identifiable {
         case .translation: 1
         case .unmatched: 2
         case .offset: 3
+        case .range: 12
         case .replace: 11
         case .selectedExport: 5
         case .export: 4
@@ -76,6 +77,14 @@ struct ProofreadingSheets: ViewModifier {
                 case .offset:
                     TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, original in
                         try edit { try $0.replaceSubtitles(shifted, comparedTo: original) }
+                    }
+                case .range:
+                    if let settings = library.task(for: taskID)?.parameters.transcription {
+                        RangeTranscriptionSheet(item: item, settings: settings, selected: session.selectedCues,
+                                                position: playback.currentTimeSeconds) { updated, before in
+                            try session.saveChanges(updated, comparedTo: before, onCommit: onCommit)
+                            session.endSelection()
+                        }
                     }
                 case .replace:
                     SubtitleReplacementSheet(snapshot: item, selection: session.selectedCueIDs, query: session.searchQuery) { updated, before in
@@ -193,6 +202,22 @@ struct ProofreadingFilter: View {
             Text(L("待检查 \(session.flaggedCount)")).tag(ProofreadingSession.Filter.flagged)
         }
         .disabled(session.editingSnapshot != nil)
+    }
+}
+
+struct SelectedCueActions: View {
+    let session: ProofreadingSession
+    let item: TaskMediaItem
+    let busy: Bool
+
+    var body: some View {
+        Menu {
+            Button(L("局部重新转写")) { session.sheet = .range }
+                .disabled(!session.selectionIsContinuous || busy || item.media == nil)
+            Button(L("导出所选字幕")) { session.sheet = .selectedExport }
+            Button(L("查找与替换")) { session.sheet = .replace }.disabled(busy)
+        } label: { Label(L("所选字幕"), systemImage: "ellipsis.circle") }
+        .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
     }
 }
 
@@ -333,5 +358,109 @@ private struct SubtitleReplacementSheet: View {
             matches.removeAll { updates[$0.original.id] != nil }
             error = nil
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct RangeTranscriptionSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var snapshot: TaskMediaItem
+    let settings: TranscriptionSettings
+    let save: (TaskMediaItem, TaskMediaItem) throws -> Void
+    @State private var start: String
+    @State private var end: String
+    @State private var preview: [SubtitleCue] = []
+    @State private var operation: Task<Void, Never>?
+    @State private var error: String?
+
+    init(item: TaskMediaItem, settings: TranscriptionSettings, selected: [SubtitleCue], position: Double,
+         save: @escaping (TaskMediaItem, TaskMediaItem) throws -> Void) {
+        _snapshot = State(initialValue: item)
+        self.settings = settings
+        self.save = save
+        let from = selected.first?.startMilliseconds ?? Int64(position * 1000)
+        let to = selected.map(\.endMilliseconds).max() ?? min(from + 30000, item.media?.durationMilliseconds ?? from)
+        _start = State(initialValue: String(Double(from) / 1000))
+        _end = State(initialValue: String(Double(to) / 1000))
+    }
+
+    private var range: Range<Int64>? {
+        guard let a = Double(start), let b = Double(end),
+              let from = Int64(exactly: (a * 1000).rounded()), let to = Int64(exactly: (b * 1000).rounded()),
+              from >= 0, from < to, let media = snapshot.media, to <= media.durationMilliseconds else { return nil }
+        return from..<to
+    }
+
+    var body: some View {
+        let current = range
+        let old = snapshot.cues.filter { cue in
+            guard let current else { return false }
+            return cue.startMilliseconds < current.upperBound && cue.endMilliseconds > current.lowerBound
+        }
+        let cutsCue = old.contains { $0.startMilliseconds < (current?.lowerBound ?? 0) || $0.endMilliseconds > (current?.upperBound ?? 0) }
+        ModalSheetScaffold(title: L("局部重新转写"), icon: "waveform", width: 580) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text(L("开始（秒）"))
+                    TextField("0", text: $start)
+                    Text(L("结束（秒）"))
+                    TextField("30", text: $end)
+                }.textFieldStyle(.roundedBorder).disabled(operation != nil)
+                if current == nil { Text(L("请输入媒体内的有效时间范围。")).foregroundStyle(.orange) }
+                if cutsCue {
+                    Button(L("扩展到完整字幕边界")) {
+                        guard let current else { return }
+                        start = String(Double(min(current.lowerBound, old.map(\.startMilliseconds).min() ?? current.lowerBound)) / 1000)
+                        end = String(Double(max(current.upperBound, old.map(\.endMilliseconds).max() ?? current.upperBound)) / 1000)
+                    }
+                }
+                Text(L("沿用任务的转写设置。确认替换后，范围内的旧字幕及译文会被新原文取代。")).font(.caption)
+                if settings.cloud != nil { Text(L("所选音频将发送至任务配置的云端转写服务。")).foregroundStyle(.orange) }
+                if let error { Text(error).foregroundStyle(.red) }
+                if operation != nil { ProgressView() }
+                List {
+                    Section(L("原字幕")) { ForEach(old) { line($0) } }
+                    if !preview.isEmpty {
+                        Section(L("新字幕")) { ForEach(preview) { line($0) } }
+                    }
+                }.frame(minHeight: 220, maxHeight: 420)
+            }.padding()
+        } footerLeading: {
+            Button(L("取消")) { operation?.cancel(); dismiss() }
+        } footerTrailing: {
+            if preview.isEmpty {
+                Button(L("预览转写")) {
+                    guard let current else { return }
+                    error = nil
+                    operation = Task {
+                        defer { operation = nil }
+                        do {
+                            preview = try await ConfiguredMediaTranscriptionPipeline().preview(
+                                item: snapshot, range: current, settings: settings)
+                        } catch is CancellationError { return }
+                        catch { self.error = error.localizedDescription }
+                    }
+                }.disabled(operation != nil || current == nil || cutsCue)
+            } else {
+                Button(L("确认替换")) {
+                    do {
+                        var item = snapshot
+                        let ids = Set(old.map(\.id))
+                        try item.replaceSubtitles(snapshot.cues.filter { !ids.contains($0.id) } + preview, comparedTo: snapshot.cues)
+                        try save(item, snapshot)
+                        dismiss()
+                    } catch { self.error = error.localizedDescription }
+                }.disabled(current == nil || cutsCue)
+            }
+        }
+        .onChange(of: current) { preview = []; error = nil }
+        .onDisappear { operation?.cancel() }
+    }
+
+    private func line(_ cue: SubtitleCue) -> some View {
+        VStack(alignment: .leading) {
+            Text(TimecodeFormatter.formatTimestamp(milliseconds: cue.startMilliseconds)).font(.caption.monospacedDigit())
+            Text(cue.sourceText)
+            if case .succeeded(let text, _) = cue.translation { Text(text).foregroundStyle(.secondary) }
+        }
     }
 }
