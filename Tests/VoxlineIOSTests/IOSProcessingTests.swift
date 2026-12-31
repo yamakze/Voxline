@@ -93,14 +93,13 @@ struct IOSProcessingTests {
         try library.queue.start(taskID: task.id)
         await library.queue.waitUntilIdle()
         #expect(library.queue.taskID == nil)
-        #expect(library.queue.errorMessage == nil)
+        #expect(library.queue.errorMessage == WhisperModelError.notInstalled.localizedDescription)
         let processed = try #require(library.task(task.id))
         #expect(processed.items[0].extractionState == .failed)
         let checkpoint = try #require(processed.items[1].checkpoint)
-        #expect(checkpoint.chunks.map(\.range.durationMilliseconds) == [120_000, 1000])
+        #expect(checkpoint.chunks.map(\.range.durationMilliseconds) == [120_000])
         #expect(checkpoint.parameters == parameters)
         #expect(processed.items[1].cues.isEmpty) // A missing model must never publish fake subtitles.
-        #expect(processed.items[1].extractionState == .completed)
         #expect(processed.items[1].transcriptionState == .failed)
         for chunk in checkpoint.chunks {
             guard case .failed(_, let evidence) = chunk.state else { Issue.record("Model failure must be saved per range"); continue }
@@ -108,15 +107,15 @@ struct IOSProcessingTests {
             #expect(evidence?.durationMilliseconds == chunk.range.durationMilliseconds)
         }
         let files = try FileManager.default.contentsOfDirectory(at: evidenceRoot.appendingPathComponent(task.items[1].id.uuidString), includingPropertiesForKeys: nil)
-        #expect(files.count == 2) // The explicit media ID owns independent evidence, including failed runs.
+        #expect(files.count == 1) // Missing model halts after the first chunk instead of failing every remaining chunk.
         let reopened = IOSTaskLibrary(directory: library.storage.tasksDirectory, pipeline: pipeline,
             resourceCleanup: .init(applicationSupport: support, caches: caches))
         #expect(reopened.task(task.id) == processed)
         #expect(reopened.queue.taskID == nil) // Opening preserves results and does not restart processing.
         let extracted = try await extractor.extract(mediaURL: url, mediaID: task.items[1].id, identity: identity)
-        #expect(extracted.reusedCache)
         #expect(extracted.chunks.map(\.sourceStartMilliseconds) == [0, 120_000])
         #expect(try AVAudioFile(forReading: extracted.chunks[1].localURL).length == 16_000)
+        #expect(try await extractor.extract(mediaURL: url, mediaID: task.items[1].id, identity: identity).reusedCache)
         let native = try AVAudioFile(forReading: extracted.chunks[0].localURL)
         try native.read(into: buffer)
         #expect(abs(samples[0] - 0.125) < 0.001)

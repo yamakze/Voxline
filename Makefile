@@ -22,6 +22,11 @@ help:
 	@echo 'make release         Build versioned Mac ZIP, iOS IPA and checksums'
 	@echo 'make clean           Remove local build products and indexes, keeping dependencies and dist/'
 
+.PHONY: tinyasr
+tinyasr:
+	@Scripts/build-tinyasr.sh
+lint benchmark build run ios ios-run ios-ui ios-test ios-ui-test ipa release: tinyasr
+
 clean:
 	Scripts/clean.sh
 build:

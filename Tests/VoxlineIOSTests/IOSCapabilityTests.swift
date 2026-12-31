@@ -5,12 +5,30 @@ import MediaPlayer
 import Testing
 import VoxlineCore
 import VoxlineMedia
+import VoxlineTinyASR
 import VoxlineWorkflow
 @testable import VoxlineTranslation
 @testable import VoxlineApp
 
 @Suite("iOS local capability integration") @MainActor
 struct IOSCapabilityTests {
+    #if targetEnvironment(simulator)
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_TINYASR_FIXTURES"] != nil))
+    func tinyASRProducesTimedWordsWithoutInventingConfidence() async throws {
+        let fixtures = URL(filePath: try #require(ProcessInfo.processInfo.environment["VOXLINE_TINYASR_FIXTURES"]))
+        let store = TinyASRModelStore(directory: fixtures.appending(path: "models"))
+        let settings = TranscriptionSettings(provider: .tinyASR, modelID: TranscriptionSettings.tinyASRModelID,
+                                              languageMode: .specified, languageCode: "en")
+        let provider = try TinyASRTranscriptionProvider(settings: settings, store: store) { _ in }
+        let input = try TranscriptionAudio(localURL: fixtures.appending(path: "input.wav"),
+                                           sourceStartMilliseconds: 30000, durationMilliseconds: 8760)
+        let result = try await provider.transcribe(audio: input, context: .empty)
+        let words = result.segments.flatMap { $0.words ?? [] }
+        try #require(!words.isEmpty)
+        #expect(words.allSatisfy { $0.probability == nil && $0.startSeconds >= 30 && $0.endSeconds > $0.startSeconds })
+    }
+    #endif
+
     @Test func nativeListMoveIncludesPlaceholderOffsetsAndPreservesResultsAcrossRestartAndWriteFailure() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

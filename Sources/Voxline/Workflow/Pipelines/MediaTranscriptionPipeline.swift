@@ -1,6 +1,7 @@
 import Foundation
 import VoxlineCore
 import VoxlineMedia
+import VoxlineTinyASR
 import VoxlineWhisperKit
 import VoxlineTranslation
 
@@ -20,9 +21,9 @@ public extension MediaTranscriptionPipeline {
     func prewarm(_ settings: TranscriptionSettings) async {}
 
     func recoverRecognition(_ evidence: TranscriptionEvidence) throws -> TranscriptionEvidence? {
-        // Apple supplies final timestamps directly. A failed chunk has no separate
+        // Apple and TinyASR supply final timestamps directly. A failed chunk has no separate
         // alignment step to replay, even when recognition finished before validation failed.
-        if evidence.settings.provider == .appleSpeech { return nil }
+        if evidence.settings.provider == .appleSpeech || evidence.settings.provider == .tinyASR { return nil }
         if evidence.cloudResult != nil { return try CloudTranscriptionAlignment.completedEvidence(from: evidence) }
         guard WhisperKitTranscriptionProvider.hasCompleteRecognition(evidence) else { return nil }
         do { return try WhisperKitTranscriptionProvider.recoverCompletedEvidence(evidence) }
@@ -36,13 +37,15 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
     let mediaStore: LocalMediaStore
     let extractor: AudioExtractor
     let modelStore: WhisperModelStore
+    let tinyStore: TinyASRModelStore
     let evidenceDirectory: URL?
 
     public init(mediaStore: LocalMediaStore = .shared, extractor: AudioExtractor = .shared,
-         modelStore: WhisperModelStore = .shared, evidenceDirectory: URL? = nil) {
+         modelStore: WhisperModelStore = .shared, tinyStore: TinyASRModelStore = .shared, evidenceDirectory: URL? = nil) {
         self.mediaStore = mediaStore
         self.extractor = extractor
         self.modelStore = modelStore
+        self.tinyStore = tinyStore
         self.evidenceDirectory = evidenceDirectory
     }
 
@@ -76,6 +79,8 @@ public struct ConfiguredMediaTranscriptionPipeline: MediaTranscriptionPipeline {
                            progress: @escaping @Sendable (TranscriptionProgress) -> Void) async throws -> TranscriptionEvidence {
         let provider: any TranscriptionProvider
         switch settings.provider {
+        case .tinyASR:
+            provider = try TinyASRTranscriptionProvider(settings: settings, store: tinyStore, progress: progress)
         case .appleSpeech:
             // Fail explicitly when unavailable instead of silently falling back to another transcription engine.
             guard #available(iOS 26, *) else { throw AppleSpeechError.unavailable }

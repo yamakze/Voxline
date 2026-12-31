@@ -84,10 +84,17 @@ jobs:
       - name: Cache SwiftPM and iOS build
         uses: actions/cache@v4
         with:
-          path: .build
+          path: |
+            .build
+            !.build/tinyasr
           key: ${{ runner.os }}-release-build-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Package.resolved') }}
           restore-keys: |
             ${{ runner.os }}-release-build-${{ steps.toolchain.outputs.xcode }}-
+      - name: Cache TinyASR XCFramework
+        uses: actions/cache@v4
+        with:
+          path: .build/tinyasr
+          key: tinyasr-${{ runner.os }}-${{ hashFiles('Scripts/build-tinyasr.sh') }}
       - name: Test core workflows
         timeout-minutes: 10
         run: make test

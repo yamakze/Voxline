@@ -3,8 +3,9 @@ import Foundation
 import Speech
 import VoxlineCore
 
-public enum AppleSpeechError: LocalizedError {
+public enum AppleSpeechError: LocalizedError, TranscriptionBlockingError {
     case unavailable, missingAssets
+    public var blocksTranscription: Bool { true }
 
     public var errorDescription: String? {
         switch self {

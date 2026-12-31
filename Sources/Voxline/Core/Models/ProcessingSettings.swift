@@ -32,7 +32,7 @@ public struct MediaIdentity: Codable, Equatable, Sendable {
 }
 
 public struct TranscriptionSettings: Codable, Equatable, Sendable {
-    public enum Provider: String, Codable, Sendable { case whisperKit, openAICompatible, appleSpeech }
+    public enum Provider: String, Codable, Sendable { case whisperKit, openAICompatible, appleSpeech, tinyASR }
     public enum LanguageMode: String, Codable, Sendable { case automatic, specified }
     public static let maximumPromptBytes = 1_000
     public let provider: Provider
@@ -54,6 +54,7 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
         self.cloud = cloud
     }
 
+    public static let tinyASRModelID = "TinyASR"
     public static let appleSpeechModelID = "SpeechTranscriber"
     public static let whisperKitBaseline = TranscriptionSettings(
         provider: .whisperKit, modelID: "openai_whisper-large-v3-v20240930_626MB", languageMode: .automatic)
@@ -66,6 +67,11 @@ public struct TranscriptionSettings: Codable, Equatable, Sendable {
             }
         }
         switch provider {
+        case .tinyASR:
+            guard cloud == nil, prompt == nil, modelID == Self.tinyASRModelID, languageMode == .specified,
+                  let languageCode, !languageCode.isEmpty, languageCode == languageCode.trimmingCharacters(in: .whitespacesAndNewlines)
+            else { throw DomainValidationError.invalidSourceLanguage }
+            return
         case .appleSpeech:
             guard cloud == nil, prompt == nil, modelID == Self.appleSpeechModelID, languageMode == .specified,
                   let languageCode, !languageCode.isEmpty,

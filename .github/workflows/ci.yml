@@ -53,6 +53,9 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 30
     env:
+      SWIFTPM_BUILD: |
+        .build
+        !.build/tinyasr
       SWIFTPM_DEPS: |
         .build/artifacts
         .build/checkouts
@@ -68,8 +71,14 @@ jobs:
         if: inputs.cache-mode != 'off'
         uses: actions/cache@v4
         with:
-          path: ${{ inputs.cache-mode == 'dependencies' && env.SWIFTPM_DEPS || '.build' }}
+          path: ${{ inputs.cache-mode == 'dependencies' && env.SWIFTPM_DEPS || env.SWIFTPM_BUILD }}
           key: mac-${{ inputs.cache-mode || 'build' }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Package.resolved') }}
+      - name: Cache TinyASR XCFramework
+        if: inputs.cache-mode != 'off'
+        uses: actions/cache@v4
+        with:
+          path: .build/tinyasr
+          key: tinyasr-${{ runner.os }}-${{ hashFiles('Scripts/build-tinyasr.sh') }}
       - name: Test core workflows
         run: make test
       - name: Package native macOS application

@@ -12,17 +12,21 @@ let package = Package(
     ],
     targets: [
         .target(name: "VoxlineCore", path: "Sources/Voxline/Core", resources: [.process("Resources")]),
+        .binaryTarget(name: "CTinyASR", path: ".build/tinyasr/CTinyASR.xcframework"),
+        .target(name: "VoxlineTinyASR", dependencies: ["VoxlineCore", "CTinyASR"], path: "Sources/Voxline/TinyASR",
+                resources: [.process("Resources")]),
         .target(name: "VoxlineMedia", dependencies: ["VoxlineCore"], path: "Sources/Voxline/Media", resources: [.process("Resources")]),
         .target(name: "VoxlineTranslation", dependencies: ["VoxlineCore"], path: "Sources/Voxline/Translation", resources: [.process("Resources")]),
         .target(name: "VoxlineWhisperKit", dependencies: ["VoxlineCore", .product(name: "WhisperKit", package: "argmax-oss-swift")], path: "Sources/Voxline/WhisperKit", resources: [.process("Resources")]),
-        .target(name: "VoxlineWorkflow", dependencies: ["VoxlineCore", "VoxlineMedia", "VoxlineWhisperKit", "VoxlineTranslation"], path: "Sources/Voxline/Workflow", resources: [.process("Resources")]),
-        .executableTarget(name: "VoxlineApp", dependencies: ["VoxlineCore", "VoxlineMedia", "VoxlineWhisperKit", "VoxlineTranslation", "VoxlineWorkflow", .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS]))], path: "Sources/Voxline/App", resources: [.process("Resources")], linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"], .when(platforms: [.macOS]))]),
-        .testTarget(name: "VoxlineBenchmarks", dependencies: ["VoxlineApp", "VoxlineCore", "VoxlineMedia", "VoxlineTranslation", "VoxlineWhisperKit", "VoxlineWorkflow"]),
+        .target(name: "VoxlineWorkflow", dependencies: ["VoxlineTinyASR", "VoxlineCore", "VoxlineMedia", "VoxlineWhisperKit", "VoxlineTranslation"], path: "Sources/Voxline/Workflow", resources: [.process("Resources")]),
+        .executableTarget(name: "VoxlineApp", dependencies: ["VoxlineTinyASR", "VoxlineCore", "VoxlineMedia", "VoxlineWhisperKit", "VoxlineTranslation", "VoxlineWorkflow", .product(name: "Sparkle", package: "Sparkle", condition: .when(platforms: [.macOS]))], path: "Sources/Voxline/App", resources: [.process("Resources")], linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"], .when(platforms: [.macOS]))]),
+        .testTarget(name: "VoxlineBenchmarks", dependencies: ["VoxlineTinyASR", "VoxlineApp", "VoxlineCore", "VoxlineMedia", "VoxlineTranslation", "VoxlineWhisperKit", "VoxlineWorkflow"]),
         .testTarget(name: "VoxlineTranslationTests", dependencies: ["VoxlineTranslation", "VoxlineCore", "VoxlineMedia"]),
         .testTarget(name: "VoxlineCoreTests", dependencies: ["VoxlineCore"]),
         .testTarget(name: "VoxlineMediaTests", dependencies: ["VoxlineMedia", "VoxlineCore"], resources: [.copy("Fixtures")]),
-        .testTarget(name: "VoxlineAppTests", dependencies: ["VoxlineApp", "VoxlineCore", "VoxlineMedia", "VoxlineTranslation", "VoxlineWhisperKit", "VoxlineWorkflow"]),
-        .testTarget(name: "VoxlineWorkflowTests", dependencies: ["VoxlineWorkflow", "VoxlineCore", "VoxlineMedia", "VoxlineWhisperKit", "VoxlineTranslation"]),
+        .testTarget(name: "VoxlineAppTests", dependencies: ["VoxlineTinyASR", "VoxlineApp", "VoxlineCore", "VoxlineMedia", "VoxlineTranslation", "VoxlineWhisperKit", "VoxlineWorkflow"]),
+        .testTarget(name: "VoxlineWorkflowTests", dependencies: ["VoxlineWorkflow", "VoxlineCore", "VoxlineMedia", "VoxlineTinyASR", "VoxlineWhisperKit", "VoxlineTranslation"]),
+        .testTarget(name: "VoxlineTinyASRTests", dependencies: ["VoxlineTinyASR", "VoxlineCore"]),
         .testTarget(name: "VoxlineWhisperKitTests", dependencies: ["VoxlineWhisperKit"])
     ]
 )

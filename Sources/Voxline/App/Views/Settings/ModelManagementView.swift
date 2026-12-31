@@ -1,26 +1,37 @@
 import SwiftUI
 import VoxlineCore
 import VoxlineWhisperKit
+import VoxlineTinyASR
 #if os(macOS)
 import AppKit
 #endif
 
 public struct ModelManagementView: View {
+    private enum DeletionTarget {
+        case whisper(WhisperModelDescriptor)
+        case tinyASR(TinyASRPack)
+    }
+
     @State private var modelManager = ModelManager.shared
-    @State private var modelPendingDeletion: WhisperModelDescriptor?
+    @State private var tinyASR = TinyASRModelManager.shared
+    @State private var pendingDeletion: DeletionTarget?
 
     public init() {}
 
     private var storageSegments: [StorageSegment] {
         let colors: [Color] = [.blue, .teal, .purple, .indigo, .orange]
-        return ModelManager.availableModels.enumerated().compactMap { idx, model in
+        var segments: [StorageSegment] = ModelManager.availableModels.enumerated().compactMap { idx, model in
             guard let bytes = modelManager.diskUsage[model.id], bytes > 0 else { return nil }
             return StorageSegment(title: model.name, byteCount: bytes, color: colors[idx % colors.count])
         }
+        if tinyASR.bytes > 0 {
+            segments.append(StorageSegment(title: "TinyASR", byteCount: tinyASR.bytes, color: .green))
+        }
+        return segments
     }
 
     public var body: some View {
-        let totalBytes = modelManager.totalDiskUsage()
+        let totalBytes = modelManager.totalDiskUsage() + tinyASR.bytes
         let mb = Double(totalBytes) / 1_000_000.0
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -39,7 +50,17 @@ public struct ModelManagementView: View {
                             .buttonStyle(.bordered).controlSize(.small).help(L("在访达中打开模型存储目录"))
                         #endif
                     }
-                    if let error = modelManager.storageError { Text(error).foregroundStyle(.red).font(.caption) }
+                    if let error = modelManager.storageError ?? tinyASR.storageError { Text(error).foregroundStyle(.red).font(.caption) }
+                }
+                .padding(16).settingsGroup()
+
+                DisclosureGroup {
+                    ForEach(TinyASRPack.all) { pack in
+                        TinyASRPackRow(pack: pack, manager: tinyASR, onRequestDelete: { pendingDeletion = .tinyASR(pack) })
+                            .padding(.vertical, 4)
+                    }
+                } label: {
+                    Text(verbatim: "TinyASR").font(.headline)
                 }
                 .padding(16).settingsGroup()
 
@@ -56,7 +77,7 @@ public struct ModelManagementView: View {
                                 deletionError: modelManager.deletionErrors[model.id],
                                 onDownload: { modelManager.download(modelID: model.id) },
                                 onCancel: { modelManager.cancelDownload(modelID: model.id) },
-                                onRequestDelete: { modelPendingDeletion = model }
+                                onRequestDelete: { pendingDeletion = .whisper(model) }
                             )
                         }
                     }
@@ -70,29 +91,42 @@ public struct ModelManagementView: View {
         }
         #if os(iOS)
         .navigationTitle(L("模型管理"))
-        .confirmationDialog(L("删除模型文件？"), isPresented: deleteDialogBinding, presenting: modelPendingDeletion, actions: deleteActions, message: deleteMessage)
+        .confirmationDialog(L("删除模型文件？"), isPresented: deleteDialogBinding, presenting: pendingDeletion, actions: deleteActions, message: deleteMessage)
         #else
-        .alert(L("删除模型文件？"), isPresented: deleteDialogBinding, presenting: modelPendingDeletion, actions: deleteActions, message: deleteMessage)
+        .alert(L("删除模型文件？"), isPresented: deleteDialogBinding, presenting: pendingDeletion, actions: deleteActions, message: deleteMessage)
         #endif
-        .task { await modelManager.refreshAll() }
+        .task {
+            await tinyASR.refresh()
+            await modelManager.refreshAll()
+        }
     }
 
     private var deleteDialogBinding: Binding<Bool> {
-        Binding(get: { modelPendingDeletion != nil }, set: { if !$0 { modelPendingDeletion = nil } })
+        Binding(get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } })
     }
 
     @ViewBuilder
-    private func deleteActions(target: WhisperModelDescriptor) -> some View {
+    private func deleteActions(target: DeletionTarget) -> some View {
         Button(L("删除"), role: .destructive) {
-            let id = target.id
-            Task { await modelManager.delete(modelID: id) }
+            switch target {
+            case .whisper(let model):
+                let id = model.id
+                Task { await modelManager.delete(modelID: id) }
+            case .tinyASR(let pack):
+                Task { await tinyASR.remove(pack) }
+            }
         }
         Button(L("取消"), role: .cancel) {}
     }
 
-    private func deleteMessage(target: WhisperModelDescriptor) -> some View {
-        let mb = Double(modelManager.diskUsage[target.id] ?? 0) / 1_000_000.0
-        return Text(String(format: L("删除“%@”可释放约 %.0f MB 空间。再次使用此模型时需要重新下载。"), locale: .current, target.name, mb))
+    private func deleteMessage(target: DeletionTarget) -> some View {
+        switch target {
+        case .whisper(let model):
+            let mb = Double(modelManager.diskUsage[model.id] ?? 0) / 1_000_000.0
+            return Text(String(format: L("删除“%@”可释放约 %.0f MB 空间。再次使用此模型时需要重新下载。"), locale: .current, model.name, mb))
+        case .tinyASR(let pack):
+            return Text(pack.languages.map(LanguagePicker.name).joined(separator: " / "))
+        }
     }
 }
 

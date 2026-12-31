@@ -46,6 +46,10 @@ struct LanguagePicker: View {
         switch identifier {
         case "zh-Hans": String(localized: "简体中文", bundle: appLocalizationBundle)
         case "zh-Hant": String(localized: "繁体中文", bundle: appLocalizationBundle)
+        case "no-Bokmål": Locale.current.localizedString(forIdentifier: "nb") ?? identifier
+        case "no-Nynorsk": Locale.current.localizedString(forIdentifier: "nn") ?? identifier
+        case "ku-Kurmanji": Locale.current.localizedString(forIdentifier: "kmr") ?? identifier
+        case "ku-Sorani": Locale.current.localizedString(forIdentifier: "ckb") ?? identifier
         default: Locale.current.localizedString(forIdentifier: identifier) ?? identifier
         }
     }

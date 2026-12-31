@@ -74,9 +74,9 @@ public struct RawWordTiming: Codable, Equatable, Sendable {
     public let text: String
     public let startSeconds: Double
     public let endSeconds: Double
-    public let probability: Double
+    public let probability: Double?
 
-    public init(text: String, startSeconds: Double, endSeconds: Double, probability: Double) {
+    public init(text: String, startSeconds: Double, endSeconds: Double, probability: Double?) {
         self.text = text
         self.startSeconds = startSeconds
         self.endSeconds = endSeconds
@@ -95,6 +95,11 @@ private func evidenceNumberEqual(_ lhs: Double?, _ rhs: Double?) -> Bool {
 }
 
 public enum TranscriptionInputError: Error { case invalidAudio }
+
+/// Marks provider or configuration errors that invalidate the whole transcription run rather than one chunk.
+public protocol TranscriptionBlockingError: Error {
+    var blocksTranscription: Bool { get }
+}
 
 public enum TranscriptionProgress: Sendable {
     case readingAudio, loadingModel, detectingLanguage

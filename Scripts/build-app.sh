@@ -13,6 +13,7 @@ case "$configuration" in
     debug|release) ;;
     *) echo "Usage: Scripts/build-app.sh [debug|release]" >&2; exit 2 ;;
 esac
+Scripts/build-tinyasr.sh
 export VOXLINE_MAC_SIGN_IDENTITY
 VOXLINE_MAC_SIGN_IDENTITY=$(python3 Scripts/lib/build-metadata.py mac-signing)
 export VOXLINE_BUILD_VERSION

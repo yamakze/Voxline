@@ -46,8 +46,9 @@ public struct TranslationServiceConfig: Identifiable, Codable, Equatable, Sendab
     }
 }
 
-public enum TranslationServiceError: Error, LocalizedError, Equatable {
+public enum TranslationServiceError: Error, LocalizedError, Equatable, TranscriptionBlockingError {
     case emptyName, invalidBaseURL, busy, unknownService, changedEndpoint, duplicateService, configurationUnavailable, rollbackFailed(String)
+    public var blocksTranscription: Bool { true }
     public var errorDescription: String? {
         switch self {
         case .emptyName: String(localized: "服务名称不能为空。", bundle: voxlineLocalizationBundle)

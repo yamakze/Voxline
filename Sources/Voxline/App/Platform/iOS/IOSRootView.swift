@@ -1,12 +1,14 @@
 #if os(iOS)
 import SwiftUI
 import VoxlineCore
+import VoxlineTinyASR
 import VoxlineWhisperKit
 
 public struct IOSRootView: View {
     @State private var selectedTab: IOSTab = .tasks
     @State private var library = IOSTaskLibrary.shared
     @State private var modelManager = ModelManager.shared
+    @State private var tinyASR = TinyASRModelManager.shared
     @State private var downloadActivityID: UUID?
     @Environment(\.scenePhase) private var scenePhase
 
@@ -65,9 +67,12 @@ public struct IOSRootView: View {
         .onChange(of: library.queue.taskID, initial: true) { _, _ in
             library.syncQueueActivity()
         }
-        .onChange(of: modelManager.hasActiveDownloads, initial: true) { _, active in
+        .onChange(of: modelManager.hasActiveDownloads || tinyASR.hasActiveDownloads, initial: true) { _, active in
             if active, downloadActivityID == nil {
-                downloadActivityID = IOSActivityGuard.shared.begin { modelManager.cancelAllDownloads() }
+                downloadActivityID = IOSActivityGuard.shared.begin {
+                    modelManager.cancelAllDownloads()
+                    tinyASR.cancel()
+                }
             } else if !active, let id = downloadActivityID {
                 downloadActivityID = nil
                 IOSActivityGuard.shared.end(id)

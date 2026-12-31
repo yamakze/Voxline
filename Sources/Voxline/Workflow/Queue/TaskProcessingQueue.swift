@@ -408,7 +408,8 @@ public final class TaskProcessingQueue {
             }
             if let target {
                 guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
-                                          chunk: target, input: audio[0], response: nil, failedRanges: &failedRanges) else { return }
+                                          chunk: target, input: audio[0], response: nil, failedRanges: &failedRanges),
+                      !transcriptionBlocked else { return }
                 continue
             }
             let ranges = audio.map { TranscriptionChunkRange(sourceStartMilliseconds: $0.sourceStartMilliseconds,
@@ -471,7 +472,7 @@ public final class TaskProcessingQueue {
             for (position, chunk) in work.enumerated() {
                 guard try await recognize(taskID: taskID, mediaID: mediaID, media: media, settings: parameters.transcription,
                     chunk: chunk, input: audio[position], response: position == 0 ? prefetched : nil,
-                    failedRanges: &failedRanges) else { return }
+                    failedRanges: &failedRanges), !transcriptionBlocked else { return }
             }
         }
         guard try await drain(&group, all: true) else { return }
@@ -501,12 +502,7 @@ public final class TaskProcessingQueue {
 
     private static func blocksTranscription(_ error: any Error) -> Bool {
         let cause = (error as? TranscriptionFailure)?.cause ?? error
-        if cause is TranslationServiceError { return true }
-        switch cause as? CloudTranscriptionError {
-        case .unconfiguredService, .changedEndpoint, .invalidConfiguration: return true
-        case .http(let status, _): return [401, 403, 429, 503].contains(status)
-        default: return false
-        }
+        return (cause as? any TranscriptionBlockingError)?.blocksTranscription == true
     }
 
     private func progressReporter(_ decodingID: UUID, input: TranscriptionAudio, media: MediaIdentity)
@@ -599,7 +595,7 @@ public final class TaskProcessingQueue {
                 let id = try sourceID(in: &$0)
                 try $0.recordTranscriptionFailure(chunkID, sourceID: id, reason: error.localizedDescription, evidence: failure?.evidence ?? savedRecognition)
             }
-            if settings.cloud != nil && Self.blocksTranscription(error) {
+            if Self.blocksTranscription(error) {
                 transcriptionBlocked = true
                 taskFailure = TaskFailure(taskID: taskID, message: error.localizedDescription)
             }

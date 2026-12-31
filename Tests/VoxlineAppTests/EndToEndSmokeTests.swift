@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import VoxlineCore
 import VoxlineMedia
+@testable import VoxlineTinyASR
 import VoxlineTranslation
 import VoxlineWorkflow
 @testable import VoxlineApp
@@ -40,6 +41,57 @@ struct EndToEndSmokeTests {
         func translate(settings: TranslationSettings, request: SubtitleTranslationRequest) async throws -> [TranslationBatchOutput] {
             request.inputs.map { TranslationBatchOutput(cueID: $0.cueID, text: "你好，世界。") }
         }
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOXLINE_TINYASR_FIXTURES"] != nil))
+    func tinyASRResumesAfterInstallingMissingPack() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let fixtures = URL(filePath: try #require(env["VOXLINE_TINYASR_FIXTURES"]))
+        let audio = fixtures.appending(path: "input.wav")
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TinyASRModelStore(directory: root.appending(path: "models"))
+        let media = LocalMediaStore(directory: root.appending(path: "media"))
+        let inspected = try await MediaInspector.shared.inspect(audio)
+        let identity = try await MediaInspector.shared.confirm(inspected, audioTrackID: #require(inspected.audioTracks.first).id)
+        let item = TaskMediaItem(title: "English", kind: .audio, source: .associated(identity))
+        try await media.save(mediaID: item.id, identity: identity, url: audio)
+        let settings = TranscriptionSettings(provider: .tinyASR, modelID: TranscriptionSettings.tinyASRModelID,
+                                              languageMode: .specified, languageCode: "en")
+        let task = ProcessingTask(title: "TinyASR", items: [item], parameters: .init(transcription: settings, translation: nil))
+        let tasks = root.appending(path: "tasks")
+        let library = TaskLibrary(tasksDirectory: tasks)
+        try library.save(task)
+        let pipeline = ConfiguredMediaTranscriptionPipeline(mediaStore: media, extractor: AudioExtractor(directory: root.appending(path: "pcm")),
+                                                             tinyStore: store)
+        let first = TaskProcessingQueue(library: library, pipeline: pipeline, translationPipeline: StubTranslationPipeline())
+        try first.start(taskID: task.id)
+        await first.waitUntilIdle()
+        let reopened = TaskLibrary(tasksDirectory: tasks)
+        let failed = try #require(reopened.task(for: task.id)?.items.first)
+        guard case .failed = failed.status else { Issue.record("Expected missing pack failure"); return }
+        let english = try #require(TinyASRPack.pack(for: "en"))
+        if env["VOXLINE_TINYASR_LIVE"] == "1" {
+            try await store.download(english)
+        } else {
+            for asset in [TinyASRPack.vad, english] {
+                try await store.install(asset, archive: fixtures.appending(path: "archives/\(asset.id).gz"))
+            }
+        }
+        let retry = TaskProcessingQueue(library: reopened, pipeline: pipeline, translationPipeline: StubTranslationPipeline())
+        try retry.start(taskID: task.id)
+        await retry.waitUntilIdle()
+        let completed = try #require(reopened.task(for: task.id)?.items.first)
+        #expect(completed.status == .completed)
+        #expect(!completed.cues.isEmpty)
+        #expect(completed.checkpoint?.transcriptionSettled == true)
+        let chinese = try #require(TinyASRPack.pack(for: "zh-Hans"))
+        try await store.install(chinese, archive: fixtures.appending(path: "archives/zh.tzf.gz"))
+        try await store.install(chinese, archive: fixtures.appending(path: "archives/zh.tzf.gz"))
+        try await store.remove(english)
+        #expect(await store.installed(chinese))
+        try await store.remove(chinese)
+        #expect(try await store.inventory().bytes == 0)
     }
 
     @Test func fixtureMediaFlowsThroughQueueProofreadingAndBilingualSRTExport() async throws {

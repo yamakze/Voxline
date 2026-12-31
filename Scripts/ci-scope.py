@@ -13,7 +13,7 @@ def scope(paths):
         }:
             continue
         if path.startswith(("Sources/Voxline/Core/", "Sources/Voxline/Media/", "Sources/Voxline/Translation/",
-                            "Sources/Voxline/WhisperKit/", "Tests/VoxlineIOSTests/", "Tests/VoxlineAppTests/")):
+                            "Sources/Voxline/WhisperKit/", "Sources/Voxline/TinyASR/", "Tests/VoxlineIOSTests/", "Tests/VoxlineAppTests/")):
             selected = "unit"
         else:
             # App, Workflow, project files, fixtures and unknown paths can affect UI behavior.

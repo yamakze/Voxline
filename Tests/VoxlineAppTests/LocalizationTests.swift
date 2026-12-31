@@ -3,6 +3,7 @@ import Testing
 @testable import VoxlineApp
 @testable import VoxlineCore
 @testable import VoxlineMedia
+@testable import VoxlineTinyASR
 @testable import VoxlineTranslation
 @testable import VoxlineWhisperKit
 @testable import VoxlineWorkflow
@@ -11,7 +12,7 @@ import Testing
 struct LocalizationTests {
     @Test func modulesContainMatchingChineseAndEnglishResources() throws {
         let bundles = [appLocalizationBundle, VoxlineCore.voxlineLocalizationBundle,
-            VoxlineMedia.voxlineLocalizationBundle, VoxlineTranslation.voxlineLocalizationBundle,
+            VoxlineMedia.voxlineLocalizationBundle, VoxlineTinyASR.voxlineLocalizationBundle, VoxlineTranslation.voxlineLocalizationBundle,
             VoxlineWhisperKit.voxlineLocalizationBundle, VoxlineWorkflow.voxlineLocalizationBundle]
         for bundle in bundles {
             let englishURL = try #require(bundle.url(forResource: "Localizable", withExtension: "strings", subdirectory: "en.lproj"))

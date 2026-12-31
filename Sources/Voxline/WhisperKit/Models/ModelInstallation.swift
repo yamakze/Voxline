@@ -1,4 +1,5 @@
 import Foundation
+import VoxlineCore
 
 /// An installation receipt records downloaded files without rereading entire model weights.
 struct ModelInstallation: Codable, Sendable {
@@ -58,9 +59,10 @@ struct ModelInstallation: Codable, Sendable {
     }
 }
 
-public enum WhisperModelError: Error, LocalizedError, Equatable {
+public enum WhisperModelError: Error, LocalizedError, Equatable, TranscriptionBlockingError {
     case unknownModel, notInstalled
     case incompleteFile(String)
+    public var blocksTranscription: Bool { true }
 
     public var errorDescription: String? {
         switch self {

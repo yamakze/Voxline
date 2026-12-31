@@ -3,6 +3,7 @@ import AVFoundation
 import Testing
 import VoxlineCore
 import VoxlineMedia
+import VoxlineTinyASR
 import VoxlineWhisperKit
 import VoxlineTranslation
 @testable import VoxlineWorkflow
@@ -748,6 +749,30 @@ struct TaskProcessingQueueTests {
         #expect(library.task(for: task.id)?.status == .completed)
     }
 
+    @Test(arguments: [true, false])
+    func localBlockingErrorStopsRemainingChunksAndMediaThenRecovers(streamBlocks: Bool) async throws {
+        let (directory, library, original) = try fixture(count: 2)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var task = original
+        try task.updateParameters(.init(transcription: .init(provider: .tinyASR,
+            modelID: TranscriptionSettings.tinyASRModelID, languageMode: .specified, languageCode: "en")))
+        try library.save(task)
+        let audio = ControlledPipeline(failFirstChunkOf: task.items[0].id, streamBlocks: streamBlocks,
+                                       chunkCount: 4, blockingCause: TinyASRError.missingPack)
+        let queue = TaskProcessingQueue(library: library, pipeline: audio, translationPipeline: TranslationNotExpected())
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        let blocked = try #require(library.task(for: task.id))
+        #expect(queue.taskFailure?.message == TinyASRError.missingPack.localizedDescription)
+        #expect(await audio.settingsUsed.count == 1)
+        #expect(blocked.items[0].status == .failed(reason: TinyASRError.missingPack.localizedDescription))
+        #expect(blocked.items[1].status == .pending)
+        try queue.start(taskID: task.id)
+        await queue.waitUntilIdle()
+        #expect(await audio.settingsUsed.count == 9)
+        #expect(library.task(for: task.id)?.status == .completed)
+    }
+
     @Test func cloudRequestsOverlapAndCommitInTimelineOrder() async throws {
         let (directory, library, original) = try fixture(count: 1)
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1459,6 +1484,7 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
     private let audioURL: URL?
     private let chunkCount: Int
     private let rejection: Int?
+    private let blockingCause: (any Error)?
     private let retainCloudRecognitionOnFailure: Bool
     private let silentFirstChunk: Bool
     private let detectedLanguage: String?
@@ -1469,9 +1495,11 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
     init(failFirstChunkOf: UUID? = nil, holdFirstDecode: Bool = false, holdStartMilliseconds: Int64? = nil,
          cuesPerChunk: Int = 1, audioURL: URL? = nil, retainCloudRecognitionOnFailure: Bool = false, interruptExtraction: Bool = false,
          streamBlocks: Bool = false, chunkCount: Int = 2, rejection: Int? = nil,
+         blockingCause: (any Error)? = nil,
          silentFirstChunk: Bool = false, detectedLanguage: String? = nil) {
         self.chunkCount = chunkCount
         self.rejection = rejection
+        self.blockingCause = blockingCause
         self.streamBlocks = streamBlocks
         self.interruptExtraction = interruptExtraction
         failingMedia = failFirstChunkOf
@@ -1561,6 +1589,10 @@ private actor ControlledPipeline: MediaTranscriptionPipeline {
                 let cause = CloudTranscriptionError.http(status: rejection, requestID: nil)
                 evidence.failureReason = cause.localizedDescription
                 throw TranscriptionFailure(cause: cause, evidence: evidence, evidenceURL: nil)
+            }
+            if let blockingCause {
+                evidence.failureReason = blockingCause.localizedDescription
+                throw TranscriptionFailure(cause: blockingCause, evidence: evidence, evidenceURL: nil)
             }
             evidence.failureReason = "Test alignment failure"
             if retainCloudRecognitionOnFailure {

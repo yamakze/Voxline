@@ -42,8 +42,9 @@ def parameters(suite, env):
     if "REFERENCE" in options:
         options["referenceSHA256"] = fingerprint(Path(options.pop("REFERENCE")))
     if suite == "speech":
-        options["samples"] = {p.name: fingerprint(p) for p in sorted(Path("Quality/FLEURS").iterdir())
-                              if p.suffix in (".flac", ".json")}
+        directory = Path(env.get("SPEECH_SAMPLES", "Quality/FLEURS"))
+        options["samples"] = {p.name: fingerprint(p) for p in sorted(directory.iterdir())
+                              if p.suffix in (".flac", ".json", ".wav")}
     if suite == "download":
         options["mediaSHA256"] = fingerprint(Path("Tests/VoxlineMediaTests/Fixtures/multi-audio.mov"))
         options["fixtureSHA256"] = fingerprint(Path("Tests/VoxlineMediaTests/Fixtures/media_server.py"))
@@ -107,13 +108,13 @@ def main():
         sys.exit("HEIGHT must be 480, 720 or 1080")
     if env.setdefault("CODEC", "h264") not in ("h264", "hevc"):
         sys.exit("CODEC must be h264 or hevc")
-    if env.setdefault("ENGINE", "whisper") not in ("whisper", "apple"):
-        sys.exit("ENGINE must be whisper or apple")
+    if env.setdefault("ENGINE", "whisper") not in ("whisper", "apple", "tinyasr"):
+        sys.exit("ENGINE must be whisper, apple or tinyasr")
     if ("LIVE_ENDPOINT" in env or env["LIVE_DOWNLOAD"] == "1") and not env.get("LIVE_URL"):
         sys.exit("LIVE_ENDPOINT and LIVE_DOWNLOAD require LIVE_URL")
     if "REFERENCE" in env and "MEDIA" not in env:
         sys.exit("REFERENCE requires MEDIA")
-    for key in ("MEDIA", "REFERENCE"):
+    for key in ("MEDIA", "REFERENCE", "SPEECH_SAMPLES"):
         if key in env:
             env[key] = str(Path(env[key]).expanduser().resolve(strict=True))
     env["VOXLINE_MODEL_DIRECTORY"] = str(Path(env["VOXLINE_MODEL_DIRECTORY"]).expanduser().absolute())

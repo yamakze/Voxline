@@ -49,11 +49,19 @@ public struct CloudTranscriptionConfiguration: Codable, Equatable, Sendable {
     }
 }
 
-public enum CloudTranscriptionError: Error, LocalizedError, Equatable {
+public enum CloudTranscriptionError: Error, LocalizedError, Equatable, TranscriptionBlockingError {
     case invalidConfiguration, invalidResponse, uploadTooLarge, emptyAudio, audioChunkTooLong
     case incompleteResponse(String)
     case unconfiguredService, changedEndpoint
     case http(status: Int, requestID: String?)
+
+    public var blocksTranscription: Bool {
+        switch self {
+        case .unconfiguredService, .changedEndpoint, .invalidConfiguration: true
+        case .http(let status, _): [401, 403, 429, 503].contains(status)
+        default: false
+        }
+    }
     public var errorDescription: String? {
         switch self {
         case .invalidConfiguration: String(localized: "云端转写地址或任务配置无效。", bundle: voxlineLocalizationBundle)

@@ -7,6 +7,7 @@ import Testing
 import VoxlineCore
 import VoxlineMedia
 import VoxlineWhisperKit
+import VoxlineTinyASR
 
 private struct Sample: Decodable {
     let id: String
@@ -14,22 +15,28 @@ private struct Sample: Decodable {
     let reference: String
 }
 
+private func usesCharacterScoring(_ language: String) -> Bool {
+    let normalized = language.lowercased()
+    return normalized == "zh" || normalized.hasPrefix("zh-") || normalized == "ja" || normalized == "yue"
+}
+
 private func tokens(_ text: String, language: String) -> [String] {
     let lower = text.lowercased()
-    if language == "zh" { return lower.filter { $0.isLetter || $0.isNumber }.map(String.init) }
+    if usesCharacterScoring(language) { return lower.filter { $0.isLetter || $0.isNumber }.map(String.init) }
     return lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
 }
 
 private func edits(_ expected: [String], _ actual: [String]) -> Int {
-    var row = Array(0...actual.count)
+    var previous = Array(0...actual.count)
+    var current = Array(repeating: 0, count: actual.count + 1)
     for (i, token) in expected.enumerated() {
-        let previous = row
-        row[0] = i + 1
+        current[0] = i + 1
         for (j, word) in actual.enumerated() {
-            row[j + 1] = min(previous[j + 1] + 1, row[j] + 1, previous[j] + (token == word ? 0 : 1))
+            current[j + 1] = min(previous[j + 1] + 1, current[j] + 1, previous[j] + (token == word ? 0 : 1))
         }
+        swap(&previous, &current)
     }
-    return row[actual.count]
+    return previous[actual.count]
 }
 
 // Experimental upward compression. Interpolate gain between 0.5 s blocks,
@@ -48,6 +55,18 @@ private func levelSpeech(_ pcm: inout [Float]) {
             pcm[j] *= gain + (next - gain) * Float(j - start) / Float(block)
         }
         gain = next
+    }
+}
+
+private func readSamples(from url: URL, format: AVAudioFormat) throws -> [Float] {
+    try autoreleasepool {
+        let file = try AVAudioFile(forReading: url)
+        try #require(file.processingFormat.sampleRate == format.sampleRate && file.processingFormat.channelCount == format.channelCount)
+        let frames = try #require(AVAudioFrameCount(exactly: file.length))
+        try #require(frames > 0)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        try file.read(into: buffer)
+        return Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength)))
     }
 }
 
@@ -70,35 +89,44 @@ private func diagnoseModelDirectory(_ directory: URL, model: String) -> String {
 extension Benchmark {
     func speech() async throws {
         let engine = env["ENGINE"] ?? "whisper"
-        let root = self.root.appending(path: "Quality/FLEURS")
+        let external = env["SPEECH_SAMPLES"].map { URL(filePath: $0) }
+        let root = external ?? self.root.appending(path: "Quality/FLEURS")
         let samples = try JSONDecoder().decode([Sample].self, from: Data(contentsOf: root.appendingPathComponent("samples.json")))
-        try #require(samples.map(\.language) == ["en", "en", "zh"])
-        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
-        var clips: [[Float]] = []
+        if external == nil { try #require(samples.map(\.language) == ["en", "en", "zh"]) }
+        try #require(!samples.isEmpty && Set(samples.map(\.id)).count == samples.count)
         for sample in samples {
-            let file = try AVAudioFile(forReading: root.appendingPathComponent(sample.id + ".flac"))
-            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(file.length)))
-            try file.read(into: buffer)
-            clips.append(Array(UnsafeBufferPointer(start: buffer.floatChannelData![0], count: Int(buffer.frameLength))))
+            try #require(!sample.id.isEmpty && !sample.id.contains("/"))
+        }
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        var fleursClips: [[Float]] = []
+        if external == nil {
+            for sample in samples {
+                fleursClips.append(try readSamples(from: root.appendingPathComponent(sample.id + ".flac"), format: format))
+            }
         }
 
-        let scenarios: [(String, [Int])] = [("clean", [0]), ("technical", [2]), ("background", [1]), ("quiet-turn", [0, 1])]
+        let scenarios: [(String, [Int])] = external != nil ? samples.indices.map { (samples[$0].id, [$0]) } : [("clean", [0]), ("technical", [2]), ("background", [1]), ("quiet-turn", [0, 1])]
         var whisperStore: WhisperModelStore?
         var whisperModel = ""
         var appleLocales: [String: String] = [:]
 
-        if engine == "apple" {
+        var tinyStore: TinyASRModelStore?
+        if engine == "tinyasr" {
+            notes["model"] = TranscriptionSettings.tinyASRModelID
+            notes["revision"] = TinyASRPack.revision
+            tinyStore = TinyASRModelStore(directory: URL(filePath: try #require(env["VOXLINE_MODEL_DIRECTORY"])))
+        } else if engine == "apple" {
             notes["model"] = TranscriptionSettings.appleSpeechModelID
             notes["revision"] = "system"
             let supported = await AppleSpeechProvider.supportedLanguages
-            let en = supported.first { $0 == "en-US" } ?? supported.first { $0.hasPrefix("en-") }
-            let zh = supported.first { $0 == "zh-CN" || $0 == "zh-Hans-CN" } ?? supported.first { $0.hasPrefix("zh-") }
-            guard let en, let zh else {
-                notes["skipped"] = "系统不支持所需的 Apple 转写语言（supported: \(supported.count)）"
-                return
-            }
             var missing = [String]()
-            for locale in [en, zh] {
+            for language in Set(samples.map(\.language)).sorted() {
+                let preferred = ["en": "en-US", "zh": "zh-CN", "ja": "ja-JP"][language]
+                guard let locale = supported.first(where: { $0 == preferred }) ?? supported.first(where: { $0.hasPrefix(language + "-") }) else {
+                    notes["skipped"] = "Apple 转写不支持 \(language)"
+                    return
+                }
+                appleLocales[language] = locale
                 let module = try await AppleSpeechProvider.transcriber(for: locale)
                 let status = await AssetInventory.status(forModules: [module])
                 if status != .installed { missing.append("\(locale): \(status)") }
@@ -107,7 +135,6 @@ extension Benchmark {
                 notes["skipped"] = "Apple 转写语言资源未安装：\(missing.joined(separator: ", "))"
                 return
             }
-            appleLocales = ["en": en, "zh": zh]
         } else {
             whisperModel = env["MODEL"] ?? TranscriptionSettings.whisperKitBaseline.modelID
             let modelDir = URL(filePath: try #require(env["VOXLINE_MODEL_DIRECTORY"]))
@@ -135,33 +162,50 @@ extension Benchmark {
             try await measure("model.load") { try await whisperStore.load(modelID: whisperModel) }
         }
         var seconds = 0.0
+        var recognitionMs = 0.0
+        var segmentationMs = 0.0
+        var scoringMs = 0.0
         for (label, indices) in scenarios {
             let language = samples[indices[0]].language
             let reference = indices.map { samples[$0].reference }.joined(separator: " ")
-            var pcm = clips[indices[0]]
-            if label == "quiet-turn" {
-                pcm += Array(repeating: 0, count: 8_000) + clips[1].map { $0 * 0.006 }
-            } else if label == "background" {
-                // Original synthetic instrumental bed, identical on every run.
-                for i in pcm.indices {
-                    let time = Double(i) / 16_000
-                    let frequency = [146.83, 220, 164.81, 246.94, 185][Int(time * 2) % 5]
-                    let phase = time.truncatingRemainder(dividingBy: 0.5)
-                    pcm[i] += Float(0.04 * sin(2 * .pi * frequency * phase) * sin(2 * .pi * phase))
-                }
-            }
-            if env["LEVEL_SPEECH"] == "1" { levelSpeech(&pcm) }
             let url = directory.appendingPathComponent(label + ".wav")
-            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pcm.count)))
-            buffer.frameLength = buffer.frameCapacity
-            buffer.floatChannelData![0].update(from: pcm, count: pcm.count)
-            try autoreleasepool { try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer) }
-            let duration = Int64((pcm.count + 15) / 16)
+            let duration: Int64 = try autoreleasepool {
+                var pcm: [Float]
+                if external != nil {
+                    pcm = try readSamples(from: root.appendingPathComponent(samples[indices[0]].id + ".wav"), format: format)
+                } else {
+                    pcm = fleursClips[indices[0]]
+                    if label == "quiet-turn" {
+                        pcm += Array(repeating: 0, count: 8_000) + fleursClips[1].map { $0 * 0.006 }
+                    } else if label == "background" {
+                        // Original synthetic instrumental bed, identical on every run.
+                        for i in pcm.indices {
+                            let time = Double(i) / 16_000
+                            let frequency = [146.83, 220, 164.81, 246.94, 185][Int(time * 2) % 5]
+                            let phase = time.truncatingRemainder(dividingBy: 0.5)
+                            pcm[i] += Float(0.04 * sin(2 * .pi * frequency * phase) * sin(2 * .pi * phase))
+                        }
+                    }
+                }
+                if env["LEVEL_SPEECH"] == "1" { levelSpeech(&pcm) }
+                let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(pcm.count)))
+                buffer.frameLength = buffer.frameCapacity
+                buffer.floatChannelData![0].update(from: pcm, count: pcm.count)
+                try AVAudioFile(forWriting: url, settings: format.settings).write(from: buffer)
+                return Int64((pcm.count + 15) / 16)
+            }
             let audio = try TranscriptionAudio(localURL: url, sourceStartMilliseconds: 0, durationMilliseconds: duration)
             let firstToken = Mutex<ContinuousClock.Instant?>(nil)
             let began = ContinuousClock.now
             let evidence: TranscriptionEvidence
-            if let whisperStore {
+            if let tinyStore {
+                let settings = TranscriptionSettings(provider: .tinyASR, modelID: TranscriptionSettings.tinyASRModelID,
+                                                     languageMode: .specified, languageCode: language == "zh" ? "zh-Hans" : language)
+                let provider = try TinyASRTranscriptionProvider(settings: settings, store: tinyStore) { progress in
+                    if case .decoding = progress { firstToken.withLock { if $0 == nil { $0 = .now } } }
+                }
+                evidence = try await measure(label + ".recognition") { try await provider.transcribe(audio: audio, context: .empty) }
+            } else if let whisperStore {
                 let provider = try WhisperKitTranscriptionProvider(settings: .init(modelID: whisperModel, languageMode: .specified,
                     languageCode: language), store: whisperStore, evidenceDirectory: directory) { progress in
                     if case .decoding(let count) = progress, count > 0 {
@@ -175,27 +219,37 @@ extension Benchmark {
                     modelID: TranscriptionSettings.appleSpeechModelID, languageMode: .specified, languageCode: locale)) { _ in }
                 evidence = try await measure(label + ".recognition") { try await provider.transcribe(audio: audio, context: .empty) }
             }
+            recognitionMs += try #require(values[label + ".recognition.ms"])
+            let segStart = ContinuousClock.now
             let result = try SubtitleSegmenter.segment(evidence, sourceID: UUID(), mediaDurationMilliseconds: duration)
+            segmentationMs += segStart.duration(to: .now).milliseconds
             if label == "clean" { values["firstClip.segmented.ms"] = start.duration(to: .now).milliseconds }
             if let token = firstToken.withLock({ $0 }) {
                 values[label + ".firstToken.ms"] = began.duration(to: token).milliseconds
             }
+            let scoreStart = ContinuousClock.now
             let text = result.cues.map(\.sourceText).joined(separator: " ")
             let expected = tokens(reference, language: language)
             let distance = edits(expected, tokens(text, language: language))
+            scoringMs += scoreStart.duration(to: .now).milliseconds
             let reasons = result.entries.flatMap(\.reviewReasons)
             seconds += Double(duration) / 1000
             try #require(!expected.isEmpty && !result.cues.isEmpty)
-            values[label + (language == "zh" ? ".CER.pct" : ".WER.pct")] = 100 * Double(distance) / Double(expected.count)
+            values[label + (usesCharacterScoring(language) ? ".CER.pct" : ".WER.pct")] = 100 * Double(distance) / Double(expected.count)
             values[label + ".edits"] = Double(distance)
             values[label + ".tokens"] = Double(expected.count)
             values[label + ".cues"] = Double(result.cues.count)
             values[label + ".short"] = Double(reasons.count { $0 == .shortDisplay })
             values[label + ".long"] = Double(reasons.count { $0 == .exceedsDuration })
             values[label + ".missingTiming"] = Double(reasons.count { $0 == .missingWordTiming })
-            notes[label] = text
+            notes["transcript.\(label)"] = text
         }
         let elapsed = start.duration(to: .now).milliseconds
+        let modelLoadMs = values["model.load.ms"] ?? 0
+        values["recognition.ms"] = recognitionMs
+        values["segmentation.ms"] = segmentationMs
+        values["scoring.ms"] = scoringMs
+        values["pipeline.RTF"] = (modelLoadMs + recognitionMs + segmentationMs) / (1000 * seconds)
         values["total.ms"] = elapsed
         values["audio.seconds"] = seconds
         values["RTF"] = elapsed / (1000 * seconds)
@@ -206,6 +260,9 @@ extension Benchmark {
 @Test func speechScoringCountsCharactersWordsAndEdits() {
     let chinese = tokens("桥下，15 米。", language: "zh")
     #expect(chinese == ["桥", "下", "1", "5", "米"])
+    #expect(tokens("橋下，15 米。", language: "zh-Hant") == ["橋", "下", "1", "5", "米"])
+    #expect(tokens("桥下，15 米。", language: "zh-Hans") == chinese)
+    #expect(tokens("早晨，世界。", language: "yue") == ["早", "晨", "世", "界"])
     #expect(edits(chinese, tokens("桥上 5 米", language: "zh")) == 2)
     let english = tokens("A short, quiet turn.", language: "en")
     #expect(english == ["a", "short", "quiet", "turn"])

@@ -5,6 +5,7 @@ import PhotosUI
 import UniformTypeIdentifiers
 import VoxlineCore
 import VoxlineMedia
+import VoxlineTinyASR
 import VoxlineTranslation
 import VoxlineWhisperKit
 
@@ -173,6 +174,8 @@ public struct TaskConfigurationView: View {
         .onChange(of: session.transcriptionProvider, initial: true) { _, newProvider in
             if newProvider == .openAICompatible, session.selectedCloudServiceID == nil {
                 session.selectedCloudServiceID = cloudStore.services.first?.id
+            } else if newProvider == .tinyASR {
+                Task { await session.tinyASR.refresh() }
             }
         }
         .confirmationDialog(L("更换目标语言？"), isPresented: $confirmTranslationReplacement, titleVisibility: .visible) {
@@ -344,13 +347,21 @@ public struct TaskConfigurationView: View {
                 } else {
                     Picker(L("转写方式"), selection: $session.transcriptionProvider) {
                         Text(L("WhisperKit")).tag(TranscriptionSettings.Provider.whisperKit)
+                        Text(verbatim: "TinyASR").tag(TranscriptionSettings.Provider.tinyASR)
                         if !session.speechLanguages.isEmpty || session.transcriptionProvider == .appleSpeech {
                             Text(L("Apple")).tag(TranscriptionSettings.Provider.appleSpeech)
                                 .disabled(session.speechLanguages.isEmpty)
                         }
                         Text(L("OpenAI")).tag(TranscriptionSettings.Provider.openAICompatible)
                     }
-                    if session.transcriptionProvider == .appleSpeech {
+                    if session.transcriptionProvider == .tinyASR {
+                        LanguagePicker(title: L("原文语言"), selection: $session.tinyLanguage,
+                                       identifiers: TinyASRPack.allLanguages, prompt: L("请选择原文语言"))
+                        if let pack = TinyASRPack.pack(for: session.tinyLanguage) {
+                            TinyASRPackRow(pack: pack, manager: session.tinyASR)
+                        }
+                        Button(L("管理模型")) { showModelManager = true }.buttonStyle(.borderless).font(.caption)
+                    } else if session.transcriptionProvider == .appleSpeech {
                         if #available(iOS 26, *) {
                             AppleSpeechSettings(session: session)
                         } else {

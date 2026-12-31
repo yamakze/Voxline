@@ -16,7 +16,7 @@ def main():
     args = parser.parse_args()
     sources = Path(__file__).resolve().parent.parent / "Sources/Voxline"
     resources = {}
-    for module in ("App", "Core", "Media", "Translation", "WhisperKit", "Workflow"):
+    for module in ("App", "Core", "Media", "TinyASR", "Translation", "WhisperKit", "Workflow"):
         for language in ("en", "zh-Hans"):
             path = sources / module / "Resources" / f"{language}.lproj/Localizable.strings"
             resources[module, language] = json.loads(subprocess.check_output(

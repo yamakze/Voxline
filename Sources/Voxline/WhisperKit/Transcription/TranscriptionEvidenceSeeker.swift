@@ -184,7 +184,7 @@ final class TranscriptionEvidenceSeeker: SegmentSeeking, Sendable {
             if let probability = segment.noSpeechProbability, !probability.isFinite || !(0...1).contains(probability) {
                 throw WhisperTranscriptionError.invalidAlignment(String(localized: "识别段静音概率无效。", bundle: voxlineLocalizationBundle))
             }
-            guard (segment.words ?? []).allSatisfy({ $0.probability.isFinite && (0...1).contains($0.probability) }) else {
+            guard (segment.words ?? []).allSatisfy({ $0.probability.map { $0.isFinite && (0...1).contains($0) } == true }) else {
                 throw WhisperTranscriptionError.invalidAlignment(String(localized: "词置信度无效。", bundle: voxlineLocalizationBundle))
             }
         }

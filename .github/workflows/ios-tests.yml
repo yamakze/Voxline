@@ -28,6 +28,12 @@ jobs:
       - name: Select Xcode toolchain
         id: toolchain
         run: bash Scripts/ci-xcode.sh
+      - name: Cache TinyASR XCFramework
+        if: inputs.cache-mode != 'off'
+        uses: actions/cache@v4
+        with:
+          path: .build/tinyasr
+          key: tinyasr-${{ runner.os }}-${{ hashFiles('Scripts/build-tinyasr.sh') }}
       - name: Cache simulator dependencies or build
         if: inputs.cache-mode != 'off'
         uses: actions/cache@v4

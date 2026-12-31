@@ -2,6 +2,7 @@ import Foundation
 import Observation
 import VoxlineCore
 import VoxlineMedia
+import VoxlineTinyASR
 import VoxlineTranslation
 
 /// Task preparation owns its draft and media operations; platform views supply the save boundary.
@@ -9,6 +10,7 @@ import VoxlineTranslation
 final class TaskConfigurationSession {
     var draftTitle: String
     var transcriptionProvider: TranscriptionSettings.Provider
+    var tinyLanguage: String
     var speechLanguages: [String] = []
     var speechLanguage: String {
         didSet { if speechLanguage != oldValue { speechAssetsReady = false } }
@@ -58,6 +60,7 @@ final class TaskConfigurationSession {
     private let managedMedia: ManagedMediaStore
     let serviceStore: TranslationServiceStore
     let cloudStore: CloudTranscriptionServiceStore
+    let tinyASR: TinyASRModelManager
     private let prepareLanguages: (String, String) async throws -> Void
     @ObservationIgnored private var importTask: Task<Void, Never>?
     @ObservationIgnored private var scopedURLs: [URL] = []
@@ -66,6 +69,7 @@ final class TaskConfigurationSession {
          mediaStore: LocalMediaStore = .shared, managedMedia: ManagedMediaStore = .shared,
          serviceStore: TranslationServiceStore = .shared,
          cloudStore: CloudTranscriptionServiceStore = .shared,
+         tinyASR: TinyASRModelManager = .shared,
          glossaryStore: CommonGlossaryStore = .shared,
          prepareLanguages: @escaping (String, String) async throws -> Void = { source, target in
              _ = try await AppleTranslationCoordinator.languagePair(sourceID: source, targetID: target)
@@ -76,6 +80,7 @@ final class TaskConfigurationSession {
         self.managedMedia = managedMedia
         self.serviceStore = serviceStore
         self.cloudStore = cloudStore
+        self.tinyASR = tinyASR
         self.prepareLanguages = prepareLanguages
         originalTask = value
         draftTitle = value.title
@@ -85,9 +90,11 @@ final class TaskConfigurationSession {
             ? value.parameters.transcription.modelID : TranscriptionSettings.whisperKitBaseline.modelID
         let speech = value.parameters.transcription.provider == .appleSpeech
         speechLanguage = speech ? value.parameters.transcription.languageCode ?? "" : ""
-        languageMode = speech ? .automatic : value.parameters.transcription.languageMode
-        languageCode = speech ? "en" : value.parameters.transcription.languageCode ?? "en"
-        transcriptionPrompt = speech ? "" : value.parameters.transcription.prompt ?? ""
+        let tiny = value.parameters.transcription.provider == .tinyASR
+        tinyLanguage = tiny ? value.parameters.transcription.languageCode ?? "" : ""
+        languageMode = speech || tiny ? .automatic : value.parameters.transcription.languageMode
+        languageCode = speech || tiny ? "en" : value.parameters.transcription.languageCode ?? "en"
+        transcriptionPrompt = speech || tiny ? "" : value.parameters.transcription.prompt ?? ""
         if case .appleTranslation(let source) = value.parameters.translation?.engine {
             translationEngine = .apple
             appleSourceLanguage = source
@@ -155,6 +162,13 @@ final class TaskConfigurationSession {
         languageMode == .specified ? languageCode.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() : nil
     }
 
+    private func requiresLocalAssets(language: String) -> Bool {
+        let saved = originalTask.parameters.transcription
+        guard saved.provider == transcriptionProvider, saved.languageCode == language, !existingItems.isEmpty else { return true }
+        return existingItems.contains { $0.importedSubtitleOrigin == nil && !$0.hasSourceSubtitles } ||
+            candidates.contains { $0.error == nil && $0.subtitle == nil }
+    }
+
     var preflightBlockReason: String? {
         if validMediaCount == 0 {
             return String(localized: "请先添加音视频。", bundle: appLocalizationBundle)
@@ -164,14 +178,18 @@ final class TaskConfigurationSession {
                 return String(localized: "媒体“\(candidate.url.lastPathComponent)”尚未选择音轨。", bundle: appLocalizationBundle)
             }
         }
-        if requiresSpeechRecognition && transcriptionProvider == .appleSpeech && !speechAssetsReady {
+        if transcriptionProvider == .tinyASR && requiresSpeechRecognition && requiresLocalAssets(language: tinyLanguage) {
+            guard let pack = TinyASRPack.pack(for: tinyLanguage) else { return L("请选择原文语言") }
+            if !tinyASR.installed.contains(pack.id) { return TinyASRError.missingPack.localizedDescription }
+        }
+        if transcriptionProvider == .appleSpeech && !speechAssetsReady && requiresSpeechRecognition && requiresLocalAssets(language: speechLanguage) {
             if speechLanguageUnavailable {
                 return AppleSpeechError.unavailable.localizedDescription
             }
             if speechLanguage.isEmpty { return L("请选择原文语言") }
             return AppleSpeechError.missingAssets.localizedDescription
         }
-        if requiresSpeechRecognition && transcriptionProvider == .openAICompatible && frozenCloud == nil {
+        if transcriptionProvider == .openAICompatible && frozenCloud == nil && requiresSpeechRecognition {
             if cloudStore.isLoading || cloudStore.isSaving { return L("云端转写服务配置正在读取或保存。") }
             if let error = cloudStore.errorMessage { return error }
             guard let cloudService else { return L("开启云端转写需选择已配置的转写服务。") }
@@ -203,8 +221,17 @@ final class TaskConfigurationSession {
         let transcription: TranscriptionSettings
         if !requiresSpeechRecognition {
             transcription = originalTask.parameters.transcription
+        } else if transcriptionProvider == .tinyASR {
+            guard let pack = TinyASRPack.pack(for: tinyLanguage) else { throw DomainValidationError.invalidSourceLanguage }
+            if requiresLocalAssets(language: tinyLanguage) {
+                guard await tinyASR.store.installed(pack) else { throw TinyASRError.missingPack }
+            }
+            transcription = TranscriptionSettings(provider: .tinyASR, modelID: TranscriptionSettings.tinyASRModelID,
+                                                  languageMode: .specified, languageCode: tinyLanguage)
         } else if transcriptionProvider == .appleSpeech {
-            guard !speechLanguage.isEmpty, speechAssetsReady else { throw AppleSpeechError.missingAssets }
+            guard !speechLanguage.isEmpty, speechAssetsReady || !requiresLocalAssets(language: speechLanguage) else {
+                throw AppleSpeechError.missingAssets
+            }
             transcription = TranscriptionSettings(provider: .appleSpeech, modelID: TranscriptionSettings.appleSpeechModelID,
                                                   languageMode: .specified, languageCode: speechLanguage)
         } else if transcriptionProvider == .whisperKit {
@@ -326,9 +353,11 @@ final class TaskConfigurationSession {
                                                 lease: source.lease, subtitle: source.subtitle)
                 candidates.append(candidate)
             }
-            let language = transcriptionProvider == .appleSpeech
-                ? (speechLanguage.isEmpty ? nil : speechLanguage)
-                : (languageMode == .specified ? languageCode : nil)
+            let language: String? = switch transcriptionProvider {
+            case .tinyASR: tinyLanguage.isEmpty ? nil : tinyLanguage
+            case .appleSpeech: speechLanguage.isEmpty ? nil : speechLanguage
+            case .whisperKit, .openAICompatible: languageMode == .specified ? languageCode : nil
+            }
             await withTaskGroup(of: (UUID, Result<(MediaInspection, SubtitleImportSelection?), Error>).self) { group in
                 var inFlight = 0
                 @MainActor func applyInspection(_ result: (UUID, Result<(MediaInspection, SubtitleImportSelection?), Error>)?) {

@@ -52,11 +52,12 @@ private final class ImportCheck: SyntaxVisitor {
         if undeclaredModules.contains(module)
             || (target.name == "VoxlineCore" && !Self.coreModules.contains(module))
             || (target.name != "VoxlineApp" && Self.appModules.contains(module))
-            || (target.name != "VoxlineWhisperKit" && module == "WhisperKit") {
+            || (target.name != "VoxlineWhisperKit" && module == "WhisperKit")
+            || (target.name != "VoxlineTinyASR" && module == "CTinyASR") {
             violations.append("\(file.path):\(line): error: \(target.name) cannot import \(module)")
-        } else if module == "WhisperKit",
+        } else if module == "WhisperKit" || module == "CTinyASR",
                   !node.modifiers.contains(where: { ["internal", "fileprivate", "private"].contains($0.name.text) }) {
-            violations.append("\(file.path):\(line): error: use internal import WhisperKit to keep SDK types out of public API")
+            violations.append("\(file.path):\(line): error: use internal import \(module) to keep SDK types out of public API")
         }
         return .skipChildren
     }

@@ -3,6 +3,7 @@ import Foundation
 import Testing
 import VoxlineCore
 import VoxlineMedia
+import VoxlineTinyASR
 @testable import VoxlineTranslation
 import VoxlineWorkflow
 @testable import VoxlineApp
@@ -215,6 +216,96 @@ struct TaskConfigurationSessionTests {
         reopened.transcriptionProvider = .whisperKit
         let switched = try await reopened.commit(comparedTo: { saved }) { _ in }
         #expect(switched.parameters.transcription == .whisperKitBaseline)
+    }
+
+    @Test func tinyASRRequiresExplicitInstalledLanguageAndPreservesOtherEngineDefaults() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = TinyASRModelStore(directory: root)
+        let manager = TinyASRModelManager(store: store)
+        await manager.refresh()
+
+        let task = ProcessingTask(items: [.init(title: "Audio", kind: .audio, source: .unassociated)])
+        let session = TaskConfigurationSession(task: task, tinyASR: manager)
+        session.transcriptionProvider = .tinyASR
+        #expect(session.tinyLanguage.isEmpty)
+        #expect(session.preflightBlockReason == L("请选择原文语言"))
+        session.tinyLanguage = "zh-Hans"
+        #expect(session.preflightBlockReason == TinyASRError.missingPack.localizedDescription)
+        await #expect(throws: TinyASRError.missingPack) {
+            try await session.commit(comparedTo: { task }) { _ in Issue.record("Missing TinyASR pack") }
+        }
+
+        let pack = try #require(TinyASRPack.pack(for: "zh-Hans"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data("vad".utf8).write(to: root.appendingPathComponent("silero_vad.onnx"))
+        try Data("zh".utf8).write(to: root.appendingPathComponent(pack.id))
+        await manager.refresh()
+        #expect(session.preflightBlockReason == nil)
+        let saved = try await session.commit(comparedTo: { task }) { _ in }
+        #expect(saved.parameters.transcription == TranscriptionSettings(
+            provider: .tinyASR, modelID: TranscriptionSettings.tinyASRModelID,
+            languageMode: .specified, languageCode: "zh-Hans"
+        ))
+
+        // Synced tasks whose transcription already settled remain editable on a device without the pack.
+        let emptyManager = TinyASRModelManager(store: TinyASRModelStore(directory: root.appendingPathComponent("empty")))
+        await emptyManager.refresh()
+        let identity = try MediaIdentity(fileName: "done.wav", byteCount: 32044,
+                                         fingerprint: String(repeating: "a", count: 64),
+                                         durationMilliseconds: 1000, audioTrackID: 1)
+        var settledTask = ProcessingTask(title: "Synced",
+                                         items: [TaskMediaItem(title: "Done", kind: .audio, source: .associated(identity))],
+                                         parameters: saved.parameters)
+        try settledTask.recordStart()
+        let chunkRange = TranscriptionChunkRange(sourceStartMilliseconds: 0, durationMilliseconds: 1000)
+        let chunks = try settledTask.items[0].planExtractedAudio(parameters: saved.parameters, ranges: [chunkRange], through: 1000)
+        let chunk = try #require(chunks.first)
+        let sourceID = try settledTask.items[0].beginTranscriptionChunk(chunk.id)
+        let audio = try TranscriptionAudio(localURL: root.appendingPathComponent("done.wav"),
+                                           sourceStartMilliseconds: 0, durationMilliseconds: 1000)
+        var evidence = TranscriptionEvidence(settings: saved.parameters.transcription, audio: audio)
+        evidence.segments = [RawTranscriptionSegment(startSeconds: 0, endSeconds: 0.8, text: "你好",
+                                                     words: [RawWordTiming(text: "你好", startSeconds: 0, endSeconds: 0.8, probability: nil)])]
+        evidence.outcome = .completed
+        let segmented = try SubtitleSegmenter.segment(evidence, sourceID: sourceID, mediaDurationMilliseconds: 1000)
+        try settledTask.items[0].commitTranscriptionChunk(chunk.id, result: segmented)
+        try settledTask.items[0].finishExtraction(ranges: [])
+        let immutableSettledTask = settledTask
+        let syncedSession = TaskConfigurationSession(task: immutableSettledTask, tinyASR: emptyManager)
+        #expect(syncedSession.transcriptionProvider == .tinyASR)
+        #expect(syncedSession.tinyLanguage == "zh-Hans")
+        #expect(syncedSession.transcriptionPrompt.isEmpty)
+        #expect(syncedSession.preflightBlockReason == nil)
+        syncedSession.draftTitle = "Renamed"
+        let renamed = try await syncedSession.commit(comparedTo: { immutableSettledTask }) { _ in }
+        #expect(renamed.title == "Renamed")
+        syncedSession.tinyLanguage = "en"
+        #expect(syncedSession.preflightBlockReason == TinyASRError.missingPack.localizedDescription)
+
+        syncedSession.transcriptionProvider = .whisperKit
+        let switched = try await syncedSession.commit(comparedTo: { immutableSettledTask }) { _ in }
+        #expect(switched.parameters.transcription == .whisperKitBaseline)
+
+        // The same settled-task preservation applies to Apple Speech without requiring local assets.
+        let appleParams = TaskParameters(transcription: TranscriptionSettings(
+            provider: .appleSpeech, modelID: TranscriptionSettings.appleSpeechModelID,
+            languageMode: .specified, languageCode: "zh-CN"
+        ))
+        var appleSettled = immutableSettledTask
+        try appleSettled.updateParameters(appleParams)
+        let immutableAppleSettled = appleSettled
+        let appleSynced = TaskConfigurationSession(task: immutableAppleSettled)
+        #expect(appleSynced.preflightBlockReason == nil)
+        appleSynced.draftTitle = "Apple Renamed"
+        let appleRenamed = try await appleSynced.commit(comparedTo: { immutableAppleSettled }) { _ in }
+        #expect(appleRenamed.title == "Apple Renamed")
+        appleSynced.speechLanguage = "ja-JP"
+        #expect(appleSynced.preflightBlockReason != nil)
+
+        for code in ["no-Bokmål", "no-Nynorsk", "ku-Kurmanji", "ku-Sorani"] {
+            #expect(LanguagePicker.name(code) != code)
+        }
     }
 
     @Test func failedSaveRetainsParametersAndManualSubtitlesForRetry() async throws {

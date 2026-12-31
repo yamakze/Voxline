@@ -29,6 +29,7 @@ case "$configuration" in
     release) xcode_configuration=Release ;;
     *) echo "Configuration must be debug or release." >&2; exit 2 ;;
 esac
+Scripts/build-tinyasr.sh
 
 actions=(build)
 if [[ -n "${VOXLINE_UI_ACTION:-}" ]]; then
