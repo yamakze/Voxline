@@ -11,6 +11,7 @@ make benchmark SUITE=video HEIGHT=720 CODEC=hevc FULL=1
 make benchmark SUITE=video APPLE=1 VIDEO_MODE=video4xEmbed CODEC=hevc VIDEO_SECONDS=60 FULL=1 RUNS=1
 make benchmark SUITE=video HEIGHT=480 APPLE=1 INTERPOLATE=1 RUNS=1
 make benchmark SUITE=speech MODEL=openai_whisper-large-v3-v20240930_626MB
+make benchmark SUITE=speech ENGINE=tinyasr VOXLINE_MODEL_DIRECTORY=/路径/TinyASR模型目录
 make benchmark SUITE=speech ENGINE=apple
 make benchmark BASELINE=tmp/benchmarks/<上次运行目录>/report.json
 ```
@@ -27,7 +28,7 @@ make benchmark BASELINE=tmp/benchmarks/<上次运行目录>/report.json
 - **download** 用固定 API 响应运行 Bilibili 单 P、20 P、50 集与 1,000 集 512 KiB 前缀截断 RSS 和远程解析脚本。直链、分片、DASH 和 6 文件 3 路并发下载走本机 HTTP 服务并记录磁盘写入量。默认每请求延迟 5 ms，`RATE_MIB` 指每连接 MiB/s 上限，0 表示不限。流量统计只计测试服务器的媒体响应体。DASH 样本含填充数据，封装后体积会缩小。拒绝 Range 和 ETag 变化由 `make test` 验证。
 - **playback** 测播放器就绪、首个可读视频帧、10 次跳转、原画和 Core Image 播放，`APPLE=1` 加测实时超分。播放采样从首帧可读后起表，记录实测帧率与帧间隔分布。分别对 1,000、5,000、10,000、30,000 条双语字幕构建校对索引、纯筛选及含 200 ms 防抖搜索，并在 10,000 条规模下加测 30 条术语表索引、单句增量编辑与撤销。
 - **video** 对比同尺寸无滤镜转码、Core Image 2×、Core Image 2× 内封字幕、烧录和原始内封。默认 H.264，可用 `CODEC=hevc` 切换 HEVC，测首次与再次预览、最多 5 秒试算及磁盘写入量、实际编码帧数，以及预览单帧和成品 MP4 多时间点对齐帧画质。`FULL=1` 逐模式导出完整视频，预估偏差按（试算推算时长 / 完整导出耗时 − 1）计算。`APPLE=1` 增加视频与逐帧两种 4× 模型，并测视频模型的内封和烧录，`INTERPOLATE=1` 增加 60 fps 补帧，同时开启时加测视频模型与补帧组合。请先在应用内准备所需模型，设备或输入不支持所选模式时测试失败。
-- **speech** 对 [FLEURS 样本](../Quality/FLEURS/NOTICE.md) 运行原有四个场景，支持 `ENGINE=whisper` 与 `ENGINE=apple`。保留英文 WER、中文 CER、编辑距离和分母、字幕数量、过短过长及缺词时间戳计数、转写文本与总 RTF。记录模型加载、识别耗时及可用的首个解码进度。总 RTF 含加载与预处理，计算方式为总耗时除以音频时长。用 `LEVEL_SPEECH=1` 测试实验性增益。样本很少，适合固定输入回归。
+- **speech** 对 [FLEURS 样本](../Quality/FLEURS/NOTICE.md) 运行原有四个场景，支持 `ENGINE=whisper`、`ENGINE=tinyasr` 与 `ENGINE=apple`，并支持通过 `SPEECH_SAMPLES=/绝对路径/样本目录` 评估自定义 16 kHz WAV 与 `samples.json`。保留英文 WER、中日粤文 CER、编辑距离和分母、字幕数量、过短过长及缺词时间戳计数、转写文本，以及识别/切分/评分阶段耗时、不含评分的 `pipeline.RTF` 与总 `RTF`。记录模型加载、识别耗时及可用的首个解码进度。总 RTF 含加载与预处理，计算方式为总耗时除以音频时长。用 `LEVEL_SPEECH=1` 测试实验性增益。样本很少，适合固定输入回归。
 
 ## 素材与可选实测
 

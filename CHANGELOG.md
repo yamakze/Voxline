@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.9.3 - 2026-12-31
+
+### TinyASR on-device transcription
+
+- Add TinyASR as a fourth transcription engine on Mac, iPhone and iPad, with fast offline recognition and compact language packs (~30–40 MB each).
+- Download, verify and remove TinyASR language packs on demand in Model Management or Task Configuration.
+- Select an explicit source language when using TinyASR; existing interruption checkpoints and subtitle segmentation apply automatically.
+
+### Settings and model management
+
+- Unify language pack, model, resolver and iCloud sync status controls across Task Configuration and Settings.
+
+---
+
+### TinyASR 本地转写
+
+- 在 Mac、iPhone 和 iPad 上新增 TinyASR 本地转写引擎，体积轻巧（单语言包约 30–40 MB）、识别速度快。
+- 在「模型管理」或任务配置中按需下载、校验和删除 TinyASR 语言包。
+- 使用 TinyASR 时需明确指定原文语言，并沿用现有的断点恢复与字幕切分流程。
+
+### 设置与模型管理
+
+- 统一任务配置与设置页中的语言包、模型、解析器与 iCloud 同步状态和操作。
+
 ## 1.9.2 - 2026-12-31
 
 - During video encoding, view the average processing speed and estimated time left. The final subtitle embedding step is shown separately.

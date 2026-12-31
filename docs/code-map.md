@@ -7,6 +7,7 @@
 | 任务参数与媒体列表 | App/Views/Task/TaskConfigurationSession | Core/Models/ProcessingTask | TaskConfigurationSessionTests |
 | 链接解析与下载 | Media/Resolution/BuiltinMediaResolvers | JSResolverRuntime、RemoteMediaMaterializer | MediaResolutionTests |
 | 提取音频与分段 | Media/Audio/AudioExtractor | Workflow/Pipelines/MediaTranscriptionPipeline | AudioExtractionTests |
+| TinyASR 转写与语言包 | TinyASR/TinyASRTranscriptionProvider | TinyASRModelStore、TinyASRModelManager、TinyASRPack、App/Views/Components/ResourceStatus、ModelManagementView | VoxlineTinyASRTests\|EndToEndSmokeTests |
 | 启动、重新转写、取消、恢复 | Workflow/Queue/TaskProcessingQueue | Core/Models/ProcessingCheckpoint | TaskProcessingQueueTests |
 | 翻译请求与拆批 | Workflow/Queue/TaskProcessingQueue+TranslationPlanning | Workflow/Pipelines/SubtitleTranslationPipeline | SubtitleTranslationTests |
 | 编辑与撤销 | App/Views/Task/ProofreadingSession | ProofreadingMediaActions、ProofreadingSheets | ProofreadingSessionTests |

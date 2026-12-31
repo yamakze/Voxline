@@ -53,12 +53,13 @@ Native SwiftUI · WhisperKit · Apple Translation · Hard & Soft Subtitle Export
 
 **Voxline** is a subtitle tool built natively with SwiftUI, focused on **Apple native texture and system-level capabilities**.
 
-It supports an end-to-end on-device workflow—local media and link import, WhisperKit Core ML and Apple Speech recognition, Apple Translation, bilingual proofreading, and native subtitle/video export—with optional cloud ASR, API translation, and iCloud folder sync.
+It supports an end-to-end on-device workflow—local media and link import, WhisperKit Core ML, TinyASR, and Apple Speech recognition, Apple Translation, bilingual proofreading, and native subtitle/video export—with optional cloud ASR, API translation, and iCloud folder sync.
 
 ## Features
 
 - 📂 **Batch Media & Link Import** — Multi-file local media queue (MP4, MOV, M4V, M4A, MP3, WAV), iOS Photos video import, and URL import for direct links, HLS, Podcast RSS / Apple Podcasts / Xiaoyuzhou, Bilibili (parts, quality selection, DASH muxing, and captions), self-hosted Cobalt / yt-dlp bridges, or custom JavaScript resolvers; automatically inspects formats, durations, file sizes, and audio tracks.
 - 🎙️ **On-Device WhisperKit Transcription** — Native WhisperKit integration with Core ML hardware acceleration, supporting Tiny, Base, Small, Turbo, Large v3, Large v3 Full, and Distil Large v3 models, with pause-guided speech chunking and preserved language detection on resume.
+- ⚡ **On-Device TinyASR Transcription** — Compact, fast offline transcription using pinned per-language packs (~30–40 MB each, Apache-2.0) downloaded and verified on demand on macOS and iOS.
 - 🎧 **On-Device Apple Speech Transcription** — Built-in speech recognition with on-demand language packs (macOS 26+ and iOS 26+, on supported devices).
 - ☁️ **Cloud Audio Transcription** — Cloud transcription supporting OpenAI Audio Transcriptions, Deepgram Nova, ElevenLabs Scribe, Google Gemini, and Alibaba Cloud DashScope native transcription protocols, with lossless FLAC uploads and speaker labels in proofreading when returned by the service.
 - 📄 **Existing Subtitle Import** — Import SRT and VTT source subtitles and translations; MP4, MOV and M4V text subtitle tracks are imported automatically. Preview time-based translation matching and assign unmatched entries later.
@@ -124,7 +125,7 @@ Each release also includes an unsigned `ipa` for manual sideloading with [Sidelo
 
 ## Building
 
-Requires macOS 26+ and Xcode 26.2+ (Swift 6.2).
+Requires macOS 26+, Xcode 26.2+ (Swift 6.2), and `rustup` for building the pinned [TinyASR](docs/tinyasr.md) C library.
 
 ```bash
 # macOS

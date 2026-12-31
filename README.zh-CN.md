@@ -53,12 +53,13 @@ SwiftUI 原生构建 · WhisperKit · Apple Translation · 软硬字幕导出 ·
 
 **Voxline** 是一款追求 **Apple 原生质感与系统级能力**的音视频字幕工具，采用 SwiftUI 原生构建。
 
-项目支持全流程端侧处理：本地媒体与链接导入、WhisperKit 端侧 Core ML 与 Apple 语音识别、Apple 翻译、双语校对与视频字幕封装导出，并支持按需配置云端转写、API 翻译与 iCloud 文件夹同步。
+项目支持全流程端侧处理：本地媒体与链接导入、WhisperKit 端侧 Core ML、TinyASR 与 Apple 语音识别、Apple 翻译、双语校对与视频字幕封装导出，并支持按需配置云端转写、API 翻译与 iCloud 文件夹同步。
 
 ## 功能特性
 
 - 📂 **批量媒体与链接导入** — 多选导入本地音视频文件（MP4、MOV、M4V、M4A、MP3、WAV）、iOS 相册视频导入，以及直链、HLS、播客 RSS / Apple Podcasts / 小宇宙、Bilibili（分 P、清晰度选择、DASH 音视频合并与字幕）、自建 Cobalt / yt-dlp 远程解析服务和自定义 JavaScript 解析器导入，自动解析封装格式、时长、体积及多音轨信息。
 - 🎙️ **WhisperKit 本地转写** — 原生集成 WhisperKit 引擎与 Core ML 硬件加速，支持 Tiny、Base、Small、Turbo、Large v3、Large v3 Full 与 Distil Large v3 模型，优先按停顿分段并在恢复任务时沿用已识别语言。
+- ⚡ **TinyASR 本地转写** — 轻量快速的离线转写引擎，按语言按需下载并校验约 30–40 MB 的模型包（Apache-2.0），支持 macOS 与 iOS。
 - 🎧 **Apple 本地转写** — 使用系统自带语音识别，按需下载语言包（macOS 26+、iOS 26+，需设备支持）。
 - ☁️ **云端音频转写** — 支持 OpenAI Audio Transcriptions、Deepgram Nova、ElevenLabs Scribe、Google Gemini 与阿里云百炼原生转写协议，支持无损 FLAC 上传，服务返回说话人信息时在校对页显示说话人标签。
 - 📄 **已有字幕导入** — 导入 SRT、VTT 原文与译文；添加 MP4、MOV、M4V 视频时自动读取文本字幕轨。译文支持按时间匹配与预览，未匹配内容可保留并稍后分配。
@@ -124,7 +125,7 @@ https://raw.githubusercontent.com/yamakze/Voxline/master/altstore-source.json
 
 ## 构建与运行
 
-要求 macOS 26+ 与 Xcode 26.2+（Swift 6.2）。
+要求 macOS 26+、Xcode 26.2+（Swift 6.2），以及用于从源码构建固定版本 [TinyASR](docs/tinyasr.md) 静态库的 `rustup`。
 
 ```bash
 # macOS
