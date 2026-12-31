@@ -6,16 +6,16 @@ import VoxlineWorkflow
 
 @Suite("Proofreading commits", .serialized) @MainActor
 struct ProofreadingSessionTests {
-    @Test func replacementHistoryIsAtomicAndBranchesOnlyAfterSaving() throws {
+    @Test func replacementHistoryIsAtomicAndBranchesOnlyAfterSaving() async throws {
         var cue = try SubtitleCue(id: UUID(), startMilliseconds: 1000, endMilliseconds: 2000, sourceText: "Kid kid")
         cue.translation = .succeeded(text: "kid", sourceRevision: 1)
         let original = TaskMediaItem(title: "Clip", kind: .audio, source: .unassociated, cues: [cue])
         let session = ProofreadingSession(item: original)
-        let matches = try SubtitleReplacement.matches(in: [cue], query: "Kid", replacement: "Kit", kind: .bilingual, caseSensitive: false)
+        let matches = try await SubtitleReplacement.matches(in: [cue], query: "Kid", replacement: "Kit", kind: .bilingual, caseSensitive: false)
         let match = try #require(matches.first)
         #expect(match.count == 3 && match.updated.sourceText == "Kit Kit")
         #expect(match.updated.translation == .succeeded(text: "Kit", sourceRevision: 2))
-        let source = try SubtitleReplacement.matches(in: [cue], query: "Kid", replacement: "Kit", kind: .source, caseSensitive: true)
+        let source = try await SubtitleReplacement.matches(in: [cue], query: "Kid", replacement: "Kit", kind: .source, caseSensitive: true)
         #expect(source.first?.updated.translation == cue.translation && source.first?.updated.sourceText == "Kit kid")
         var saved = original
         saved.cues = [match.updated]
@@ -30,6 +30,22 @@ struct ProofreadingSessionTests {
         #expect(session.canRedo(in: saved))
         session.recordSavedChange(original, comparedTo: saved)
         #expect(!session.canRedo(in: original))
+    }
+
+    @Test func selectionExcludesNestedOverlapsFromExportAndReplacement() async throws {
+        let long = try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 5000, sourceText: "Repeat")
+        let short = try SubtitleCue(id: UUID(), startMilliseconds: 2000, endMilliseconds: 3000, sourceText: "Repeat")
+        let item = TaskMediaItem(title: "Clip", kind: .audio, source: .unassociated, cues: [long, short])
+        let session = ProofreadingSession(item: item)
+        session.selectedCueIDs = [long.id]
+        #expect(session.selectionIsContinuous && session.selectedItem(from: item).cues == [long])
+        let matches = try await SubtitleReplacement.matches(in: item.cues, selection: session.selectedCueIDs,
+            query: "Repeat", replacement: "Edited", kind: .source, caseSensitive: true)
+        #expect(matches.map(\.original) == [long])
+        var revised = item
+        try revised.replaceSelection(session.selectedCues, with: matches.map(\.updated))
+        #expect(revised.cues.last == short)
+        #expect(throws: CheckpointError.editedCue) { try revised.replaceSelection([long], with: []) }
     }
 
     @Test func reviewAndCalibrationIncludeUntranslatedLines() throws {

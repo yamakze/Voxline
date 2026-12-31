@@ -10,9 +10,9 @@
 | TinyASR 转写与语言包 | TinyASR/TinyASRTranscriptionProvider | TinyASRModelStore、TinyASRModelManager、TinyASRPack、App/Views/Components/ResourceStatus、ModelManagementView | VoxlineTinyASRTests\|EndToEndSmokeTests |
 | 启动、重新转写、取消、恢复 | Workflow/Queue/TaskProcessingQueue | Core/Models/ProcessingCheckpoint | TaskProcessingQueueTests |
 | 翻译请求与拆批 | Workflow/Queue/TaskProcessingQueue+TranslationPlanning | Workflow/Pipelines/SubtitleTranslationPipeline | SubtitleTranslationTests |
-| 局部转写预览 | Workflow/Pipelines/MediaTranscriptionPipeline | TranscriptionAudioSlicer、ProofreadingSheets | TaskProcessingQueueTests、EndToEndSmokeTests |
+| 局部转写预览 | Workflow/Pipelines/MediaTranscriptionPipeline | TranscriptionAudioSlicer、RangeTranscriptionSheet | TaskProcessingQueueTests、EndToEndSmokeTests |
 | 字幕选区和批量导出 | Core/Export/SubtitleExporter | MediaExportSheet、TaskDetailView | SubtitleExporterTests |
-| 编辑、查找替换、校时和历史 | App/Views/Task/ProofreadingSession | ProofreadingMediaActions、ProofreadingSheets | ProofreadingSessionTests |
+| 编辑、查找替换、校时和历史 | App/Views/Task/ProofreadingSession | ProofreadingMediaActions、ProofreadingSheets、SubtitleReplacementSheet、TimeOffsetSheet | ProofreadingSessionTests |
 | 双端布局与播放跟随 | App/Views/Task/MediaDetailProofreadingView | App/Platform/iOS/IOSMediaDetailView、Media/Playback/MediaPlaybackController | MediaPlaybackControllerTests |
 | 导出设置、预览、收起 | App/Views/Sheets/MediaExportSession | VideoExportPanel、VideoExportShelf | ExportSessionIntegrationTests |
 | 增强与烧录 | Media/Export/SubtitleBurnInExporter | Media/Video/VideoEnhancement、NativeFrameFilter | SubtitleBurnInTests |

@@ -28,10 +28,16 @@ public extension TaskMediaItem {
     }
 
     mutating func deleteSubtitles(comparedTo originals: [SubtitleCue]) throws {
-        guard !originals.isEmpty, Set(originals.map(\.id)).count == originals.count,
-              originals.allSatisfy({ cues.contains($0) }) else { throw CheckpointError.editedCue }
+        guard !originals.isEmpty else { throw CheckpointError.editedCue }
+        try replaceSelection(originals, with: [])
+    }
+
+    mutating func replaceSelection(_ originals: [SubtitleCue], with replacement: [SubtitleCue]) throws {
         let ids = Set(originals.map(\.id))
-        try replaceSubtitles(cues.filter { !ids.contains($0.id) }, comparedTo: cues)
+        guard ids.count == originals.count, cues.filter({ ids.contains($0.id) }) == originals else {
+            throw CheckpointError.editedCue
+        }
+        try replaceSubtitles(cues.filter { !ids.contains($0.id) } + replacement, comparedTo: cues)
     }
 
     mutating func splitSubtitle(comparedTo original: SubtitleCue, atMilliseconds: Int64,
@@ -108,11 +114,14 @@ public struct SubtitleReplacement: Sendable {
     public let updated: SubtitleCue
     public let count: Int
 
-    public static func matches(in cues: [SubtitleCue], query: String, replacement: String, kind: SRTOutputKind,
-                               caseSensitive: Bool) throws -> [SubtitleReplacement] {
+    @concurrent
+    public static func matches(in cues: [SubtitleCue], selection: Set<UUID> = [], query: String, replacement: String,
+                               kind: SRTOutputKind, caseSensitive: Bool) async throws -> [SubtitleReplacement] {
         guard !query.isEmpty else { return [] }
         let options: String.CompareOptions = caseSensitive ? [] : [.caseInsensitive]
         return try cues.compactMap { cue in
+            try Task.checkCancellation()
+            guard selection.isEmpty || selection.contains(cue.id) else { return nil }
             var count = 0
             func replace(_ text: String) -> String {
                 var start = text.startIndex
