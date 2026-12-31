@@ -224,6 +224,7 @@ private struct IOSTaskDetailView: View {
     let taskID: UUID
     let openMedia: (UUID) -> Void
     @State private var syncSettings = TaskSyncCoordinator.shared
+    @State private var exporting = false
     @State private var configuringTask = false
     @State private var showConflictSheet = false
     @State private var errorMessage: String?
@@ -283,6 +284,8 @@ private struct IOSTaskDetailView: View {
                         .disabled(library.queue.taskID != nil)
                     }
                     Menu {
+                        Button(L("批量导出字幕"), systemImage: "square.and.arrow.up.on.square") { exporting = true }
+                            .disabled(!task.items.contains { !$0.cues.isEmpty })
                         Button(L("分享任务文件"), systemImage: "square.and.arrow.up") { shareTask(task) }
                         Divider()
                         Button(L("编辑任务"), systemImage: "slider.horizontal.3") { configuringTask = true }
@@ -295,6 +298,7 @@ private struct IOSTaskDetailView: View {
                 }
             }
             .sheet(item: $sharing.file) { ShareActivitySheet(file: $0) }
+            .sheet(isPresented: $exporting) { BatchSubtitleSheet(items: task.items) }
             .sheet(isPresented: $changingCloudService) {
                 if let cloud = task.parameters.transcription.cloud {
                     ChangeCloudTranscriptionServiceSheet(currentCloud: cloud, task: task) { try library.save($0) }

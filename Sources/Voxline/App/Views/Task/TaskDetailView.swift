@@ -7,6 +7,7 @@ public struct TaskDetailView: View {
     let task: ProcessingTask
     let onOpen: (TaskMediaItem) -> Void
 
+    @State private var exporting = false
     @State private var keyboardSelection: UUID?
     @State private var compactRows = false
     @State private var queue = TaskProcessingQueue.shared
@@ -43,6 +44,8 @@ public struct TaskDetailView: View {
                     if failedCount > 0 { Text(L("\(failedCount) 失败")).foregroundStyle(.red) }
                     if let state = fileState { SyncFileStatusBadge(state: state) }
                     Spacer()
+                    Button(L("批量导出字幕"), systemImage: "square.and.arrow.up") { exporting = true }
+                        .disabled(!task.items.contains { !$0.cues.isEmpty })
                 }
                 .font(.subheadline).foregroundStyle(Color.primary.opacity(0.74)).padding(.horizontal, 14).padding(.top, 8)
 
@@ -64,6 +67,7 @@ public struct TaskDetailView: View {
             .modifier(WorkspaceListSurface()).workspacePageInsets()
         }
         .modifier(TaskListNavigation(rows: task.items, selection: $keyboardSelection, open: onOpen))
+        .sheet(isPresented: $exporting) { BatchSubtitleSheet(items: task.items) }
         .sheet(isPresented: $showConflictSheet) {
             TaskConflictResolutionSheet(taskID: task.id, draftTask: task) { syncSettings.refresh() }
         }

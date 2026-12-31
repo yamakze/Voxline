@@ -20,7 +20,7 @@ final class PlaybackUITests: XCTestCase {
         let app = launchProofreading()
         app.buttons["Media Actions"].tap()
         app.buttons["Export and Share"].tap()
-        XCTAssertTrue(app.buttons["Export SRT Subtitles"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.buttons["Export Subtitles"].waitForExistence(timeout: 4))
         XCTAssertTrue(app.buttons["Embed Subtitles"].isSelected)
         XCTAssertTrue(app.buttons["Export Video"].isEnabled)
         let timeline = app.sliders["Preview time"]
@@ -34,7 +34,7 @@ final class PlaybackUITests: XCTestCase {
         XCTAssertTrue(timeline.exists)
         XCTAssertTrue(app.buttons["Burn In Subtitles"].isSelected)
         XCTAssertTrue(app.buttons["Source"].firstMatch.isSelected)
-        XCTAssertTrue(app.buttons["Export SRT Subtitles"].isEnabled)
+        XCTAssertTrue(app.buttons["Export Subtitles"].isEnabled)
         app.buttons["Close"].tap()
         app.buttons["Media Actions"].tap()
         app.buttons["Transcribe Again"].tap()

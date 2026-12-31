@@ -134,7 +134,6 @@
 "字幕预览" = "Subtitle preview";
 "完成" = "Done";
 "实时同步状态与统计" = "Sync Status";
-"导出 SRT 字幕" = "Export SRT Subtitles";
 "导出" = "Export";
 "导出与分享" = "Export and Share";
 "导出字幕或视频" = "Export subtitles or video";
@@ -861,3 +860,11 @@
 "预计剩余 %@" = "About %@ left";
 "正在内封字幕…" = "Embedding subtitles…";
 "已安装" = "Installed";
+"导出字幕" = "Export Subtitles";
+"批量导出字幕" = "Batch Export Subtitles";
+"导出所选字幕" = "Export Selected Subtitles";
+"纯文本" = "Plain Text";
+"带时间戳 Markdown" = "Timestamped Markdown";
+"选择文件夹" = "Choose Folder";
+"字幕格式" = "Subtitle Format";
+"已导出 %lld 个文件" = "Exported %lld files";

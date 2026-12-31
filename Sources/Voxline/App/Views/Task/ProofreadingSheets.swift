@@ -6,7 +6,7 @@ import VoxlineWorkflow
 
 enum ProofreadingSheet: Identifiable {
     case original, translation, unmatched, offset, brief
-    case export
+    case export, selectedExport
     case insertion(startSeconds: Double), timing(SubtitleCue), splitting(SubtitleCue), merging([SubtitleCue])
 
     var id: Int {
@@ -15,6 +15,7 @@ enum ProofreadingSheet: Identifiable {
         case .translation: 1
         case .unmatched: 2
         case .offset: 3
+        case .selectedExport: 5
         case .export: 4
         case .brief: 6
         case .insertion: 7
@@ -70,6 +71,8 @@ struct ProofreadingSheets: ViewModifier {
                     TimeOffsetSheet(cues: item.cues, mediaDurationMilliseconds: item.media?.durationMilliseconds) { shifted, original in
                         try edit { try $0.replaceSubtitles(shifted, comparedTo: original) }
                     }
+                case .selectedExport:
+                    BatchSubtitleSheet(items: [item], selection: session.selectedCueIDs)
                 case .export:
                     MediaExportSheet(session: MediaExportSession(item: item, parameters: library.task(for: taskID)?.parameters),
                                      source: playback.player?.currentItem?.asset)

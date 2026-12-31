@@ -60,7 +60,7 @@ struct SubtitleImportTests {
         #expect(timeline.interval(atMilliseconds: 4000)?.cueIndices == [0])
         #expect(timeline.interval(atMilliseconds: 5000) == nil)
         #expect(timeline.interval(atMilliseconds: 6000)?.cueIndices == [3])
-        let output = try SubtitleExporter.generateSRT(cues: cues, kind: .source)
+        let output = try SubtitleExporter.generate(cues: cues, kind: .source)
         #expect(output.contains("00:00:00,000 --> 00:00:05,000\nLong"))
         #expect(output.contains("00:00:01,000 --> 00:00:02,000\nShort"))
         #expect(cues[0].endMilliseconds == 5000)

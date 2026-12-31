@@ -233,7 +233,7 @@ struct AppearanceManagerTests {
         session.sourceDraft = "Edited source"
         session.translationDraft = "编辑后的译文"
 
-        let beforeSRT = try SubtitleExporter.generateSRT(cues: cues, kind: .bilingual)
+        let beforeSRT = try SubtitleExporter.generate(cues: cues, kind: .bilingual)
 
         let manager = AppearanceManager(defaults: defaults)
         manager.applyPreset(.translationFirst)
@@ -244,6 +244,6 @@ struct AppearanceManagerTests {
         #expect(session.searchQuery == "Hello")
         #expect(session.sourceDraft == "Edited source")
         #expect(session.translationDraft == "编辑后的译文")
-        #expect(try SubtitleExporter.generateSRT(cues: cues, kind: .bilingual) == beforeSRT)
+        #expect(try SubtitleExporter.generate(cues: cues, kind: .bilingual) == beforeSRT)
     }
 }

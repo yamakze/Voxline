@@ -108,7 +108,7 @@ public struct MediaDetailProofreadingView: View {
             Menu {
                 ProofreadingMediaActions(session: session, item: item, taskID: taskID,
                                          runningTaskID: queue.taskID, playbackReady: playbackController.isReady)
-                if item.canRetranslate {
+                if !item.cues.isEmpty {
                     Button(L("选择字幕"), systemImage: "checkmark.circle") { session.isSelecting = true }
                         .disabled(session.editingSnapshot != nil || queue.taskID != nil)
                 }
@@ -241,7 +241,9 @@ public struct MediaDetailProofreadingView: View {
                 Button(session.selectedCueIDs.count == session.visibleCues.count ? L("取消全选") : L("全选")) {
                     session.toggleVisibleSelection()
                 }
-                SelectedTranslationActions(session: session, item: item).disabled(queue.taskID != nil)
+                Button(L("导出所选字幕"), systemImage: "square.and.arrow.up") { session.sheet = .selectedExport }
+                    .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
+                if item.canRetranslate { SelectedTranslationActions(session: session, item: item).disabled(queue.taskID != nil) }
                 Button(L("完成")) { session.endSelection() }
             } else {
                 let filter = ProofreadingFilter(session: session)

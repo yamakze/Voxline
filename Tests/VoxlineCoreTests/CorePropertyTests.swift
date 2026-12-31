@@ -178,7 +178,7 @@ struct CorePropertyTests {
                 cues.append(try SubtitleCue(id: UUID(), startMilliseconds: t, endMilliseconds: t + dur, sourceText: text))
                 t += rng.int64(in: 50...3_000) // includes overlaps and gaps
             }
-            let srt = try SubtitleExporter.generateSRT(cues: cues, kind: .source)
+            let srt = try SubtitleExporter.generate(cues: cues, kind: .source)
             let parsed = try SubtitleImporter.parse(srt, format: .srt)
             #expect(parsed.count == cues.count, "Trial \(trial): cue count mismatch")
             for (orig, imp) in zip(cues, parsed) {

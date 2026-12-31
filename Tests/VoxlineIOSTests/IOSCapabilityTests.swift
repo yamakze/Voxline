@@ -148,14 +148,14 @@ struct IOSCapabilityTests {
     @Test func preparedSharesKeepIndependentContentAndReleaseTheirTemporaryFiles() async throws {
         var item = TaskMediaItem(title: "clip", kind: .audio, source: .localFile(fileName: "clip.wav"))
         item.cues = [try SubtitleCue(id: UUID(), startMilliseconds: 0, endMilliseconds: 500, sourceText: "Original")]
-        var file: TemporaryExportFile? = try await IOSExportHelper.prepareSRT(for: item, kind: .source)
+        var file: TemporaryExportFile? = try await IOSExportHelper.prepareSubtitles(for: item, kind: .source)
         let directory = try #require(file?.directory)
         var sharingFile = file
         file = nil
         #expect(try String(contentsOf: #require(sharingFile).url, encoding: .utf8).contains("Original"))
 
         try item.cues[0].replaceSourceText(with: "Edited")
-        let next = try await IOSExportHelper.prepareSRT(for: item, kind: .source)
+        let next = try await IOSExportHelper.prepareSubtitles(for: item, kind: .source)
         #expect(next.directory != directory)
         #expect(try String(contentsOf: next.url, encoding: .utf8).contains("Edited"))
         #expect(try String(contentsOf: #require(sharingFile).url, encoding: .utf8).contains("Original"))

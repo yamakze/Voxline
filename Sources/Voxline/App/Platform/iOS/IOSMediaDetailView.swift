@@ -260,6 +260,8 @@ struct IOSMediaDetailView: View {
             .font(.subheadline)
             Text(L("已选 \(session.selectedCueIDs.count) 句")).font(.caption.bold()).foregroundStyle(.secondary)
             Spacer()
+            Button(L("导出所选字幕"), systemImage: "square.and.arrow.up") { session.sheet = .selectedExport }
+                .labelStyle(.iconOnly).disabled(session.selectedCueIDs.isEmpty)
             if let adjacent = selectedAdjacentCues(in: item) {
                 Button { session.sheet = .merging(adjacent) } label: { Label(L("合并"), systemImage: "arrow.triangle.merge").font(.subheadline) }
                     .buttonStyle(.bordered).controlSize(.small).disabled(library.queue.taskID == taskID)

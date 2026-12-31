@@ -319,7 +319,7 @@ struct LocalStorageManagerTests {
         let reopened = try #require(fixture.library.task(for: task.id))
         #expect(reopened.items[0].cues == item.cues)
         #expect(reopened.items[0].checkpoint == item.checkpoint)
-        let sourceSRT = try SubtitleExporter.generateSRT(cues: reopened.items[0].cues, kind: .source)
+        let sourceSRT = try SubtitleExporter.generate(cues: reopened.items[0].cues, kind: .source)
         #expect(sourceSRT.contains("First line") && sourceSRT.contains("Second line"))
 
         try fixture.queue.start(taskID: task.id)
@@ -336,7 +336,7 @@ struct LocalStorageManagerTests {
         } else {
             Issue.record("Expected translated second cue")
         }
-        let bilingualSRT = try SubtitleExporter.generateSRT(cues: translated.cues, kind: .bilingual)
+        let bilingualSRT = try SubtitleExporter.generate(cues: translated.cues, kind: .bilingual)
         #expect(bilingualSRT.contains("第一句") && bilingualSRT.contains("已译:Second line"))
 
         // Action 3: Clean unused files (orphan cache) and verify idempotent repeat cleanup.

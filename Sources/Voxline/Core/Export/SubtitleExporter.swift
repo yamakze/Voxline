@@ -10,12 +10,16 @@ public enum SubtitleExportError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .emptyCues: String(localized: "当前媒体没有字幕，无法导出。", bundle: voxlineLocalizationBundle)
-        case .incompleteTranslations(let count): String(localized: "有 \(count) 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文 SRT。", bundle: voxlineLocalizationBundle)
-        case .invalidFileName: String(localized: "请输入不含路径的 .srt 文件名。", bundle: voxlineLocalizationBundle)
+        case .incompleteTranslations(let count): String(localized: "有 \(count) 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文字幕。", bundle: voxlineLocalizationBundle)
+        case .invalidFileName: String(localized: "请检查字幕文件名及扩展名。", bundle: voxlineLocalizationBundle)
         case .writeFailed(let reason): String(localized: "导出失败：\(reason)", bundle: voxlineLocalizationBundle)
         case .fileAlreadyExists: String(localized: "目标文件已存在。", bundle: voxlineLocalizationBundle)
         }
     }
+}
+
+public enum SubtitleFormat: String, CaseIterable, Sendable {
+    case srt, vtt, txt, md
 }
 
 public enum SubtitleExporter {
@@ -72,7 +76,7 @@ public enum SubtitleExporter {
 
     private static let arrowBytes: [UInt8] = [0x20, 0x2D, 0x2D, 0x3E, 0x20] // " --> "
 
-    public static func generateSRT(cues: [SubtitleCue], kind: SRTOutputKind, media: MediaIdentity? = nil) throws -> String {
+    public static func generate(cues: [SubtitleCue], kind: SRTOutputKind, media: MediaIdentity? = nil, format: SubtitleFormat = .srt) throws -> String {
         try Task.checkCancellation()
         guard !cues.isEmpty else { throw SubtitleExportError.emptyCues }
         let cues = try SubtitleCue.clampedToMedia(cues, media: media)
@@ -80,6 +84,26 @@ public enum SubtitleExporter {
             var missingCount = 0
             for cue in cues where !cue.hasTranslation { missingCount += 1 }
             guard missingCount == 0 else { throw SubtitleExportError.incompleteTranslations(missingCount) }
+        }
+
+        if format != .srt {
+            var result = format == .vtt ? "WEBVTT\n\n" : ""
+            for cue in cues {
+                try Task.checkCancellation()
+                let body = try subtitleText(for: cue, kind: kind)
+                if format == .txt { result += body + "\n"; continue }
+                let start = formatSRTTimestamp(milliseconds: cue.startMilliseconds).replacingOccurrences(of: ",", with: ".")
+                let escaped = body.replacingOccurrences(of: "&", with: "&amp;")
+                    .replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
+                if format == .vtt {
+                    let end = formatSRTTimestamp(milliseconds: cue.endMilliseconds).replacingOccurrences(of: ",", with: ".")
+                    result += "\(start) --> \(end)\n\(escaped)\n\n"
+                } else {
+                    let lines = escaped.replacingOccurrences(of: "\n", with: "  \n")
+                    result += "**\(start)**  \n\(lines)\n\n"
+                }
+            }
+            return result
         }
 
         var bytes: [UInt8] = []
@@ -142,18 +166,15 @@ public enum SubtitleExporter {
         }
     }
 
-    public static func suggestedFileName(mediaTitle: String, kind: SRTOutputKind) -> String {
-        let base = (mediaTitle as NSString).deletingPathExtension
-        switch kind {
-        case .source: return "\(base).source.srt"
-        case .translation: return "\(base).translation.srt"
-        case .bilingual: return "\(base).bilingual.srt"
-        }
+    public static func suggestedFileName(mediaTitle: String, kind: SRTOutputKind, format: SubtitleFormat = .srt) -> String {
+        let safe = mediaTitle.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: "\\", with: "-")
+        let base = (safe as NSString).deletingPathExtension
+        return "\(base).\(kind.rawValue).\(format.rawValue)"
     }
 
-    public static func validateFileName(_ name: String) throws {
+    public static func validateFileName(_ name: String, format: SubtitleFormat = .srt) throws {
         guard !name.contains("/"), !name.contains("\\"), !name.contains("\0"),
-              (name as NSString).pathExtension.lowercased() == "srt",
+              (name as NSString).pathExtension.lowercased() == format.rawValue,
               !(name as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw SubtitleExportError.invalidFileName
         }
@@ -161,16 +182,16 @@ public enum SubtitleExporter {
 
     @concurrent
     public static func export(cues: [SubtitleCue], kind: SRTOutputKind, to fileURL: URL,
-                              media: MediaIdentity? = nil, allowOverwrite: Bool = false) async throws {
+                              media: MediaIdentity? = nil, allowOverwrite: Bool = false, format: SubtitleFormat = .srt) async throws {
         try Task.checkCancellation()
-        try validateFileName(fileURL.lastPathComponent)
-        let content = try generateSRT(cues: cues, kind: kind, media: media)
+        try validateFileName(fileURL.lastPathComponent, format: format)
+        let content = try generate(cues: cues, kind: kind, media: media, format: format)
         if FileManager.default.fileExists(atPath: fileURL.path), !allowOverwrite {
             throw SubtitleExportError.fileAlreadyExists
         }
         let data = Data(content.utf8)
         try Task.checkCancellation()
-        do { try data.write(to: fileURL, options: .atomic) }
+        do { try data.write(to: fileURL, options: allowOverwrite ? .atomic : .withoutOverwriting) }
         catch { throw SubtitleExportError.writeFailed(error.localizedDescription) }
     }
 }

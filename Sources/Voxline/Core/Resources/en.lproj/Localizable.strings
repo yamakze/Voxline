@@ -42,7 +42,7 @@
 "排队中" = "Queuing up";
 "提交期间任务已改变，请重新打开任务准备。" = "The task changed while you were saving. Reopen Task Preparation.";
 "提取音频中" = "Extracting Audio";
-"有 %lld 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文 SRT。" = "There are %1$lld subtitles that lack valid translations. Please export after translation or proofreading, or select the original SRT.";
+"有 %lld 条字幕缺少有效译文。请完成翻译或校对后导出，或选择原文字幕。" = "There are %1$lld subtitles that lack valid translations. Please export after translation or proofreading, or select source subtitles.";
 "未命名任务" = "Untitled Task";
 "未开始" = "Not started";
 "未开始任务不能包含运行或已完成状态。" = "Unstarted tasks cannot contain the running or completed status.";
@@ -69,7 +69,7 @@
 "请为本次翻译选择已配置的本地服务。" = "Please select the configured local service for this translation.";
 "请先关联媒体并选择音轨。" = "Please link the media and select the audio track first.";
 "请先添加本地媒体。" = "Please add local media first.";
-"请输入不含路径的 .srt 文件名。" = "Please enter the .srt file name without the path.";
+"请检查字幕文件名及扩展名。" = "Check the subtitle file name and extension.";
 "请选择自动识别或明确的原文语言。" = "Choose automatic detection or select a source language.";
 "转写中" = "Transcribing";
 "转写响应未完整结束（%@）。" = "Transcription response did not finish (%1$@).";

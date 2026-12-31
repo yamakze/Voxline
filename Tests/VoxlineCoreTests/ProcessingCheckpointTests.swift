@@ -160,7 +160,7 @@ struct ProcessingCheckpointTests {
         let reopened = try TaskDocumentCodec.decode(TaskDocumentCodec.encode(value))
         #expect(reopened == value)
         #expect(reopened.items[0].checkpoint == history)
-        #expect(try SubtitleExporter.generateSRT(cues: reopened.items[0].cues, kind: .source).contains("First Second"))
+        #expect(try SubtitleExporter.generate(cues: reopened.items[0].cues, kind: .source).contains("First Second"))
         try value.items[0].replaceSubtitles(original, comparedTo: value.items[0].cues)
         #expect(value.items[0].status == .completed)
         #expect(value.items[0].checkpoint == history)

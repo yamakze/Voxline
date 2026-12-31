@@ -25,10 +25,10 @@ final class IOSExportHelper {
     }
 
     @concurrent
-    static func prepareSRT(for item: TaskMediaItem, kind: SRTOutputKind) async throws -> TemporaryExportFile {
-        let fileName = SubtitleExporter.suggestedFileName(mediaTitle: item.media?.fileName ?? item.title, kind: kind)
+    static func prepareSubtitles(for item: TaskMediaItem, kind: SRTOutputKind, format: SubtitleFormat = .srt) async throws -> TemporaryExportFile {
+        let fileName = SubtitleExporter.suggestedFileName(mediaTitle: item.media?.fileName ?? item.title, kind: kind, format: format)
         let file = try TemporaryExportFile(fileName: fileName)
-        try await SubtitleExporter.export(cues: item.cues, kind: kind, to: file.url, media: item.media)
+        try await SubtitleExporter.export(cues: item.cues, kind: kind, to: file.url, media: item.media, format: format)
         try Task.checkCancellation()
         return file
     }

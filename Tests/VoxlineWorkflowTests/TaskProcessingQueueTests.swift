@@ -1466,7 +1466,7 @@ struct TaskProcessingQueueTests {
             let output = directory.appendingPathComponent("\(item.id).source.srt")
             try await SubtitleExporter.export(cues: item.cues, kind: .source, to: output, media: item.media)
             #expect(try String(contentsOf: output, encoding: .utf8) ==
-                SubtitleExporter.generateSRT(cues: item.cues, kind: .source, media: item.media))
+                SubtitleExporter.generate(cues: item.cues, kind: .source, media: item.media))
         }
         print("Native mixed queue: missing bookmark failed, later video/audio completed, reload and repaired retry preserved edits; \(completed.completedCount) media, \(completed.items.reduce(0) { $0 + $1.cues.count }) cues; \(library.defaultURL(for: task.id).path)")
     }
