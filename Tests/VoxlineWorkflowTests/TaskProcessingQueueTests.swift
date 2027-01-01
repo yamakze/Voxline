@@ -1236,6 +1236,50 @@ struct TaskProcessingQueueTests {
         if !cancel { #expect(library.task(for: task.id)?.items[0].cues[0].sourceText == "Current edited source") }
     }
 
+    @Test(arguments: ["disjoint", "overlap", "all", "edited"])
+    func revisionAfterFailedBatchPreservesOnlyUnselectedWork(scenario: String) async throws {
+        let (directory, library, task, transcription) = try await translatedFixture()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let original = task.items[0]
+        let second = original.cues[1]
+        let failed = TaskProcessingQueue(library: library, pipeline: transcription,
+                                         translationPipeline: ControlledTranslationPipeline(failCall: 1))
+        let oldIDs = scenario == "disjoint" ? [second.id] : original.cues.map(\.id)
+        try await failed.startRetranslation(taskID: task.id, mediaID: original.id, cueIDs: oldIDs, mode: .polish)
+        await failed.waitUntilIdle()
+        let stopped = try #require(library.task(for: task.id)?.items.first)
+        guard case .failed = stopped.status else { Issue.record("Expected failed polish"); return }
+        var edited = stopped
+        if scenario == "disjoint" || scenario == "edited" {
+            let preview = try await failed.previewTranscription(taskID: task.id, item: stopped, range: 0..<2000)
+            try edited.replaceSelection([stopped.cues[0]], with: preview)
+            try library.updateItem(edited, taskID: task.id, comparedTo: stopped)
+        }
+        let translation = ControlledTranslationPipeline(outputText: "Revised")
+        let queue = TaskProcessingQueue(library: library, pipeline: transcription, translationPipeline: translation)
+        let selected = scenario == "all" ? edited.cues.map(\.id) : [edited.cues[0].id]
+        try await queue.startRetranslation(taskID: task.id, mediaID: original.id, cueIDs: selected)
+        await queue.waitUntilIdle()
+        #expect(await translation.requests == [selected])
+        let reopened = TaskLibrary(tasksDirectory: directory)
+        let saved = try #require(reopened.task(for: task.id)?.items.first)
+        #expect(saved.cues[0].translation == .succeeded(text: "Revised", sourceRevision: 1))
+        if scenario == "all" {
+            #expect(saved.status == .completed)
+            #expect(saved.checkpoint?.translationBatches.allSatisfy(\.isCompleted) == true)
+            return
+        }
+        #expect(saved.cues[1] == second)
+        let remaining = try #require(saved.checkpoint?.translationBatches.first { !$0.isCompleted })
+        #expect(remaining.mode == .polish && remaining.inputs.map(\.cueID) == [second.id])
+        let resume = TaskProcessingQueue(library: reopened, pipeline: transcription, translationPipeline: translation)
+        try resume.start(taskID: task.id, mediaID: saved.id)
+        await resume.waitUntilIdle()
+        #expect(await translation.requests == [selected, [second.id]])
+        #expect(await translation.modesUsed == [.translate, .polish])
+        #expect(reopened.task(for: task.id)?.items.first?.status == .completed)
+    }
+
     @Test func selectedRetranslationReplacesOnlyChosenCuesAndDoesNotExtractAgain() async throws {
         let (directory, library, task, transcription) = try await translatedFixture()
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -1312,6 +1356,13 @@ struct TaskProcessingQueueTests {
         #expect(saved.items[1] == task.items[1])
         #expect(saved.items[0].checkpoint?.chunks == task.items[0].checkpoint?.chunks)
         #expect(saved.items[0].status == (cancel ? .cancelled : .failed(reason: CheckpointError.editedCue.localizedDescription)))
+        if cancel {
+            try await queue.startRetranslation(taskID: task.id, mediaID: mediaID, cueIDs: [cueID], mode: .polish)
+            await queue.waitUntilIdle()
+            #expect(await translation.requests == [[cueID], [cueID]])
+            #expect(await translation.modesUsed == [.translate, .polish])
+            #expect(library.task(for: task.id)?.items.first?.status == .completed)
+        }
     }
 
     @Test func queuePersistsWhisperLanguageAfterSpeechOnly() async throws {

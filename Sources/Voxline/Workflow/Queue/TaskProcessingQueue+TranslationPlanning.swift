@@ -15,11 +15,8 @@ extension TaskProcessingQueue {
         let cues = item.cues
         let brief = item.effectiveBrief
         var reusable: [UUID] = []
-        let added = try item.prepareTranslationBatches(mode: mode) { plan in
+        let added = try item.prepareTranslationBatches(mode: mode, replacing: selection) { plan in
             if let selection {
-                guard plan.translationBatchIDs.isEmpty else {
-                    throw QueueError.unavailable(String(localized: "存在未完成的翻译批次，请先在队列中继续或重试。", bundle: voxlineLocalizationBundle))
-                }
                 guard !selection.isEmpty else { throw QueueError.noWork }
                 return try SubtitleTranslationBatchPlanner.batches(cues: cues, pendingIDs: selection,
                     targetLanguage: settings.targetLanguage, batchSize: settings.batchSize, brief: brief, mode: mode)

@@ -404,7 +404,7 @@ public extension TaskMediaItem {
     }
 
     /// Prepare a complete plan with one cue index and one recovery scan.
-    mutating func prepareTranslationBatches(mode: TranslationMode = .translate,
+    mutating func prepareTranslationBatches(mode: TranslationMode = .translate, replacing selection: [UUID]? = nil,
                                             _ planBatches: (MediaRecoveryPlan) throws -> [[UUID]]) throws -> [UUID] {
         var record = try requiredCheckpoint()
         guard record.parameters.translation != nil else { throw CheckpointError.incompleteWork }
@@ -412,7 +412,12 @@ public extension TaskMediaItem {
             throw CheckpointError.incompatibleContext
         }
         let positions = try cuePositions()
-        let (plan, reserved) = recoveryPlan(record, positions: positions)
+        let replacing = Set(selection ?? [])
+        if selection != nil {
+            guard record.transcriptionSettled else { throw CheckpointError.incompleteWork }
+            guard !record.translationBatches.contains(where: { $0.state == .running }) else { throw CheckpointError.workRunning }
+        }
+        let (plan, reserved) = recoveryPlan(&record, positions: positions, replacing: replacing)
         let cueIDBatches = try planBatches(plan)
         let stable = record.transcriptionSettled ? nil : Set(plan.untranslatedCueIDs)
         var requested = Set<UUID>()
@@ -428,6 +433,7 @@ public extension TaskMediaItem {
             }
             added.append(.init(id: UUID(), mode: mode, inputs: inputs, state: .pending))
         }
+        guard selection == nil || replacing == requested else { throw CheckpointError.invalidTranslationResult }
         let outdated = Set(plan.outdatedTranslationBatchIDs)
         record.translationBatches.removeAll { outdated.contains($0.id) }
         // A new explicit pass replaces completed history, never active recovery snapshots.
@@ -565,22 +571,32 @@ public extension TaskMediaItem {
     }
 
     func recoveryPlan(media: MediaIdentity, parameters: TaskParameters, ranges: [TranscriptionChunkRange]) throws -> MediaRecoveryPlan {
-        let record = try requiredCheckpoint()
+        var record = try requiredCheckpoint()
         guard record.media.matchesContent(of: media), record.parameters == parameters,
               record.chunks.map(\.range) == ranges else { throw CheckpointError.incompatibleContext }
-        return try recoveryPlan(record, positions: cuePositions()).plan
+        return try recoveryPlan(&record, positions: cuePositions()).plan
     }
 
-    private func recoveryPlan(_ record: MediaProcessingCheckpoint, positions: [UUID: Int])
+    private func recoveryPlan(_ record: inout MediaProcessingCheckpoint, positions: [UUID: Int], replacing selection: Set<UUID> = [])
         -> (plan: MediaRecoveryPlan, reserved: Set<UUID>) {
         var reusable: [UUID] = []
         var outdated: [UUID] = []
         var reserved = Set<UUID>()
-        for batch in record.translationBatches where !batch.isCompleted {
-            if batch.inputs.allSatisfy({ input in positions[input.cueID].map { input.matches(cues[$0]) } == true }) {
+        for index in record.translationBatches.indices where !record.translationBatches[index].isCompleted {
+            // A new revision supersedes only its targets. Preserve the mode and retry state
+            // of unchanged neighbors, even when a structural edit removed another input.
+            if record.translationBatches[index].state != .running {
+                record.translationBatches[index].inputs.removeAll { input in
+                    guard !selection.contains(input.cueID), let position = positions[input.cueID] else { return true }
+                    return !input.matches(cues[position])
+                }
+            }
+            let batch = record.translationBatches[index]
+            if batch.inputs.isEmpty { outdated.append(batch.id) }
+            else {
                 reusable.append(batch.id)
                 reserved.formUnion(batch.inputs.map(\.cueID))
-            } else { outdated.append(batch.id) }
+            }
         }
         // A failed or unplanned range ends the stable prefix. Keep two following cues for context.
         let eligible: ArraySlice<SubtitleCue>

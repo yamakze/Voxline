@@ -11,7 +11,6 @@
 "同步恢复失败：%@" = "Failed to restore sync: %1$@";
 "同步文件夹不可用，请重新选择。" = "The synchronization folder is not available. Please select it again.";
 "处理已取消，保留未提交的转写证据。" = "The processing has been canceled, and the unsubmitted transcription evidence is retained.";
-"存在未完成的翻译批次，请先在队列中继续或重试。" = "There is an incomplete translation batch. Please continue or try again in the queue first.";
 "已有任务处理中，请等待处理或取消结束后再开始。" = "Wait for the current task to finish or stop before starting another.";
 "找不到本机媒体文件，请在详情中重新关联。" = "The local media file is missing. Relink it in the media details.";
 "文件尚未下载，请先下载后重试。" = "The file has not been downloaded yet. Please download it first and try again.";
