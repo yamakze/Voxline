@@ -30,13 +30,13 @@ jobs:
         run: bash Scripts/ci-xcode.sh
       - name: Cache TinyASR XCFramework
         if: inputs.cache-mode != 'off'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: .build/tinyasr
           key: tinyasr-${{ runner.os }}-${{ hashFiles('Scripts/build-tinyasr.sh') }}
       - name: Cache simulator dependencies or build
         if: inputs.cache-mode != 'off'
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ inputs.cache-mode == 'dependencies' && '.build/ios/simulator/DerivedData/SourcePackages' || '.build/ios/simulator/DerivedData' }}
           key: ios-${{ inputs.cache-mode }}-${{ runner.arch }}-${{ steps.toolchain.outputs.xcode }}-${{ hashFiles('Package.resolved') }}
