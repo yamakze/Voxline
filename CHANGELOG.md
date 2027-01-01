@@ -1,6 +1,6 @@
 # Changelog
 
-## 1.10.0 - Unreleased
+## 1.10.0 - 2027-01-01
 
 ### Proofreading and export
 
@@ -8,6 +8,7 @@
 - Find and replace across a media item or selected subtitles, review timing and repeated lines, and correct drift using two sync points.
 - Resume playback and proofreading separately on each device. Undo and redo up to 20 edits in a session.
 - Export SRT, WebVTT, plain text or timestamped Markdown for selected lines, a full transcript or multiple media items.
+- Retranslate or polish selected subtitles even when other translation batches remain unfinished; unaffected batches stay ready to resume.
 
 ---
 
@@ -17,6 +18,7 @@
 - 支持在当前媒体或选区内查找替换，按时间、阅读速度、重复内容和翻译问题筛选字幕，用两个时间点校准字幕漂移。
 - 在本机分别记住播放和校对位置。一次校对会话内可撤销、重做最近 20 次修改。
 - 支持导出 SRT、WebVTT、纯文本和带时间戳的 Markdown，可导出所选字幕、完整字幕或批量导出多个媒体的字幕。
+- 存在未完成的翻译或润色批次时，仍可直接重新翻译或润色所选字幕，未涉及的批次保留待继续恢复。
 
 ## 1.9.3 - 2026-12-31
 
