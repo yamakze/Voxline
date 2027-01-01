@@ -25,6 +25,15 @@
       },
       "versions": [
         {
+          "version": "1.10.0",
+          "buildVersion": "2557.5.38",
+          "date": "2027-01-01",
+          "localizedDescription": "### Proofreading and export\n\n- Preview a new transcript for consecutive subtitles or a time range before replacing text. Other cues keep their edits.\n- Find and replace across a media item or selected subtitles, review timing and repeated lines, and correct drift using two sync points.\n- Resume playback and proofreading separately on each device. Undo and redo up to 20 edits in a session.\n- Export SRT, WebVTT, plain text or timestamped Markdown for selected lines, a full transcript or multiple media items.\n- Retranslate or polish selected subtitles even when other translation batches remain unfinished; unaffected batches stay ready to resume.\n\n---\n\n### 校对与导出\n\n- 选中连续字幕或指定时间段重新转写，对照新旧字幕后再替换，保留范围外的校对成果。\n- 支持在当前媒体或选区内查找替换，按时间、阅读速度、重复内容和翻译问题筛选字幕，用两个时间点校准字幕漂移。\n- 在本机分别记住播放和校对位置。一次校对会话内可撤销、重做最近 20 次修改。\n- 支持导出 SRT、WebVTT、纯文本和带时间戳的 Markdown，可导出所选字幕、完整字幕或批量导出多个媒体的字幕。\n- 存在未完成的翻译或润色批次时，仍可直接重新翻译或润色所选字幕，未涉及的批次保留待继续恢复。",
+          "downloadURL": "https://github.com/yamakze/Voxline/releases/download/v1.10.0/Voxline-iOS-1.10.0.ipa",
+          "size": 9937559,
+          "minOSVersion": "18.0"
+        },
+        {
           "version": "1.9.3",
           "buildVersion": "2556.7.17",
           "date": "2026-12-31",
